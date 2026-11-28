@@ -1188,14 +1188,22 @@ mod tests {
         ) -> Result<T, Refusal> {
             let (reply, mut answer) = oneshot::channel();
             self.project.handle(message(reply));
-            for _ in 0..2000 {
+            // A save answers once the disk's thread has written it, which
+            // takes as long as that disk takes.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
                 match answer.try_recv() {
                     Ok(result) => return result,
-                    Err(oneshot::error::TryRecvError::Empty) => self.run(512),
                     Err(oneshot::error::TryRecvError::Closed) => panic!("no answer"),
+                    Err(oneshot::error::TryRecvError::Empty) if Instant::now() < deadline => {
+                        self.run(512);
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        panic!("the project never answered")
+                    }
                 }
             }
-            panic!("the project never answered");
         }
     }
 
