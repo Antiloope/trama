@@ -4,9 +4,11 @@
 //! program and its tests.
 //!
 //! The server owns the open project; the command line, and anything else
-//! on this computer, sees and changes it only through the API.
+//! on this computer, sees and changes it only through the API. A project
+//! is a folder ([`project`]).
 
 pub mod api;
 pub mod client;
+pub mod project;
 pub mod server;
 pub mod user_data;

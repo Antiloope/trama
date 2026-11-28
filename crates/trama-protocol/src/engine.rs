@@ -140,12 +140,15 @@ pub enum EngineEvent {
         at_sample: u64,
     },
     /// Clip `scene` of track `track` of the looper `node` now holds a
-    /// recording, or is empty.
+    /// recording `frames` long, or is empty (0 frames).
     Clip {
         node: NodeId,
         track: u8,
         scene: u8,
-        recorded: bool,
+        frames: u64,
+        /// The bars the recording lasts, for a looper that follows a
+        /// clock; 0 otherwise.
+        bars: u32,
     },
 }
 

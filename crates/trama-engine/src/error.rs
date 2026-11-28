@@ -38,6 +38,12 @@ pub enum EngineError {
     InvalidStepPlayer(ModuleId),
     /// The engine has as many patches waiting as it can hold.
     QueueFull,
+    /// A copy was asked for of a clip that holds no recording.
+    EmptyClip {
+        node: NodeId,
+        track: u8,
+        scene: u8,
+    },
 }
 
 impl fmt::Display for EngineError {
@@ -84,6 +90,10 @@ impl fmt::Display for EngineError {
                 )
             }
             EngineError::QueueFull => f.write_str("the engine has too many patches waiting"),
+            EngineError::EmptyClip { node, track, scene } => write!(
+                f,
+                "clip {scene} of track {track} of looper {node} holds no recording"
+            ),
         }
     }
 }

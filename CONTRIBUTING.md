@@ -39,7 +39,10 @@ From fastest to slowest:
    bytes, gamepad events, the clock map, the cushion between the audio
    input and output, its round trip and the loop that steers its
    resampler, the patch `trama play` builds and how it shares the grid,
-   the server's lock and how it lets go of a client that falls behind.
+   the server's lock and how it lets go of a client that falls behind,
+   the text of points, `trama.yaml` and WAV files read back as they were
+   written, and the open project recording a loop, saving it and opening
+   it again, with an engine the test runs itself.
    `crates/trama-io/src/audio/clocks_apart.rs` runs an input and an output
    offline on clocks that drift apart, for minutes, and checks that the
    cushion stays put and a sine comes out clean.
@@ -48,24 +51,30 @@ From fastest to slowest:
    notifications and the engine patch out. `step_sequencer.rs` connects the
    sequencer as `trama play` does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
-   what connections accept, refuse and carry.
+   what connections accept, refuse and carry; `describe.rs` checks names,
+   the text of points, the light back of a connection, and that each module
+   is built again as it was described.
 3. **The engine offline** (`crates/trama-engine/tests`): it runs without a
    sound card. `offline.rs` checks which MIDI comes out on which sample,
    for several block sizes and while patches are swapped; `graph.rs` feeds
    the audio graph synthetic input and checks exactly what comes out;
    `looper.rs` records loops and checks on which sample they start, what
    they play back, at which speed, and what a full memory, a stopped clock,
-   the latency and a swap do to them.
+   the latency and a swap do to them, and that a clip copied out or loaded
+   in is the clip.
 4. **The server as a black box** (`crates/trama/tests/server.rs`): it
    starts inside the test with no sound card, on a free port and a
    temporary user data folder, and is driven through its API. Two
    WebSocket clients see the same change, a control a module does not have
-   is refused with its reason, requests from other sites are refused, and
-   a second server says where the first one is.
+   is refused with its reason, requests from other sites are refused, a
+   second server says where the first one is, a patch built with requests
+   is saved and opens again, leaving unsaved changes is refused, the
+   scratch project survives a restart and a broken project changes
+   nothing.
 5. **Real-time safety** (`crates/trama-engine/tests/realtime.rs`): the
    processor runs under `assert_no_alloc`, which aborts the test if the
    audio path allocates, with step players, gains and loopers recording,
-   playing and being swapped. `clocks_apart.rs` does the same for the input's
+   playing, being swapped and having their clips copied out. `clocks_apart.rs` does the same for the input's
    resampler and the cushion.
 6. **End to end, without hardware**: `cargo run -p trama-io --example
    fake_gear` creates a pretend Launchpad and synth on virtual MIDI ports

@@ -1,0 +1,680 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `trama.yaml`: the modules of a project, with their settings and what was
+//! played into them, its connections, and whether it saves itself.
+//!
+//! The file counts from 1, as people do: channels, scale degrees, scenes and
+//! tracks. Connections are written as [`trama_core::text`] says. A module's
+//! entry is also what the API takes to add one.
+
+use std::fmt;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use trama_core::modules::gain::GainSettings;
+use trama_core::modules::looper::{
+    LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
+};
+use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
+use trama_core::music::Scale;
+use trama_core::text::{map, parse_map, split_connection};
+use trama_core::{Connection, Core, Curve, MAIN_CLOCK, ModuleState, Transform};
+use trama_protocol::{Channel, ModuleId};
+
+/// The version of the file Trama writes. It reads every version up to it.
+pub const VERSION: u32 = 1;
+
+/// The tempo of a project whose file gives its main clock none.
+pub const DEFAULT_BPM: f64 = 120.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFile {
+    pub version: u32,
+    #[serde(default = "yes")]
+    pub autosave: bool,
+    #[serde(default)]
+    pub modules: Modules,
+    #[serde(default)]
+    pub connections: Vec<ConnectionEntry>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The modules by name, in the order they were added.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modules(pub Vec<(String, ModuleEntry)>);
+
+/// A module, as a project file and the API write it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ModuleEntry {
+    Clock(ClockEntry),
+    StepSequencer(SequencerEntry),
+    Gain(GainEntry),
+    Looper(LooperEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockEntry {
+    pub bpm: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SequencerEntry {
+    pub steps: u8,
+    pub rows: u8,
+    /// The MIDI note of the bottom row.
+    pub root: u8,
+    pub scale: String,
+    pub rate: u32,
+    /// 1 to 16.
+    pub channel: u8,
+    pub octave: i8,
+    /// One entry per step, or none for an empty pattern.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pattern: Vec<Option<StepEntry>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepEntry {
+    /// The scale degree, 1 for the root: the row of the grid, from the
+    /// bottom.
+    pub degree: u8,
+    #[serde(default = "full_velocity")]
+    pub velocity: u8,
+}
+
+fn full_velocity() -> u8 {
+    100
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GainEntry {
+    pub level_db: f32,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LooperEntry {
+    pub tracks: u8,
+    pub scenes: u8,
+    /// 1 (mono) or 2 (stereo).
+    pub channels: u8,
+    pub timing: Timing,
+    pub seconds: u32,
+    pub playing_press: Press,
+    /// The clips that hold a recording, whose audio is in `loops/`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<ClipEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Timing {
+    Synced,
+    Free,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Press {
+    Stop,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEntry {
+    /// From 1.
+    pub scene: u8,
+    /// From 1.
+    pub track: u8,
+    /// For a looper on a clock, the bars it lasts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bars: u32,
+}
+
+fn is_zero(bars: &u32) -> bool {
+    *bars == 0
+}
+
+/// A connection: `from -> to`, or that with a transform.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConnectionEntry {
+    Plain(String),
+    Mapped(MappedEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappedEntry {
+    /// `from -> to`.
+    pub cable: String,
+    /// What the control sends and what the input takes: `0..1:60..180`.
+    pub map: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+}
+
+impl Default for SequencerEntry {
+    fn default() -> SequencerEntry {
+        SequencerEntry::from(&StepSequencerState::from(StepSequencerSettings::default()))
+    }
+}
+
+impl Default for LooperEntry {
+    fn default() -> LooperEntry {
+        LooperEntry::from(&LooperState::from(LooperSettings::default()))
+    }
+}
+
+impl From<&StepSequencerState> for SequencerEntry {
+    fn from(state: &StepSequencerState) -> SequencerEntry {
+        let settings = state.settings;
+        let empty = state.pattern.iter().all(Option::is_none);
+        SequencerEntry {
+            steps: settings.steps,
+            rows: settings.rows,
+            root: settings.root,
+            scale: settings.scale.name().into(),
+            rate: settings.rate,
+            channel: settings.channel.number(),
+            octave: state.octave,
+            pattern: if empty {
+                Vec::new()
+            } else {
+                state
+                    .pattern
+                    .iter()
+                    .map(|step| {
+                        step.map(|step| StepEntry {
+                            degree: step.degree + 1,
+                            velocity: step.velocity,
+                        })
+                    })
+                    .collect()
+            },
+        }
+    }
+}
+
+impl From<&LooperState> for LooperEntry {
+    fn from(state: &LooperState) -> LooperEntry {
+        let settings = state.settings;
+        LooperEntry {
+            tracks: settings.tracks,
+            scenes: settings.scenes,
+            channels: settings.channels,
+            timing: match settings.timing {
+                LoopTiming::Synced => Timing::Synced,
+                LoopTiming::Free => Timing::Free,
+            },
+            seconds: settings.seconds,
+            playing_press: match settings.playing_press {
+                PlayingPress::Stop => Press::Stop,
+                PlayingPress::Restart => Press::Restart,
+            },
+            clips: state
+                .clips
+                .iter()
+                .map(|clip| ClipEntry {
+                    scene: clip.scene + 1,
+                    track: clip.track + 1,
+                    bars: clip.bars,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<&ModuleState> for ModuleEntry {
+    fn from(state: &ModuleState) -> ModuleEntry {
+        match state {
+            ModuleState::Clock { bpm } => ModuleEntry::Clock(ClockEntry { bpm: *bpm }),
+            ModuleState::StepSequencer(state) => ModuleEntry::StepSequencer(state.into()),
+            ModuleState::Gain(settings) => ModuleEntry::Gain(GainEntry {
+                level_db: settings.level_db,
+                muted: settings.muted,
+            }),
+            ModuleState::Looper(state) => ModuleEntry::Looper(state.into()),
+        }
+    }
+}
+
+impl ModuleEntry {
+    /// The module it describes, or why it describes none.
+    pub fn state(&self) -> Result<ModuleState, String> {
+        Ok(match self {
+            ModuleEntry::Clock(clock) => ModuleState::Clock { bpm: clock.bpm },
+            ModuleEntry::StepSequencer(entry) => {
+                let scale = Scale::from_name(&entry.scale).ok_or_else(|| {
+                    let names: Vec<_> = Scale::ALL.iter().map(|s| s.name()).collect();
+                    format!("the scale is one of {}", names.join(", "))
+                })?;
+                let channel =
+                    Channel::from_number(entry.channel).ok_or("the MIDI channel is 1 to 16")?;
+                let settings = StepSequencerSettings {
+                    steps: entry.steps,
+                    rows: entry.rows,
+                    root: entry.root,
+                    scale,
+                    rate: entry.rate,
+                    channel,
+                };
+                let pattern = if entry.pattern.is_empty() {
+                    vec![None; usize::from(entry.steps)]
+                } else {
+                    entry
+                        .pattern
+                        .iter()
+                        .map(|step| {
+                            step.map(|step| {
+                                Ok(Step {
+                                    degree: step
+                                        .degree
+                                        .checked_sub(1)
+                                        .ok_or("scale degrees count from 1")?,
+                                    velocity: step.velocity,
+                                })
+                            })
+                            .transpose()
+                        })
+                        .collect::<Result<_, &str>>()?
+                };
+                ModuleState::StepSequencer(StepSequencerState {
+                    settings,
+                    octave: entry.octave,
+                    pattern,
+                })
+            }
+            ModuleEntry::Gain(entry) => ModuleState::Gain(GainSettings {
+                level_db: entry.level_db,
+                muted: entry.muted,
+            }),
+            ModuleEntry::Looper(entry) => {
+                let settings = LooperSettings {
+                    tracks: entry.tracks,
+                    scenes: entry.scenes,
+                    channels: entry.channels,
+                    timing: match entry.timing {
+                        Timing::Synced => LoopTiming::Synced,
+                        Timing::Free => LoopTiming::Free,
+                    },
+                    seconds: entry.seconds,
+                    playing_press: match entry.playing_press {
+                        Press::Stop => PlayingPress::Stop,
+                        Press::Restart => PlayingPress::Restart,
+                    },
+                };
+                let clips = entry
+                    .clips
+                    .iter()
+                    .map(|clip| {
+                        Ok(RecordedClip {
+                            scene: clip.scene.checked_sub(1).ok_or("scenes count from 1")?,
+                            track: clip.track.checked_sub(1).ok_or("tracks count from 1")?,
+                            bars: clip.bars,
+                        })
+                    })
+                    .collect::<Result<_, &str>>()?;
+                ModuleState::Looper(LooperState { settings, clips })
+            }
+        })
+    }
+}
+
+impl ConnectionEntry {
+    fn of(connection: &Connection) -> ConnectionEntry {
+        let cable = format!("{} -> {}", connection.from, connection.to);
+        match &connection.transform {
+            None => ConnectionEntry::Plain(cable),
+            Some(transform) => ConnectionEntry::Mapped(MappedEntry {
+                cable,
+                map: map(transform),
+                curve: (transform.curve != Curve::Linear).then(|| transform.curve.name().into()),
+            }),
+        }
+    }
+
+    fn cable(&self) -> &str {
+        match self {
+            ConnectionEntry::Plain(cable) => cable,
+            ConnectionEntry::Mapped(entry) => &entry.cable,
+        }
+    }
+
+    /// The connection it describes in `core`.
+    fn connection(&self, core: &Core) -> Result<Connection, String> {
+        let (from, to) = split_connection(self.cable())
+            .ok_or("a connection is written from -> to, such as seq.notes -> synth.midi")?;
+        let mut connection = Connection::new(
+            core.point(from).map_err(|e| e.to_string())?,
+            core.point(to).map_err(|e| e.to_string())?,
+        );
+        if let ConnectionEntry::Mapped(entry) = self {
+            connection = connection.with(transform(&entry.map, entry.curve.as_deref())?);
+        }
+        Ok(connection)
+    }
+}
+
+/// The transform a map and a curve, as a project file or a command write
+/// them, describe.
+pub fn transform(map: &str, curve: Option<&str>) -> Result<Transform, String> {
+    let (from, to) = parse_map(map).ok_or_else(|| {
+        format!("{map:?}: a map is the range a control sends and the range the input takes, such as 0..1:60..180")
+    })?;
+    let curve = match curve {
+        None => Curve::Linear,
+        Some(name) => Curve::from_name(name)
+            .ok_or_else(|| format!("{name:?}: a curve is linear or exponential"))?,
+    };
+    Ok(Transform { from, to, curve })
+}
+
+impl ProjectFile {
+    /// What `core` is, as a file.
+    pub fn describe(core: &Core, autosave: bool) -> ProjectFile {
+        let modules = core
+            .modules()
+            .filter_map(|id| Some((id.to_string(), ModuleEntry::from(&core.module_state(id)?))))
+            .collect();
+        ProjectFile {
+            version: VERSION,
+            autosave,
+            modules: Modules(modules),
+            connections: core.connections().iter().map(ConnectionEntry::of).collect(),
+        }
+    }
+
+    pub fn to_yaml(&self) -> String {
+        // Every value here has a YAML form.
+        serde_yaml_ng::to_string(self).unwrap_or_default()
+    }
+
+    /// Reads a file, refusing one of a newer version than this Trama.
+    pub fn from_yaml(text: &str) -> Result<ProjectFile, String> {
+        #[derive(Deserialize)]
+        struct Versioned {
+            version: Option<u32>,
+        }
+        let versioned: Versioned =
+            serde_yaml_ng::from_str(text).map_err(|error| error.to_string())?;
+        match versioned.version {
+            None => return Err("it says no version: it starts with `version: 1`".into()),
+            Some(version) if version > VERSION => {
+                return Err(format!(
+                    "it is version {version}, from a newer Trama; this one reads up to version {VERSION}"
+                ));
+            }
+            Some(_) => {}
+        }
+        serde_yaml_ng::from_str(text).map_err(|error| error.to_string())
+    }
+
+    /// The patch it describes, stopped, with no devices.
+    pub fn build(&self) -> Result<Core, String> {
+        let mut bpm = DEFAULT_BPM;
+        let mut others = Vec::new();
+        for (name, entry) in &self.modules.0 {
+            let id = ModuleId::new(name).ok_or_else(|| {
+                format!(
+                    "module {name:?}: a name is 1 to 32 lowercase letters, digits, - and _, \
+                     starting with a letter"
+                )
+            })?;
+            match entry {
+                ModuleEntry::Clock(clock) if id == MAIN_CLOCK => bpm = clock.bpm,
+                _ if id == MAIN_CLOCK => {
+                    return Err(format!(
+                        "module {MAIN_CLOCK} is the main clock: its kind is clock"
+                    ));
+                }
+                _ => others.push((id, entry)),
+            }
+        }
+        let mut core = Core::new(bpm);
+        for (id, entry) in others {
+            let state = entry
+                .state()
+                .map_err(|reason| format!("module {id}: {reason}"))?;
+            core.restore_module(id, state)
+                .map_err(|error| format!("module {id}: {error}"))?;
+        }
+        for entry in &self.connections {
+            let cable = entry.cable();
+            let connection = entry
+                .connection(&core)
+                .map_err(|reason| format!("connection {cable:?}: {reason}"))?;
+            core.connect(connection)
+                .map_err(|error| format!("connection {cable:?}: {error}"))?;
+        }
+        Ok(core)
+    }
+}
+
+impl Serialize for Modules {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, entry) in &self.0 {
+            map.serialize_entry(name, entry)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Modules {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Modules, D::Error> {
+        struct InOrder;
+
+        impl<'de> Visitor<'de> for InOrder {
+            type Value = Modules;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("modules by name")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Modules, A::Error> {
+                let mut modules: Vec<(String, ModuleEntry)> = Vec::new();
+                while let Some((name, entry)) = map.next_entry::<String, ModuleEntry>()? {
+                    if modules.iter().any(|(other, _)| *other == name) {
+                        return Err(de::Error::custom(format!("two modules are called {name}")));
+                    }
+                    modules.push((name, entry));
+                }
+                Ok(Modules(modules))
+            }
+        }
+
+        deserializer.deserialize_map(InOrder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trama_core::ModuleSettings;
+    use trama_protocol::{Action, Cell, Command};
+
+    use super::*;
+
+    fn module(name: &str) -> ModuleId {
+        ModuleId::new(name).unwrap()
+    }
+
+    /// A sequencer with a note on, a looper with a loop, a gain and the
+    /// connections between them.
+    fn core() -> Core {
+        let mut core = Core::new(96.0);
+        core.add_module(
+            module("seq"),
+            ModuleSettings::StepSequencer(StepSequencerSettings {
+                steps: 4,
+                ..StepSequencerSettings::default()
+            }),
+        )
+        .unwrap();
+        core.handle_command(Command {
+            module: module("seq"),
+            input: "grid",
+            cell: Some(Cell { row: 2, column: 1 }),
+            action: Action::Press { velocity: 0.5 },
+        });
+        core.restore_module(
+            module("loops"),
+            ModuleState::Looper(LooperState {
+                settings: LooperSettings {
+                    tracks: 2,
+                    scenes: 2,
+                    ..LooperSettings::default()
+                },
+                clips: vec![RecordedClip {
+                    scene: 1,
+                    track: 0,
+                    bars: 2,
+                }],
+            }),
+        )
+        .unwrap();
+        core.add_module(
+            module("monitor"),
+            ModuleSettings::Gain(GainSettings {
+                level_db: -6.0,
+                muted: true,
+            }),
+        )
+        .unwrap();
+        for (from, to) in [
+            ("loops.out_1_left", "monitor.in"),
+            ("monitor.out", "audio-out.1"),
+        ] {
+            let connection = Connection::new(core.point(from).unwrap(), core.point(to).unwrap());
+            core.connect(connection).unwrap();
+        }
+        let right = Connection::new(
+            core.point("monitor.out").unwrap(),
+            core.point("audio-out.2").unwrap(),
+        );
+        core.connect(right).unwrap();
+        core
+    }
+
+    #[test]
+    fn a_project_reads_back_as_it_was_written() {
+        let core = core();
+        let file = ProjectFile::describe(&core, false);
+        let yaml = file.to_yaml();
+        let read = ProjectFile::from_yaml(&yaml).unwrap();
+        assert_eq!(read, file);
+        let built = read.build().unwrap();
+        assert_eq!(ProjectFile::describe(&built, false).to_yaml(), yaml);
+        assert_eq!(built.state(), core.state());
+    }
+
+    #[test]
+    fn the_file_counts_from_one() {
+        let yaml = ProjectFile::describe(&core(), true).to_yaml();
+        for line in [
+            "version: 1",
+            "autosave: true",
+            "  clock:\n    kind: clock\n    bpm: 96.0",
+            "kind: step-sequencer",
+            "channel: 1",
+            "- degree: 3\n      velocity: 64",
+            "- scene: 2\n      track: 1\n      bars: 2",
+            "- loops.out_1_left -> monitor.in",
+            "- monitor.out -> audio-out.1",
+        ] {
+            assert!(yaml.contains(line), "{line:?} in:\n{yaml}");
+        }
+    }
+
+    #[test]
+    fn a_short_file_takes_the_defaults() {
+        let file = ProjectFile::from_yaml(
+            "version: 1\n\
+             modules:\n  \
+               seq:\n    kind: step-sequencer\n    steps: 16\n  \
+               loops:\n    kind: looper\n    timing: free\n\
+             connections:\n  \
+               - cable: seq.notes -> seq.pitch_bend\n    map: 0..1:60..180\n",
+        )
+        .unwrap();
+        assert!(file.autosave);
+        let Some((_, ModuleEntry::StepSequencer(seq))) = file.modules.0.first() else {
+            panic!("a sequencer first");
+        };
+        assert_eq!((seq.steps, seq.rows, seq.channel), (16, 8, 1));
+        assert!(
+            file.build()
+                .err()
+                .unwrap()
+                .starts_with("connection \"seq.notes -> seq.pitch_bend\": ")
+        );
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_say_why() {
+        let newer = ProjectFile::from_yaml("version: 2\n").unwrap_err();
+        assert!(newer.contains("newer Trama"), "{newer}");
+        assert!(ProjectFile::from_yaml("modules: {}\n").is_err());
+        assert!(ProjectFile::from_yaml("version: 1\ncolour: red\n").is_err());
+        let twice = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  a:\n    kind: gain\n  a:\n    kind: gain\n",
+        );
+        assert!(twice.is_err());
+        let bad_scale = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  seq:\n    kind: step-sequencer\n    scale: lydian\n",
+        )
+        .unwrap()
+        .build()
+        .err()
+        .unwrap();
+        assert!(
+            bad_scale.starts_with("module seq: the scale is one of"),
+            "{bad_scale}"
+        );
+        let not_main = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  other:\n    kind: clock\n    bpm: 90\n",
+        )
+        .unwrap()
+        .build()
+        .err()
+        .unwrap();
+        assert!(not_main.contains("one clock"), "{not_main}");
+    }
+
+    #[test]
+    fn transforms_are_saved_with_their_map_and_curve() {
+        let mut core = Core::new(120.0);
+        core.add_module(
+            module("monitor"),
+            ModuleSettings::Gain(GainSettings::default()),
+        )
+        .unwrap();
+        let file = ProjectFile {
+            connections: vec![ConnectionEntry::Mapped(MappedEntry {
+                cable: "monitor.out -> audio-out.1".into(),
+                map: "0..1:-60..0".into(),
+                curve: Some("exponential".into()),
+            })],
+            ..ProjectFile::describe(&core, true)
+        };
+        // A transform only goes on a connection that carries controls.
+        assert!(file.build().err().unwrap().contains("transform"));
+        assert_eq!(
+            transform("-1..1:1..-1", None),
+            Ok(Transform::linear((-1.0, 1.0), (1.0, -1.0)))
+        );
+        assert!(transform("0..1:1..2", Some("cubic")).is_err());
+    }
+}

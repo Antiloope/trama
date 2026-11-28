@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use trama_engine::{Engine, EngineConfig, EngineError};
+use trama_engine::{ClipAudio, ClipChanged, Engine, EngineConfig, EngineError};
 use trama_protocol::{
     ClockDescription, EngineCommand, EngineEvent, EnginePatch, GraphDescription, ModuleId, NodeId,
     NodeKind, TrackAction, TrackState,
@@ -115,6 +115,30 @@ impl Rig {
         }
     }
 
+    /// Runs until the copy asked for comes back.
+    fn copy(&mut self) -> Result<ClipAudio, ClipChanged> {
+        for _ in 0..100 {
+            if let Some(copy) = self.engine.controller.next_copy() {
+                return copy;
+            }
+            let at = self.engine.processor.position();
+            self.run_to(at + 1000);
+        }
+        panic!("the copy never came back");
+    }
+
+    /// The length of the last recording a clip event told of.
+    fn last_clip(&self) -> (u64, u32) {
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| match *event {
+                EngineEvent::Clip { frames, bars, .. } => Some((frames, bars)),
+                _ => None,
+            })
+            .expect("a clip event")
+    }
+
     fn track_events(&self) -> Vec<(TrackState, u64)> {
         self.events
             .iter()
@@ -131,7 +155,7 @@ impl Rig {
         self.events
             .iter()
             .filter_map(|event| match *event {
-                EngineEvent::Clip { recorded, .. } => Some(recorded),
+                EngineEvent::Clip { frames, .. } => Some(frames > 0),
                 _ => None,
             })
             .collect()
@@ -469,4 +493,174 @@ fn loopers_that_cannot_work_are_refused() {
         })
     );
     assert!(set(&looper(16, 2, None)).is_ok());
+}
+
+/// A free loop of noise, 10 000 frames from sample 2000.
+fn recorded_free_loop() -> Rig {
+    let mut rig = Rig::new(patch(None, 10, 1), noise);
+    rig.run_to(2000);
+    rig.queue(TrackAction::Record { scene: 0 });
+    rig.run_to(12_000);
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(13_000);
+    rig
+}
+
+#[test]
+fn a_copied_clip_is_what_was_recorded() {
+    let mut rig = recorded_free_loop();
+    assert_eq!(rig.last_clip(), (10_000, 0));
+    rig.engine
+        .controller
+        .copy_clip(LOOPER, 0, 0, 10_000, 0)
+        .unwrap();
+    assert!(rig.engine.controller.copying());
+    let copy = rig.copy().unwrap();
+    assert!(!rig.engine.controller.copying());
+    assert_eq!((copy.node, copy.track, copy.scene), (LOOPER, 0, 0));
+    assert_eq!(
+        (copy.channels, copy.sample_rate, copy.bars),
+        (1, SAMPLE_RATE, 0)
+    );
+    let expected = clip(noise, 2000, 10_000);
+    assert_eq!(copy.frames(), 10_000);
+    for (k, sample) in copy.samples.iter().enumerate() {
+        assert_close(*sample, expected[k], "copy");
+    }
+}
+
+#[test]
+fn a_synced_clip_is_copied_with_its_bars() {
+    let mut rig = Rig::new(patch(Some(CLOCK), 10, 1), noise);
+    rig.send(EngineCommand::Play { clock: CLOCK });
+    rig.queue(TrackAction::Record { scene: 0 });
+    rig.run_to(10_000);
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(BAR + 1000);
+    assert_eq!(rig.last_clip(), (BAR, 1));
+    rig.engine
+        .controller
+        .copy_clip(LOOPER, 0, 0, BAR, 1)
+        .unwrap();
+    let copy = rig.copy().unwrap();
+    assert_eq!((copy.frames(), copy.bars), (BAR, 1));
+    assert_eq!(copy.samples, clip(noise, 0, BAR as usize));
+}
+
+#[test]
+fn a_clip_emptied_before_it_is_copied_has_changed() {
+    let mut rig = recorded_free_loop();
+    rig.engine
+        .controller
+        .copy_clip(LOOPER, 0, 0, 10_000, 0)
+        .unwrap();
+    rig.send(EngineCommand::DeleteClip {
+        node: LOOPER,
+        track: 0,
+        scene: 0,
+    });
+    assert_eq!(
+        rig.copy(),
+        Err(ClipChanged {
+            node: LOOPER,
+            track: 0,
+            scene: 0
+        })
+    );
+    assert_eq!(
+        rig.engine.controller.copy_clip(NodeId(99), 0, 0, 10, 0),
+        Err(EngineError::UnknownNode(NodeId(99)))
+    );
+}
+
+#[test]
+fn a_clip_loaded_with_a_patch_plays() {
+    let mut recorded = recorded_free_loop();
+    recorded
+        .engine
+        .controller
+        .copy_clip(LOOPER, 0, 0, 10_000, 0)
+        .unwrap();
+    let copy = recorded.copy().unwrap();
+
+    let mut rig = Rig::new(EnginePatch::default(), noise);
+    let refused = rig
+        .engine
+        .controller
+        .set_patch_with_clips(&patch(None, 10, 1), vec![copy.clone()])
+        .unwrap();
+    assert!(refused.is_empty());
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(30_000);
+    assert_eq!(rig.track_events(), vec![(playing(0), 0)]);
+    for k in FADE as usize..30_000 {
+        assert_close(rig.output[k], copy.samples[k % 10_000], "loaded loop");
+    }
+}
+
+#[test]
+fn a_loaded_patch_starts_with_memory_of_its_own() {
+    let mut rig = recorded_free_loop();
+    // The same looper again, opened afresh: the loop recorded is gone.
+    let refused = rig
+        .engine
+        .controller
+        .set_patch_with_clips(&patch(None, 10, 1), Vec::new())
+        .unwrap();
+    assert!(refused.is_empty());
+    rig.queue(TrackAction::Play { scene: 0 });
+    let at = rig.engine.processor.position();
+    rig.run_to(at + 20_000);
+    assert!(rig.output[at as usize + 1000..].iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn clips_that_do_not_fit_are_given_back() {
+    let clip = |node, frames: usize, bars| ClipAudio {
+        node,
+        track: 0,
+        scene: 0,
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bars,
+        samples: vec![0.5; frames],
+    };
+    let too_long = clip(LOOPER, 2 * SAMPLE_RATE as usize, 0);
+    let elsewhere = clip(NodeId(99), 1000, 0);
+    let with_bars = clip(LOOPER, 1000, 1);
+    let mut rig = Rig::new(EnginePatch::default(), noise);
+    let refused = rig
+        .engine
+        .controller
+        .set_patch_with_clips(
+            &patch(None, 1, 1),
+            vec![too_long.clone(), elsewhere.clone(), with_bars.clone()],
+        )
+        .unwrap();
+    assert_eq!(refused, vec![too_long, elsewhere, with_bars]);
+}
+
+#[test]
+fn a_clip_at_another_sample_rate_is_converted() {
+    let half_rate = ClipAudio {
+        node: LOOPER,
+        track: 0,
+        scene: 0,
+        channels: 1,
+        sample_rate: SAMPLE_RATE / 2,
+        bars: 0,
+        samples: (0..5000).map(|i| (i as f32 * 0.01).sin()).collect(),
+    };
+    let mut rig = Rig::new(EnginePatch::default(), noise);
+    rig.engine
+        .controller
+        .set_patch_with_clips(&patch(None, 10, 1), vec![half_rate])
+        .unwrap();
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(40_000);
+    // Twice as many frames at twice the rate: the loop comes round every
+    // 10 000 frames.
+    for k in 1000..20_000 {
+        assert_close(rig.output[k], rig.output[k + 10_000], "converted loop");
+    }
 }

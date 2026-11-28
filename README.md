@@ -14,8 +14,8 @@ records it into loops that follow the tempo, or ignore it.
 Inside, the sequencer and the looper are modules, connected to the devices
 the way a patchbay connects gear; [the architecture](docs/architecture.md)
 explains modules and connections. Trama also runs as a server with one
-project open, which commands in other terminals see and change through its
-API.
+project open, a folder that holds everything a song needs, which commands
+in other terminals build, save and open through its API.
 
 ## Supported devices
 
@@ -52,12 +52,12 @@ there and stops on Ctrl+C:
 cargo run --release
 ```
 
-The server has one project open: the scratch project, which starts empty
-but for its main clock and lives in the user data folder
-(`~/.local/share/trama`, or `$XDG_DATA_HOME/trama`, on Linux;
-`~/Library/Application Support/trama` on macOS). It opens the system's
-default audio output, which is Trama's clock, and no input. Other
-terminals are its clients:
+The server has one project open. It starts on the scratch project, as it
+was left: what is made there is saved, as it changes, in the user data
+folder (`~/.local/share/trama`, or `$XDG_DATA_HOME/trama`, on Linux;
+`~/Library/Application Support/trama` on macOS), until it is saved as a
+project. It opens the system's default audio output, which is Trama's
+clock, and no input. Other terminals are its clients:
 
 ```sh
 cargo run -- status
@@ -68,9 +68,54 @@ trama 0.1.0
   address:    http://localhost:8726
   project:    the scratch project
   sound card: My Card (48000 Hz, 2 channels)
-  modules:    clock
+  modules:    clock (clock)
+  connections: none
   clock:      stopped, 120 BPM
 ```
+
+Commands build the patch while it plays:
+
+```sh
+trama add step-sequencer seq --steps 16
+trama ports seq
+trama connect clock.clock seq.clock
+trama connect loops.out_1_left audio-out.1
+trama connections
+trama remove seq
+```
+
+`trama connect` takes what produces first and what receives second. Points
+are written `device.control`, `device.pad:4,5`, `device.pads:1-4,1-8` (rows 1
+to 4, columns 1 to 8), `device.row_buttons:5-8`, `device.midi`,
+`audio-in.1`, `audio-out.2` or `module.port`, counting from 1 from the
+bottom-left. Connecting controls to a module's input also lights them with
+the module's light of the same name; `--no-lights` connects only the
+presses. `--map 0..1:60..180` and `--curve exponential` transform a moving
+value on its way.
+
+A project is a folder:
+
+```
+my-song/
+├── trama.yaml   the modules, with their settings and what was played into them, and the connections
+└── loops/       what the loopers recorded, one WAV file per clip
+```
+
+```sh
+trama save ~/music/my-song     # the scratch project becomes this project
+trama load ~/music/other-song  # the music stops, and the other one opens
+trama unload                   # back to an empty scratch project
+trama autosave off             # then `trama save` saves it
+```
+
+Autosave is on unless a project turns it off. Leaving a project with
+unsaved changes, or the scratch project with anything in it, asks whether
+to save or discard them; `--save` and `--discard` answer for scripts. With
+autosave off and unsaved changes, the first Ctrl+C on the server says so,
+and a second one quits without saving.
+
+A project has no devices: the server opens none, and `trama play`, below,
+is what plays the gear.
 
 The server listens on localhost only, and answers only programs on this
 computer and its own pages. Its address shows the same status in a

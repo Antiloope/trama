@@ -25,6 +25,7 @@ use trama_protocol::{
 };
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
+use crate::modules::ModuleState;
 use crate::music::Scale;
 
 /// How far the octave buttons move the pattern, down and up.
@@ -66,11 +67,32 @@ impl Default for StepSequencerSettings {
 /// One step: a scale degree, not a fixed note, so changing the octave moves
 /// the whole pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Step {
-    /// Scale degree, 0 = root.
-    degree: u8,
+pub struct Step {
+    /// Scale degree, 0 = root: the row of `grid` it is on.
+    pub degree: u8,
     /// MIDI velocity, 1 to 127.
-    velocity: u8,
+    pub velocity: u8,
+}
+
+/// A sequencer as it is: its settings, and the pattern played into it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepSequencerState {
+    pub settings: StepSequencerSettings,
+    /// Octaves the pattern is moved by, within [`OCTAVE_RANGE`].
+    pub octave: i8,
+    /// One entry per step; `None` is a rest.
+    pub pattern: Vec<Option<Step>>,
+}
+
+impl From<StepSequencerSettings> for StepSequencerState {
+    /// A sequencer with an empty pattern.
+    fn from(settings: StepSequencerSettings) -> StepSequencerState {
+        StepSequencerState {
+            settings,
+            octave: 0,
+            pattern: vec![None; usize::from(settings.steps)],
+        }
+    }
 }
 
 pub(crate) struct StepSequencer {
@@ -88,10 +110,16 @@ pub(crate) struct StepSequencer {
 }
 
 impl StepSequencer {
-    pub(crate) fn new(
+    /// A sequencer as `state` describes it.
+    pub(crate) fn restore(
         id: ModuleId,
-        settings: StepSequencerSettings,
+        state: StepSequencerState,
     ) -> Result<StepSequencer, &'static str> {
+        let StepSequencerState {
+            settings,
+            octave,
+            pattern,
+        } = state;
         if settings.steps == 0 || usize::from(settings.steps) > MAX_STEPS {
             return Err("a sequencer has 1 to 64 steps");
         }
@@ -105,6 +133,17 @@ impl StepSequencer {
             return Err("the rate must divide 96, such as 4, 8, 12, 16 or 32");
         }
         let (rows, steps) = (settings.rows, settings.steps);
+        if pattern.len() != usize::from(steps) {
+            return Err("the pattern has one entry per step");
+        }
+        let fits = |step: &Step| step.degree < rows && (1..=127).contains(&step.velocity);
+        if !pattern.iter().flatten().all(fits) {
+            return Err("each step's degree is a row of the grid, and its velocity 1 to 127");
+        }
+        let (low, high) = OCTAVE_RANGE;
+        if !(low..=high).contains(&octave) {
+            return Err("the octave is -3 to 3");
+        }
         Ok(StepSequencer {
             id,
             settings,
@@ -122,8 +161,8 @@ impl StepSequencer {
                 Port::output("octave_up", PortKind::Lights),
                 Port::output("octave_down", PortKind::Lights),
             ],
-            octave: 0,
-            pattern: vec![None; usize::from(steps)],
+            octave,
+            pattern,
             playhead: None,
             pitch_bend: PITCH_BEND_CENTER,
             modulation: 0,
@@ -255,6 +294,14 @@ impl Module for StepSequencer {
         &self.ports
     }
 
+    fn describe(&self) -> ModuleState {
+        ModuleState::StepSequencer(StepSequencerState {
+            settings: self.settings,
+            octave: self.octave,
+            pattern: self.pattern.clone(),
+        })
+    }
+
     fn receive(&mut self, input: &str, cell: Option<Cell>, action: Action, out: &mut Effects) {
         match (input, action, cell) {
             ("grid", Action::Press { velocity }, Some(cell)) => {
@@ -351,7 +398,7 @@ mod tests {
         let with = |change: fn(&mut StepSequencerSettings)| {
             let mut settings = StepSequencerSettings::default();
             change(&mut settings);
-            StepSequencer::new(id, settings).is_ok()
+            StepSequencer::restore(id, settings.into()).is_ok()
         };
         assert!(with(|_| {}));
         assert!(with(|s| s.steps = MAX_STEPS as u8));
@@ -372,7 +419,7 @@ mod tests {
                 rate,
                 ..StepSequencerSettings::default()
             };
-            let sequencer = StepSequencer::new(id, settings).unwrap();
+            let sequencer = StepSequencer::restore(id, settings.into()).unwrap();
             let EngineHalf::StepPlayer {
                 pulses_per_step, ..
             } = sequencer.engine_half()

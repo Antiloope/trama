@@ -48,7 +48,7 @@ fn button(
 fn core_at(bpm: f64, gamepad: bool) -> Core {
     let mut core = Core::new(bpm);
     for device in [pads(), joy(), synth()] {
-        core.add_device(device);
+        core.add_device(device).unwrap();
     }
     core.add_module(
         sequencer(),
@@ -71,22 +71,22 @@ fn core_at(bpm: f64, gamepad: bool) -> Core {
     for (control, module, port) in [
         (Control::RowButton { row: 7 }, MAIN_CLOCK, "play"),
         (Control::RowButton { row: 0 }, seq, "clear"),
-        (Control::Button("up"), seq, "octave_up"),
-        (Control::Button("down"), seq, "octave_down"),
-        (Control::Button("left"), MAIN_CLOCK, "tempo_down"),
-        (Control::Button("right"), MAIN_CLOCK, "tempo_up"),
+        (Control::named("up"), seq, "octave_up"),
+        (Control::named("down"), seq, "octave_down"),
+        (Control::named("left"), MAIN_CLOCK, "tempo_down"),
+        (Control::named("right"), MAIN_CLOCK, "tempo_up"),
     ] {
         button(&mut core, pads(), control, module, port);
     }
     if gamepad {
         for (control, module, port) in [
-            (Control::Button("south"), MAIN_CLOCK, "play"),
-            (Control::Button("dpad_up"), seq, "octave_up"),
-            (Control::Button("dpad_down"), seq, "octave_down"),
-            (Control::Button("dpad_left"), MAIN_CLOCK, "tempo_down"),
-            (Control::Button("dpad_right"), MAIN_CLOCK, "tempo_up"),
-            (Control::Axis("left_stick_y"), seq, "pitch_bend"),
-            (Control::Axis("right_trigger"), seq, "modulation"),
+            (Control::named("south"), MAIN_CLOCK, "play"),
+            (Control::named("dpad_up"), seq, "octave_up"),
+            (Control::named("dpad_down"), seq, "octave_down"),
+            (Control::named("dpad_left"), MAIN_CLOCK, "tempo_down"),
+            (Control::named("dpad_right"), MAIN_CLOCK, "tempo_up"),
+            (Control::named("left_stick_y"), seq, "pitch_bend"),
+            (Control::named("right_trigger"), seq, "modulation"),
         ] {
             button(&mut core, joy(), control, module, port);
         }
@@ -123,7 +123,7 @@ fn pad(row: u8, column: u8) -> Input {
 }
 
 fn arrow(name: &'static str) -> Input {
-    press(pads(), Control::Button(name))
+    press(pads(), Control::named(name))
 }
 
 fn row_button(row: u8) -> Input {
@@ -143,7 +143,7 @@ fn clear_button() -> Input {
 fn stick(name: &'static str, value: f32) -> Input {
     Input {
         device: joy(),
-        control: Control::Axis(name),
+        control: Control::named(name),
         action: Action::Move { value },
     }
 }
@@ -286,7 +286,7 @@ fn octave_buttons_move_the_whole_pattern() {
         engine_commands(&out),
         vec![set_step(0, 48), set_step(3, 60)]
     );
-    assert!(lights(&out).contains(&(Control::Button("up"), Light::solid(Color::Orange))));
+    assert!(lights(&out).contains(&(Control::named("up"), Light::solid(Color::Orange))));
 }
 
 #[test]
@@ -441,13 +441,13 @@ fn the_right_trigger_is_the_mod_wheel() {
 #[test]
 fn the_gamepad_plays_and_moves_octaves_too() {
     let mut core = core();
-    let out = core.handle_input(&press(joy(), Control::Button("south")));
+    let out = core.handle_input(&press(joy(), Control::named("south")));
     assert_eq!(
         engine_commands(&out),
         vec![EngineCommand::Play { clock: MAIN_CLOCK }]
     );
-    let out = core.handle_input(&press(joy(), Control::Button("dpad_up")));
-    assert!(lights(&out).contains(&(Control::Button("up"), Light::solid(Color::Orange))));
+    let out = core.handle_input(&press(joy(), Control::named("dpad_up")));
+    assert!(lights(&out).contains(&(Control::named("up"), Light::solid(Color::Orange))));
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn unknown_devices_and_controls_do_nothing() {
     let mut core = core();
     let other = DeviceId::new("other").unwrap();
     assert!(
-        core.handle_input(&press(other, Control::Button("up")))
+        core.handle_input(&press(other, Control::named("up")))
             .is_empty()
     );
     assert!(core.handle_input(&arrow("session")).is_empty());

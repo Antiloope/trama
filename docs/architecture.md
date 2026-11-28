@@ -18,8 +18,10 @@ audio or a microphone, can play through Trama to its outputs, and the
 looper records it into loops.
 
 The `trama` server holds one project open and owns it; commands in other
-terminals are its clients, and see and change it through its API (see
-"The server").
+terminals are its clients, and see, change, save and open it through its
+API (see "The server"). A project is a folder: the patch, with what was
+played into each module, and the loops its loopers recorded (see
+"Projects").
 
 Trama does three jobs, and each job is a layer:
 
@@ -93,13 +95,19 @@ pad means.
 Devices and modules have **names**: up to 32 lowercase letters, digits,
 `-` and `_`, starting with a letter, such as `pads`, `gamepad-2` or
 `sequencer`. A name is a fixed-size value, so messages that carry one
-still cross to and from the audio thread without allocating.
+still cross to and from the audio thread without allocating. A device and
+a module of a patch never share a name, and `audio-in` and `audio-out` are
+the sound card's, so the text of a point (see "Writing points") can only
+mean one thing.
 
 Adapters name controls by kind, never by model: a pad on a grid
-(`Control::Pad`), the button beside a grid's row (`Control::RowButton`), a
-grid's arrows (`up`, `down`, `left`, `right`), a gamepad's buttons and
-sticks by their place on the Xbox layout (`south`, `left_stick_y`). A
-connection made for one model works with every model of that kind.
+(`Control::Pad`), the button beside a grid's row (`Control::RowButton`),
+and any other control by a name (`Control::Named`): a grid's arrows (`up`,
+`down`, `left`, `right`), a gamepad's buttons and sticks by their place on
+the Xbox layout (`south`, `left_stick_y`). Whether a control presses or
+moves is in what it sends, so a trigger that clicks sends both under one
+name. A connection made for one model works with every model of that kind.
+A control's name is a fixed-size name like a device's.
 
 `MidiOut` goes from the engine straight to the synth's output, without the
 core, because notes and clock must land on the beat (see "Time").
@@ -228,6 +236,35 @@ A **connection** goes from what produces to what receives:
 The core checks every connection when it is made and refuses those that
 cannot work, saying why.
 
+A press and the light of the same control are two connections, one each
+way. `trama connect` from controls to a control input also connects the
+module's light output of the same name back to them, when it has one, so
+a grid lights up with what it plays; `--no-lights` connects only the
+presses, as when another connection lights those controls already.
+
+### Writing points
+
+Commands, project files and what Trama prints write the ends of
+connections the same way (`trama_core::text`):
+
+| Text                         | What it is                                        |
+|------------------------------|---------------------------------------------------|
+| `controller.south`           | a control of a device, by name                    |
+| `controller.pad:4,5`         | the pad in row 4, column 5                        |
+| `controller.pads:1-4,1-8`    | a zone: the pads of rows 1 to 4, columns 1 to 8   |
+| `controller.row_button:5`    | the button beside row 5                           |
+| `controller.row_buttons:5-8` | the buttons beside rows 5 to 8                    |
+| `synth.midi`                 | a device's MIDI input                             |
+| `audio-in.1`, `audio-out.2`  | channels of the sound card                        |
+| `seq.grid`                   | an input or an output of a module                 |
+
+Everything a person types or reads counts from 1, from the bottom-left:
+rows, columns, channels, and in project files and the API also steps,
+scale degrees, scenes and tracks. Inside, `Point`s and cells count from 0.
+A connection is `from -> to`, and a transform's map `0..1:60..180`, the
+range the control sends and the range the input takes. Nothing in it is
+special to a shell, so it is typed without quotes.
+
 ### The engine patch
 
 When modules or connections change, the core describes everything the
@@ -340,6 +377,22 @@ no memory of its own, and the swap moves the running looper's memory,
 loops and all, into it. The loops are the one piece of a module's state
 that only the engine has: they are audio, and they never cross to the
 core.
+
+### Loops in and out of the engine
+
+A project saves its loops (see "Projects"), so they leave the engine and
+come back to it without crossing the core:
+
+- **Out**: the controller asks for a copy of a clip, as long as the
+  engine last told (`EngineEvent::Clip` carries a clip's frames and bars),
+  and allocates it. The processor fills it at most 65 536 frames a block,
+  once nothing writes into that clip, and hands it back through another
+  queue. A clip emptied or recorded again first comes back as changed.
+- **In**: `set_patch_with_clips` prepares a patch whose loopers all get
+  memory of their own, nothing carried over, and puts the clips in it
+  before the swap. A clip at another sample rate is converted, along the
+  curve the looper plays clips at another speed with; one that does not
+  fit is given back.
 
 ### Latency
 
@@ -481,7 +534,7 @@ come out within a fraction of a millisecond of where they belong.
 ```
 
 These are `trama play`'s threads. The server runs the core on a thread
-of its own, beside its API's (see "The server").
+of its own, beside its API's and the disk's (see "The server").
 
 The engine has two halves: the **controller**, on the core's thread, sends
 `EngineCommand`s and prepared patches and reads `EngineEvent`s; the
@@ -504,7 +557,8 @@ even once, the sound clicks and the clock stumbles. So the processor
 Everything that crosses to and from the audio thread (commands, events,
 MIDI, anchors) is small, fixed-size and copied, so the queues never need
 memory; that is why names are fixed-size. A patch crosses as a pointer to
-memory the controller allocated, and comes back the same way. `crates/trama-engine/tests/realtime.rs` runs the processor under
+memory the controller allocated, and comes back the same way, and so does
+a clip being copied out. `crates/trama-engine/tests/realtime.rs` runs the processor under
 `assert_no_alloc`, which aborts the test if the audio path allocates.
 
 ## Crates
@@ -566,12 +620,16 @@ The main outside libraries:
 | `clap`              | program        | the command line                              |
 | `axum`, `tokio`     | program        | the server's API: HTTP and a WebSocket        |
 | `serde`, `serde_json` | program      | the API's JSON                                |
+| `serde_yaml_ng`     | program        | project files                                 |
+| `hound`             | program        | loops as WAV files                            |
 | `ureq`              | program        | commands talking to the server                |
 
 ## The program
 
-`trama` without a command runs the server (below), and `trama status` is a
-client of it. `trama doctor` lists the audio outputs and inputs, with
+`trama` without a command runs the server (below), and the commands that
+see, build, save and open its project (`status`, `add`, `remove`, `ports`,
+`connect`, `disconnect`, `connections`, `save`, `load`, `unload`,
+`autosave`) are clients of it. `trama doctor` lists the audio outputs and inputs, with
 their channels, and the MIDI ports and gamepads it finds. `trama play` runs
 the step sequencer and the looper, and monitors the sound card's inputs;
 everything it needs comes from its command-line options, and it runs on
@@ -579,14 +637,14 @@ its own, without the server.
 
 ### The server
 
-The server holds one project open, the scratch project, and owns it:
-every client sees and changes it through the API, never directly. The
-scratch project has its main clock and nothing else, and its folder is
-`scratch/` in the user data folder (`$XDG_DATA_HOME/trama`, by default
-`~/.local/share/trama`, on Linux; `~/Library/Application Support/trama` on
-macOS), laid out like a project's. The server opens the system's default
-audio output, which is the clock, and no input. Without a sound card it
-runs all the same, and its status warns that nothing plays.
+The server holds one project open and owns it: every client sees and
+changes it through the API, never directly. It starts on the scratch
+project, as it was left, whose folder is `scratch/` in the user data folder
+(`$XDG_DATA_HOME/trama`, by default `~/.local/share/trama`, on Linux;
+`~/Library/Application Support/trama` on macOS), laid out like a project's.
+The server opens the system's default audio output, which is the clock, and
+no input or device. Without a sound card it runs all the same, and its
+status warns that nothing plays.
 
 ```
   ┌──────────────────────────────────────────┐
@@ -597,6 +655,9 @@ runs all the same, and its status warns that nothing plays.
   │ project thread                           │  core, engine controller,
   │                                          │  sound card
   └──────────▲──────────────────┬────────────┘
+             │                  │ files to write   ┌──────────────┐
+             │                  └─────────────────▶│ disk thread  │
+             │                                     └──────────────┘
              │ requests          │ changes, one queue per client
   ┌──────────┴──────────────────▼────────────┐
   │ API thread (axum on one tokio thread)    │  HTTP and WebSockets
@@ -607,7 +668,9 @@ runs all the same, and its status warns that nothing plays.
 
 The project thread runs the core as `trama play` runs it on its main
 thread, and takes requests as messages between inputs: a status, a
-control for a module, a new client to tell about changes. The API thread
+control for a module, a change to the patch, a save, a project to open, a
+new client to tell about changes. It hands the files to write to the disk
+thread, so it never waits for the disk. The API thread
 turns each request into one of those messages and waits for the answer,
 so requests never touch the core and are handled one at a time, in order.
 
@@ -617,11 +680,28 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 |----------------------|-----------------------------------------------------------------|
 | `GET /api/status`    | the status, as JSON: what is open, the sound card, the modules, what they show, warnings |
 | `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`); 204, or 400 with the reason |
+| `POST /api/add`      | add a module, as a project file describes one (`{"name": "seq", "module": {"kind": "step-sequencer", "steps": 16}}`) |
+| `POST /api/remove`   | remove a module; answers the connections that went with it     |
+| `POST /api/connect`  | connect two points, with `map`, `curve` and `lights`; answers the connections made |
+| `POST /api/disconnect` | disconnect, with the light back unless `lights` is false; answers the connections removed |
+| `GET /api/connections` | every connection                                              |
+| `GET /api/ports/<module>` | a module's inputs and outputs                              |
+| `POST /api/save`     | save, or with a `folder` save there and open that folder        |
+| `POST /api/load`     | open the project in a `folder`; 409 if what is open would lose changes, unless `discard` |
+| `POST /api/unload`   | go back to an empty scratch project; 409 like `load`            |
+| `POST /api/autosave` | turn autosave `on` or off                                       |
 | `GET /api/changes`   | a WebSocket of changes                                          |
 | `GET /`              | the status as text, as `trama status` prints it                 |
 
+Folders are absolute paths: the commands make them so, since the server
+runs elsewhere. Requests that change something answer 204, or the JSON they
+announce, and 400 with the reason when they are refused.
+
 The changes WebSocket sends the whole status first, then every change: a
-clock's transport and tempo, a sequencer's steps and playhead. Lights and
+clock's transport and tempo, a sequencer's steps and playhead, modules
+added and removed, connections made and removed, and the project: what is
+open, whether it has unsaved changes, its autosave. Opening another
+project sends every client a new snapshot. Lights and
 MIDI are for devices and stay out. The project thread puts both the
 snapshot and the changes in the client's queue, so none is lost or
 repeated between them. A queue holds 4096 changes; a client that lets it
@@ -643,13 +723,97 @@ the lock when the server ends, even if it crashes, and a lock nobody holds
 means no server.
 
 Starting: take the lock, create the scratch project's folder, listen, write
-the port, then start the project thread (which opens the sound card and
-starts the core) and the API thread.
+the port, then start the disk thread, the project thread (which opens the
+sound card and the scratch project as it was left) and the API thread.
 
-Stopping (Ctrl+C): the project stops the transport, silences and darkens
-everything, gives the engine 100 ms, closes the sound card and drops every
-client's queue, so each WebSocket closes; the API then gets a second to
-close its connections, and the lock is released.
+Stopping (Ctrl+C): with autosave off and unsaved changes, the first Ctrl+C
+says so and the server keeps running; the next one goes on. What saves
+itself is saved, loops included. Then the project stops the transport,
+silences and darkens everything, gives the engine 100 ms, closes the sound
+card and drops every client's queue, so each WebSocket closes; the disk
+writes what it was given; the API gets a second to close its connections,
+and the lock is released.
+
+### Projects
+
+A project is a folder:
+
+```
+my-song/
+├── trama.yaml   the modules, with their settings and what was played into them; the connections; autosave
+└── loops/       one folder per looper, one WAV file per clip: scene-1-track-2.wav
+```
+
+`trama.yaml` starts with `version: 1`; Trama reads every version up to its
+own and refuses a newer one, saying so. It lists the modules in the order
+they were added, each with its kind and settings and what the core keeps
+of it (`ModuleState`): the main clock's tempo, a sequencer's pattern and
+octave, a gain's level and mute, which clips of a looper hold a recording
+and the bars each lasts. What plays right now and where playheads are is
+not saved. Then the connections, written as "Writing points" says, a
+transform as a `cable` with its `map` and `curve`. A module's entry is also
+what `POST /api/add` takes.
+
+```yaml
+version: 1
+autosave: true
+modules:
+  clock:
+    kind: clock
+    bpm: 120.0
+  seq:
+    kind: step-sequencer
+    steps: 4
+    rows: 8
+    root: 36
+    scale: minor
+    rate: 16
+    channel: 1
+    octave: 0
+    pattern:
+    - degree: 1
+      velocity: 100
+    - null
+    - degree: 3
+      velocity: 90
+    - null
+connections:
+- clock.clock -> seq.clock
+```
+
+Each clip that holds a recording is a WAV file of 32-bit floats, which any
+audio editor opens. Opening a project reads and checks everything first:
+a file that cannot be read changes nothing and says what is wrong; a clip
+whose file is missing is left out, with a warning. Then the music stops,
+as on quit, the engine gets the new patch with the clips in its loopers'
+memory, the project starts stopped, and every client gets a new snapshot.
+A clip that does not fit in its looper's memory does not play, and its
+file stays.
+
+**Saving.** The project writes `trama.yaml` when what it would write
+differs from what it last wrote or read, and asks the engine for a copy of
+each clip recorded since, which it writes, before the file, once the copy
+is back; the file of a clip that was emptied goes. Everything is written
+by the disk thread, in the order it was given, whole to a temporary file
+that is then renamed, so a crash leaves the old file or the new one. With
+autosave, on unless a project turns it off, this happens at most a second
+after a change; without it, on `trama save`, which answers once it is all
+on disk. A project has unsaved changes when what it would write differs
+from what is on disk.
+
+**The scratch project** always saves itself, loops included, so it
+survives a crash or a restart. It has changes when it is not empty.
+Saving it in a folder opens that project and empties the scratch project;
+leaving it any other way, with `load` or with a discard, empties it too.
+
+**Leaving.** `load` and `unload` refuse (409) to leave a project with
+autosave off and unsaved changes, or a scratch project with anything in
+it, until the request says to discard them; the command then asks whether
+to save, discard or cancel, and `--save` and `--discard` answer for
+scripts. A project that saves itself is saved on the way out. `trama save
+<folder>` saves what is open in another folder, which becomes the open
+project, and leaves the old folder as it was last saved; it creates a
+missing folder and refuses one with another project's `trama.yaml`.
 
 ### `trama play`
 

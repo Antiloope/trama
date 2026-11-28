@@ -307,6 +307,7 @@ fn loopers_never_allocate() {
         ],
     ];
     let mut states = Vec::new();
+    let mut copies = Vec::new();
     for (round, commands) in rounds.into_iter().enumerate() {
         for command in commands {
             engine.controller.send(command).unwrap();
@@ -323,12 +324,31 @@ fn loopers_never_allocate() {
             }
         });
         while let Some(event) = engine.controller.next_event() {
-            if let EngineEvent::Track { node, state, .. } = event {
-                states.push((node.0, state));
+            match event {
+                EngineEvent::Track { node, state, .. } => states.push((node.0, state)),
+                // The next rounds copy every clip recorded, while they
+                // record and play.
+                EngineEvent::Clip {
+                    node,
+                    track,
+                    scene,
+                    frames,
+                    bars,
+                } if frames > 0 => {
+                    engine
+                        .controller
+                        .copy_clip(node, track, scene, frames, bars)
+                        .unwrap();
+                }
+                _ => {}
             }
+        }
+        while let Some(copy) = engine.controller.next_copy() {
+            copies.push(copy.is_ok());
         }
     }
     assert!(output.iter().all(|s| s.is_finite()));
+    assert!(copies.contains(&true), "{copies:?}");
     // Both loopers recorded until their memory was full, played, and
     // stopped.
     for node in [200, 201] {
