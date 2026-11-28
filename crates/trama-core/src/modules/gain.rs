@@ -10,6 +10,7 @@
 use trama_protocol::{Action, Cell, Color, EngineCommand, Light, MAX_GAIN, NodeId, NodeKind};
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
+use crate::modules::ModuleState;
 
 const PORTS: [Port; 5] = [
     Port::input("in", PortKind::Audio, true),
@@ -38,7 +39,9 @@ impl Default for GainSettings {
 
 pub(crate) struct Gain {
     node: NodeId,
-    /// A linear factor, 0 to [`MAX_GAIN`].
+    /// As it was set, so it is saved as it was typed.
+    level_db: f32,
+    /// `level_db` as a linear factor, 0 to [`MAX_GAIN`].
     gain: f32,
     muted: bool,
 }
@@ -55,6 +58,7 @@ impl Gain {
         }
         Ok(Gain {
             node,
+            level_db: settings.level_db,
             gain: gain_from_decibels(settings.level_db),
             muted: settings.muted,
         })
@@ -76,9 +80,17 @@ impl Module for Gain {
         &PORTS
     }
 
+    fn describe(&self) -> ModuleState {
+        ModuleState::Gain(GainSettings {
+            level_db: self.level_db,
+            muted: self.muted,
+        })
+    }
+
     fn receive(&mut self, input: &str, _cell: Option<Cell>, action: Action, out: &mut Effects) {
         match (input, action) {
             ("level", Action::Move { value }) if !value.is_nan() => {
+                self.level_db = value;
                 let gain = gain_from_decibels(value);
                 if gain != self.gain {
                     self.gain = gain;

@@ -15,6 +15,7 @@ use trama_protocol::{
 };
 
 use crate::EngineError;
+use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
 use crate::patch::Outbox;
 
@@ -244,6 +245,34 @@ impl PreparedGraph {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Puts each of `clips` into its looper, converted to `sample_rate`.
+    /// Returns those that are for no looper here, or do not fit.
+    pub(crate) fn preload(&mut self, clips: Vec<ClipAudio>, sample_rate: u32) -> Vec<ClipAudio> {
+        let mut refused = Vec::new();
+        for clip in clips {
+            let result = match self.looper_mut(clip.node) {
+                Some(looper) => looper.preload(clip, sample_rate),
+                None => Err(clip),
+            };
+            if let Err(clip) = result {
+                refused.push(clip);
+            }
+        }
+        refused
+    }
+
+    /// Copies up to `budget` more frames of the clip `copy` is for.
+    pub(crate) fn copy_clip(&self, copy: &mut ClipCopy, budget: &mut usize) -> Progress {
+        let found = self
+            .by_id
+            .binary_search_by_key(&copy.audio.node, |&(id, _)| id)
+            .ok();
+        match found.map(|found| &self.nodes[self.by_id[found].1].process) {
+            Some(Process::Looper(looper)) => looper.copy(copy, budget),
+            _ => Progress::Changed,
+        }
     }
 
     fn looper_mut(&mut self, id: NodeId) -> Option<&mut Looper> {

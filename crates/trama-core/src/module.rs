@@ -14,6 +14,8 @@ use trama_protocol::{
     StepNote,
 };
 
+use crate::modules::ModuleState;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Input,
@@ -148,6 +150,9 @@ pub(crate) enum EngineHalf {
 
 pub(crate) trait Module {
     fn ports(&self) -> &[Port];
+
+    /// Its settings and what was played into it, to add it again as it is.
+    fn describe(&self) -> ModuleState;
 
     /// Something reached input `input`, at `cell` if the input is a grid.
     fn receive(&mut self, input: &str, cell: Option<Cell>, action: Action, out: &mut Effects);

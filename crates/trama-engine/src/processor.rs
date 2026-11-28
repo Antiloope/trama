@@ -10,6 +10,7 @@ use std::time::Instant;
 use rtrb::{Consumer, Producer};
 use trama_protocol::{EngineCommand, EngineEvent, MidiOut};
 
+use crate::clips::{COPY_FRAMES_PER_BLOCK, ClipCopy, Progress};
 use crate::graph::{Frames, MAX_FRAMES};
 use crate::looper::Moment;
 use crate::patch::{Outbox, PreparedPatch};
@@ -30,6 +31,10 @@ pub struct EngineProcessor {
     position: u64,
     /// The sound card's round trip, in samples.
     latency: u32,
+    /// Clips to copy for the controller, and where they go back.
+    copies: Consumer<Box<ClipCopy>>,
+    copied: Producer<Box<ClipCopy>>,
+    copying: Option<Box<ClipCopy>>,
 }
 
 impl EngineProcessor {
@@ -39,6 +44,8 @@ impl EngineProcessor {
         retired: Producer<Box<PreparedPatch>>,
         events: Producer<EngineEvent>,
         midi: Producer<MidiOut>,
+        copies: Consumer<Box<ClipCopy>>,
+        copied: Producer<Box<ClipCopy>>,
     ) -> EngineProcessor {
         EngineProcessor {
             config,
@@ -53,6 +60,9 @@ impl EngineProcessor {
             ramp_frames: (f64::from(config.sample_rate) * RAMP_SECONDS).round() as u32,
             position: 0,
             latency: 0,
+            copies,
+            copied,
+            copying: None,
         }
     }
 
@@ -108,6 +118,7 @@ impl EngineProcessor {
             offset += len;
         }
         self.position = block_end;
+        self.copy_clips();
     }
 
     /// Samples computed since the engine started.
@@ -138,6 +149,35 @@ impl EngineProcessor {
                     let _ = self.retired.push(old);
                 }
                 Err(_) => return,
+            }
+        }
+    }
+
+    /// Copies up to [`COPY_FRAMES_PER_BLOCK`] frames of the clips the
+    /// controller asked for, and hands back each copy that is done. A copy
+    /// waits while there is no room to hand it back: the processor never
+    /// frees one itself.
+    fn copy_clips(&mut self) {
+        let mut budget = COPY_FRAMES_PER_BLOCK;
+        while budget > 0 {
+            if self.copying.is_none() {
+                self.copying = self.copies.pop().ok();
+            }
+            let Some(copy) = self.copying.as_deref_mut() else {
+                return;
+            };
+            if copy.copied < copy.frames && !copy.changed {
+                match self.patch.graph.copy_clip(copy, &mut budget) {
+                    Progress::Waiting | Progress::Copied => return,
+                    Progress::Changed => copy.changed = true,
+                    Progress::Finished => {}
+                }
+            }
+            if self.copied.is_full() {
+                return;
+            }
+            if let Some(copy) = self.copying.take() {
+                let _ = self.copied.push(copy);
             }
         }
     }
@@ -201,12 +241,16 @@ mod tests {
         let (retired_tx, mut retired) = RingBuffer::new(1);
         let (events, _events_rx) = RingBuffer::new(8);
         let (midi, _midi_rx) = RingBuffer::new(64);
+        let (_copies, copies_rx) = RingBuffer::new(1);
+        let (copied, _copied_rx) = RingBuffer::new(1);
         let mut processor = EngineProcessor::new(
             EngineConfig::new(48_000),
             inbox_rx,
             retired_tx,
             events,
             midi,
+            copies_rx,
+            copied,
         );
         let block = |processor: &mut EngineProcessor| {
             let mut output = [0.0_f32; 1024];

@@ -10,11 +10,14 @@
 //!   never touch the core and never wait for each other;
 //! - the API's: an HTTP server, which turns requests into messages for the
 //!   project and sends its changes on to WebSocket clients;
+//! - the disk's, which writes the project's files, so the project never
+//!   waits for the disk;
 //! - the sound card's audio threads, which run the engine's processor.
 //!
 //! Only one server runs on a user data folder at a time: it holds the
 //! folder's lock (see [`crate::user_data`]).
 
+mod disk;
 mod http;
 mod project;
 
@@ -29,6 +32,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::api::Status;
 use crate::user_data::{LockError, Running, ServerLock, UserData};
+use disk::Disk;
 use project::ToProject;
 
 pub struct ServerConfig {
@@ -85,8 +89,8 @@ fn io_error(doing: &'static str) -> impl FnOnce(io::Error) -> StartError {
 }
 
 impl Server {
-    /// Takes the user data folder's lock, opens the scratch project and
-    /// starts listening.
+    /// Takes the user data folder's lock, opens the scratch project as it
+    /// was left and starts listening.
     pub fn start(config: ServerConfig) -> Result<Server, StartError> {
         let mut lock = config
             .user_data
@@ -104,11 +108,13 @@ impl Server {
         lock.write_port(port)
             .map_err(io_error("writing the port into the lock file"))?;
 
+        let disk = Disk::start().map_err(io_error("starting the disk's thread"))?;
         let (to_project, inbox) = crossbeam_channel::unbounded();
         let sound_card = config.sound_card;
+        let scratch = config.user_data.scratch_project();
         let project = thread::Builder::new()
             .name("project".into())
-            .spawn(move || project::run(sound_card, &inbox))
+            .spawn(move || project::run(sound_card, scratch, disk, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let api = http::start(listeners, port, to_project.clone(), api_stopping)

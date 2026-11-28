@@ -60,28 +60,20 @@ impl PadEvent {
 
 fn translate(event: PadEvent) -> Option<(Control, Action)> {
     match event {
-        PadEvent::Pressed(button) => Some((
-            Control::Button(button_name(button)?),
-            Action::Press { velocity: 1.0 },
-        )),
-        PadEvent::Released(button) => {
-            Some((Control::Button(button_name(button)?), Action::Release))
+        PadEvent::Pressed(button) => {
+            Some((button_control(button)?, Action::Press { velocity: 1.0 }))
         }
-        PadEvent::Changed(Button::LeftTrigger2, value) => {
-            Some((Control::Axis("left_trigger"), Action::Move { value }))
-        }
-        PadEvent::Changed(Button::RightTrigger2, value) => {
-            Some((Control::Axis("right_trigger"), Action::Move { value }))
+        PadEvent::Released(button) => Some((button_control(button)?, Action::Release)),
+        PadEvent::Changed(button @ (Button::LeftTrigger2 | Button::RightTrigger2), value) => {
+            Some((button_control(button)?, Action::Move { value }))
         }
         PadEvent::Changed(..) => None,
-        PadEvent::Moved(axis, value) => {
-            Some((Control::Axis(axis_name(axis)?), Action::Move { value }))
-        }
+        PadEvent::Moved(axis, value) => Some((axis_control(axis)?, Action::Move { value })),
     }
 }
 
-fn button_name(button: Button) -> Option<&'static str> {
-    Some(match button {
+fn button_control(button: Button) -> Option<Control> {
+    Some(Control::named(match button {
         Button::South => "south",
         Button::East => "east",
         Button::North => "north",
@@ -100,17 +92,17 @@ fn button_name(button: Button) -> Option<&'static str> {
         Button::DPadLeft => "dpad_left",
         Button::DPadRight => "dpad_right",
         _ => return None,
-    })
+    }))
 }
 
-fn axis_name(axis: Axis) -> Option<&'static str> {
-    Some(match axis {
+fn axis_control(axis: Axis) -> Option<Control> {
+    Some(Control::named(match axis {
         Axis::LeftStickX => "left_stick_x",
         Axis::LeftStickY => "left_stick_y",
         Axis::RightStickX => "right_stick_x",
         Axis::RightStickY => "right_stick_y",
         _ => return None,
-    })
+    }))
 }
 
 /// What the gamepads report.
@@ -223,15 +215,15 @@ mod tests {
     fn buttons_and_sticks_get_names() {
         assert_eq!(
             translate(PadEvent::Pressed(Button::South)),
-            Some((Control::Button("south"), Action::Press { velocity: 1.0 }))
+            Some((Control::named("south"), Action::Press { velocity: 1.0 }))
         );
         assert_eq!(
             translate(PadEvent::Released(Button::DPadUp)),
-            Some((Control::Button("dpad_up"), Action::Release))
+            Some((Control::named("dpad_up"), Action::Release))
         );
         assert_eq!(
             translate(PadEvent::Moved(Axis::LeftStickY, -0.5)),
-            Some((Control::Axis("left_stick_y"), Action::Move { value: -0.5 }))
+            Some((Control::named("left_stick_y"), Action::Move { value: -0.5 }))
         );
     }
 
@@ -239,7 +231,10 @@ mod tests {
     fn analog_triggers_move_like_axes() {
         assert_eq!(
             translate(PadEvent::Changed(Button::RightTrigger2, 0.25)),
-            Some((Control::Axis("right_trigger"), Action::Move { value: 0.25 }))
+            Some((
+                Control::named("right_trigger"),
+                Action::Move { value: 0.25 }
+            ))
         );
         assert_eq!(translate(PadEvent::Changed(Button::South, 1.0)), None);
     }

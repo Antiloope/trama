@@ -25,18 +25,28 @@
 //! outputs, because notes and clock must land on the beat. Each message
 //! names the device it is for.
 //!
+//! The loopers' recordings live only in the engine. To save one, the
+//! controller asks for a copy, which the processor fills a piece per block
+//! and hands back; to load one, a patch is prepared with it in its looper's
+//! memory.
+//!
 //! The engine knows nothing about sound cards or devices: it is just "audio
 //! in, audio out", and MIDI for devices it knows only by name. That is what
 //! lets tests run it offline.
 
+mod clips;
 mod error;
 mod graph;
 mod looper;
 mod patch;
 mod processor;
 
+use std::collections::VecDeque;
+
+use clips::ClipCopy;
+pub use clips::{ClipAudio, ClipChanged};
 pub use error::EngineError;
-use looper::LooperShape;
+use looper::{LooperShape, touched};
 use patch::PreparedPatch;
 pub use processor::EngineProcessor;
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -77,6 +87,9 @@ const MIDI_QUEUE: usize = 8192;
 /// controller never sends more, so the processor always has room to hand
 /// the old patch back.
 const PATCHES_IN_FLIGHT: usize = 8;
+/// How many clips can be on their way to be copied, or back. The
+/// controller keeps the rest waiting.
+const COPIES_IN_FLIGHT: usize = 16;
 
 /// What crosses to the processor, in the order it was sent. A patch is a
 /// pointer, so this stays small and fixed-size.
@@ -92,6 +105,8 @@ impl Engine {
         let (retired_tx, retired_rx) = RingBuffer::new(PATCHES_IN_FLIGHT);
         let (event_tx, event_rx) = RingBuffer::new(EVENT_QUEUE);
         let (midi_tx, midi_rx) = RingBuffer::new(MIDI_QUEUE);
+        let (copies_tx, copies_rx) = RingBuffer::new(COPIES_IN_FLIGHT);
+        let (copied_tx, copied_rx) = RingBuffer::new(COPIES_IN_FLIGHT);
         Engine {
             controller: EngineController {
                 inbox: inbox_tx,
@@ -100,8 +115,14 @@ impl Engine {
                 patches_in_flight: 0,
                 events: event_rx,
                 loopers: Vec::new(),
+                copies: copies_tx,
+                copied: copied_rx,
+                copies_in_flight: 0,
+                waiting_copies: VecDeque::new(),
             },
-            processor: EngineProcessor::new(config, inbox_rx, retired_tx, event_tx, midi_tx),
+            processor: EngineProcessor::new(
+                config, inbox_rx, retired_tx, event_tx, midi_tx, copies_rx, copied_tx,
+            ),
             midi: midi_rx,
         }
     }
@@ -119,6 +140,21 @@ pub struct EngineController {
     /// the order they are sent, so the next patch replaces that one, and
     /// its loopers take over that one's memory instead of allocating.
     loopers: Vec<(NodeId, LooperShape)>,
+    copies: Producer<Box<ClipCopy>>,
+    copied: Consumer<Box<ClipCopy>>,
+    /// Copies sent that have not come back yet.
+    copies_in_flight: usize,
+    /// Copies asked for that wait for room in the queue.
+    waiting_copies: VecDeque<CopyRequest>,
+}
+
+struct CopyRequest {
+    node: NodeId,
+    track: u8,
+    scene: u8,
+    channels: u8,
+    frames: u64,
+    bars: u32,
 }
 
 impl EngineController {
@@ -144,6 +180,30 @@ impl EngineController {
             return Err(EngineError::QueueFull);
         }
         let prepared = Box::new(patch::prepare(patch, self.sample_rate, &self.loopers)?);
+        self.send_patch(prepared)
+    }
+
+    /// Like [`EngineController::set_patch`], but every looper of `patch`
+    /// starts with memory of its own, holding `clips`, as when a project is
+    /// opened: nothing carries over from the patch before. A clip at
+    /// another sample rate is converted. Returns the clips that are for no
+    /// looper of `patch`, or do not fit in its memory.
+    pub fn set_patch_with_clips(
+        &mut self,
+        patch: &EnginePatch,
+        clips: Vec<ClipAudio>,
+    ) -> Result<Vec<ClipAudio>, EngineError> {
+        self.free_retired_patches();
+        if self.patches_in_flight >= PATCHES_IN_FLIGHT {
+            return Err(EngineError::QueueFull);
+        }
+        let mut prepared = Box::new(patch::prepare(patch, self.sample_rate, &[])?);
+        let refused = prepared.graph.preload(clips, self.sample_rate);
+        self.send_patch(prepared)?;
+        Ok(refused)
+    }
+
+    fn send_patch(&mut self, prepared: Box<PreparedPatch>) -> Result<(), EngineError> {
         let loopers = prepared.loopers();
         match self.inbox.push(ToProcessor::Patch(prepared)) {
             Ok(()) => {
@@ -152,6 +212,93 @@ impl EngineController {
                 Ok(())
             }
             Err(rtrb::PushError::Full(_)) => Err(EngineError::QueueFull),
+        }
+    }
+
+    /// Asks for a copy of clip `scene` of track `track` of the looper
+    /// `node`, which the last [`EngineEvent::Clip`] about it said is
+    /// `frames` long and lasts `bars` bars. The processor copies it a piece
+    /// per block, once nothing is writing into it, so the audio thread is
+    /// never held up. The copy comes back through
+    /// [`EngineController::next_copy`].
+    pub fn copy_clip(
+        &mut self,
+        node: NodeId,
+        track: u8,
+        scene: u8,
+        frames: u64,
+        bars: u32,
+    ) -> Result<(), EngineError> {
+        let shape = self
+            .loopers
+            .iter()
+            .find(|(id, _)| *id == node)
+            .map(|&(_, shape)| shape)
+            .ok_or(EngineError::UnknownNode(node))?;
+        if frames == 0 {
+            return Err(EngineError::EmptyClip { node, track, scene });
+        }
+        self.waiting_copies.push_back(CopyRequest {
+            node,
+            track,
+            scene,
+            channels: shape.channels(),
+            frames,
+            bars,
+        });
+        self.send_copies();
+        Ok(())
+    }
+
+    /// A copy asked for with [`EngineController::copy_clip`], or the clip
+    /// it was for if that changed first.
+    pub fn next_copy(&mut self) -> Option<Result<ClipAudio, ClipChanged>> {
+        let copy = self.copied.pop().ok()?;
+        self.copies_in_flight -= 1;
+        self.send_copies();
+        let ClipCopy { audio, changed, .. } = *copy;
+        Some(if changed {
+            Err(ClipChanged {
+                node: audio.node,
+                track: audio.track,
+                scene: audio.scene,
+            })
+        } else {
+            Ok(audio)
+        })
+    }
+
+    /// Whether copies asked for have not all come back.
+    pub fn copying(&self) -> bool {
+        self.copies_in_flight > 0 || !self.waiting_copies.is_empty()
+    }
+
+    fn send_copies(&mut self) {
+        while self.copies_in_flight < COPIES_IN_FLIGHT {
+            let Some(request) = self.waiting_copies.pop_front() else {
+                return;
+            };
+            let samples = request.frames as usize * usize::from(request.channels);
+            let copy = Box::new(ClipCopy {
+                audio: ClipAudio {
+                    node: request.node,
+                    track: request.track,
+                    scene: request.scene,
+                    channels: request.channels,
+                    sample_rate: self.sample_rate,
+                    bars: request.bars,
+                    // The processor writes into it, so the system must have
+                    // provided its memory already.
+                    samples: touched(samples),
+                },
+                frames: request.frames,
+                copied: 0,
+                changed: false,
+            });
+            if self.copies.push(copy).is_err() {
+                return;
+            }
+            self.copies_in_flight += 1;
         }
     }
 

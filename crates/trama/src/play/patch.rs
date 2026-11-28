@@ -154,7 +154,7 @@ pub fn connect_loop_audio(
 
 /// The sequencer's notes and the main clock to `synth`.
 pub fn connect_synth(core: &mut Core, synth: DeviceId) -> Result<(), PatchError> {
-    core.add_device(synth);
+    core.add_device(synth)?;
     for (module, output) in [(SEQUENCER, "notes"), (MAIN_CLOCK, "clock")] {
         core.connect(Connection::new(
             Point::module(module, output),
@@ -170,7 +170,7 @@ pub fn connect_synth(core: &mut Core, synth: DeviceId) -> Result<(), PatchError>
 /// are rows. Up and down move the octave, left and right the tempo. Each
 /// control shows the light of what it does.
 pub fn connect_pads(core: &mut Core, pads: DeviceId, layout: Layout) -> Result<(), PatchError> {
-    core.add_device(pads);
+    core.add_device(pads)?;
     let both_ways = |core: &mut Core, control: Point, port: Point, lit: bool| {
         core.connect(Connection::new(control, port))?;
         if lit {
@@ -229,10 +229,10 @@ pub fn connect_pads(core: &mut Core, pads: DeviceId, layout: Layout) -> Result<(
         }
     }
     for (control, module, port) in [
-        (Control::Button("up"), SEQUENCER, "octave_up"),
-        (Control::Button("down"), SEQUENCER, "octave_down"),
-        (Control::Button("left"), MAIN_CLOCK, "tempo_down"),
-        (Control::Button("right"), MAIN_CLOCK, "tempo_up"),
+        (Control::named("up"), SEQUENCER, "octave_up"),
+        (Control::named("down"), SEQUENCER, "octave_down"),
+        (Control::named("left"), MAIN_CLOCK, "tempo_down"),
+        (Control::named("right"), MAIN_CLOCK, "tempo_up"),
     ] {
         both_ways(
             core,
@@ -248,15 +248,15 @@ pub fn connect_pads(core: &mut Core, pads: DeviceId, layout: Layout) -> Result<(
 /// left stick bends the pitch and the right trigger is the modulation
 /// wheel. Every gamepad connected this way plays the same sequencer.
 pub fn connect_gamepad(core: &mut Core, gamepad: DeviceId) -> Result<(), PatchError> {
-    core.add_device(gamepad);
+    core.add_device(gamepad)?;
     for (control, module, port) in [
-        (Control::Button("south"), MAIN_CLOCK, "play"),
-        (Control::Button("dpad_up"), SEQUENCER, "octave_up"),
-        (Control::Button("dpad_down"), SEQUENCER, "octave_down"),
-        (Control::Button("dpad_left"), MAIN_CLOCK, "tempo_down"),
-        (Control::Button("dpad_right"), MAIN_CLOCK, "tempo_up"),
-        (Control::Axis("left_stick_y"), SEQUENCER, "pitch_bend"),
-        (Control::Axis("right_trigger"), SEQUENCER, "modulation"),
+        (Control::named("south"), MAIN_CLOCK, "play"),
+        (Control::named("dpad_up"), SEQUENCER, "octave_up"),
+        (Control::named("dpad_down"), SEQUENCER, "octave_down"),
+        (Control::named("dpad_left"), MAIN_CLOCK, "tempo_down"),
+        (Control::named("dpad_right"), MAIN_CLOCK, "tempo_up"),
+        (Control::named("left_stick_y"), SEQUENCER, "pitch_bend"),
+        (Control::named("right_trigger"), SEQUENCER, "modulation"),
     ] {
         core.connect(Connection::new(
             Point::control(gamepad, control),

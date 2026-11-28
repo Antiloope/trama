@@ -2,7 +2,7 @@
 
 //! `Input`: something happened on a device.
 
-use crate::name::DeviceId;
+use crate::name::{DeviceId, Name};
 
 /// A control on a device, named by what kind of control it is rather than by
 /// the model it is on, so a connection works with every device of the same
@@ -10,21 +10,37 @@ use crate::name::DeviceId;
 ///
 /// - Grid controllers report their pads as [`Control::Pad`], the buttons
 ///   beside the rows as [`Control::RowButton`], and their arrow buttons as
-///   `"up"`, `"down"`, `"left"` and `"right"`.
-/// - Gamepads use the Xbox layout's positions: `"south"` (A), `"east"`,
-///   `"north"`, `"west"`, `"dpad_up"`, `"left_bumper"`, `"start"` and so on.
+///   `up`, `down`, `left` and `right`.
+/// - Gamepads use the Xbox layout's positions: `south` (A), `east`,
+///   `north`, `west`, `dpad_up`, `left_bumper`, `start`, the sticks
+///   `left_stick_x` and `left_stick_y`, the triggers `left_trigger` and
+///   `right_trigger`, and so on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Control {
     /// A pad on a grid, counted from the bottom-left corner, starting at 0.
     Pad { row: u8, column: u8 },
     /// The button beside row `row` of a grid, counted like pads.
     RowButton { row: u8 },
-    /// A button, such as `"up"` or `"south"`. A button that only one model
-    /// has keeps that model's label, such as `"capture"`.
-    Button(&'static str),
-    /// Something that moves: a stick (-1.0 to 1.0) or a trigger (0.0 to 1.0),
-    /// such as `"left_stick_y"` or `"right_trigger"`.
-    Axis(&'static str),
+    /// Any other control, by name. A button sends presses and releases; a
+    /// stick (-1.0 to 1.0) or a trigger (0.0 to 1.0) sends moves, and a
+    /// trigger that also clicks sends both. A control that only one model
+    /// has keeps that model's label, such as `capture`.
+    Named(Name),
+}
+
+impl Control {
+    /// The control called `name`, for names written in the code.
+    ///
+    /// # Panics
+    ///
+    /// If `name` is not a valid [`Name`]; in a constant, that is a compile
+    /// error.
+    pub const fn named(name: &str) -> Control {
+        match Name::new(name) {
+            Some(name) => Control::Named(name),
+            None => panic!("not a name"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

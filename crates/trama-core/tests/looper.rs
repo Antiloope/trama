@@ -29,7 +29,7 @@ fn looper() -> ModuleId {
 /// tracks, and the top row button held to delete.
 fn core_with(settings: LooperSettings) -> Core {
     let mut core = Core::new(120.0);
-    core.add_device(pads());
+    core.add_device(pads()).unwrap();
     core.add_module(looper(), ModuleSettings::Looper(settings))
         .unwrap();
     let clips = Point::Pads {
@@ -319,7 +319,8 @@ fn a_recording_the_engine_drops_leaves_the_clip_empty() {
         node,
         track: 0,
         scene: 0,
-        recorded: false,
+        frames: 0,
+        bars: 0,
     });
     assert_eq!(light_of(&out, pad(0, 0)), Some(Light::solid(Color::Red)));
     let out = report(&mut core, node, 0, TrackState::Stopped);

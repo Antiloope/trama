@@ -18,6 +18,9 @@
 //! Every project has a main clock, [`MAIN_CLOCK`]; modules that follow a
 //! tempo follow it unless their `clock` input is connected to another.
 //!
+//! A device and a module of the patch never share a name, so the text of
+//! a point ([`text`]) can only mean one of them.
+//!
 //! The core has no devices, no audio and no threads of its own: every method
 //! takes a message or a change and returns the messages to send. That makes
 //! it plain logic, easy to test.
@@ -26,20 +29,23 @@ pub mod module;
 pub mod modules;
 pub mod music;
 pub mod patch;
+pub mod text;
 
 use std::collections::{BTreeSet, HashMap};
 
 pub use module::{Direction, Port, PortKind, Shape};
 use module::{Effect, Effects, EngineHalf, Module};
-pub use modules::ModuleSettings;
 use modules::clock::Clock;
 use modules::gain::Gain;
 use modules::looper::Looper;
 use modules::step_sequencer::StepSequencer;
+pub use modules::{ModuleSettings, ModuleState};
 pub use patch::{Connection, Curve, PatchError, Point, RowButtons, Transform, Zone};
+pub use text::TextError;
+use text::{Parsed, RESERVED_NAMES};
 use trama_protocol::{
     Action, ClockDescription, Command, Control, DeviceId, EngineCommand, EngineEvent, EnginePatch,
-    Input, Jack, Light, ModuleId, NodeId, NodeKind, Notification, StepPlayerDescription,
+    Input, Jack, Light, ModuleId, Name, NodeId, NodeKind, Notification, StepPlayerDescription,
 };
 
 /// The project's main clock.
@@ -96,14 +102,28 @@ impl Core {
         }
     }
 
-    /// Adds `device` to the devices connections can use. Returns `false` if
-    /// it was there already.
-    pub fn add_device(&mut self, device: DeviceId) -> bool {
+    /// Adds `device` to the devices connections can use, if it is not
+    /// there already.
+    pub fn add_device(&mut self, device: DeviceId) -> Result<(), PatchError> {
         if self.devices.contains(&device) {
-            return false;
+            return Ok(());
         }
+        self.check_name(device.name())?;
         self.devices.push(device);
-        true
+        Ok(())
+    }
+
+    /// Whether `name` is free for a new device or module.
+    fn check_name(&self, name: Name) -> Result<(), PatchError> {
+        if RESERVED_NAMES.contains(&name.as_str()) {
+            return Err(PatchError::ReservedName(name));
+        }
+        let taken = self.devices.iter().any(|d| d.name() == name)
+            || self.modules.iter().any(|s| s.id.name() == name);
+        if taken {
+            return Err(PatchError::NameTaken(name));
+        }
+        Ok(())
     }
 
     pub fn devices(&self) -> &[DeviceId] {
@@ -115,19 +135,32 @@ impl Core {
         id: ModuleId,
         settings: ModuleSettings,
     ) -> Result<Vec<Output>, PatchError> {
+        self.restore_module(id, ModuleState::from(settings))
+    }
+
+    /// Adds module `id` as `state` describes it, as another module was when
+    /// it was described. The main clock is the only clock: give its tempo to
+    /// [`Core::new`].
+    pub fn restore_module(
+        &mut self,
+        id: ModuleId,
+        state: ModuleState,
+    ) -> Result<Vec<Output>, PatchError> {
         if self.slot(id).is_some() {
             return Err(PatchError::DuplicateModule(id));
         }
+        self.check_name(id.name())?;
         let node = NodeId(self.next_node);
         let invalid = |reason| PatchError::InvalidSettings { module: id, reason };
-        let mut module: Box<dyn Module> = match settings {
-            ModuleSettings::StepSequencer(settings) => {
-                Box::new(StepSequencer::new(id, settings).map_err(invalid)?)
+        let mut module: Box<dyn Module> = match state {
+            ModuleState::Clock { .. } => {
+                return Err(invalid("a project has one clock, its main clock"));
             }
-            ModuleSettings::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
-            ModuleSettings::Looper(settings) => {
-                Box::new(Looper::new(node, settings).map_err(invalid)?)
+            ModuleState::StepSequencer(state) => {
+                Box::new(StepSequencer::restore(id, state).map_err(invalid)?)
             }
+            ModuleState::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
+            ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -176,6 +209,88 @@ impl Core {
     /// Module `id`'s definition: its inputs and outputs.
     pub fn ports(&self, id: ModuleId) -> Option<&[Port]> {
         Some(self.slot(id)?.module.ports())
+    }
+
+    /// Module `id` as it is, to add it again with [`Core::restore_module`].
+    pub fn module_state(&self, id: ModuleId) -> Option<ModuleState> {
+        Some(self.slot(id)?.module.describe())
+    }
+
+    /// The node of the audio graph that module `id`'s engine half is, if it
+    /// is one.
+    pub fn node(&self, id: ModuleId) -> Option<NodeId> {
+        let slot = self.slot(id)?;
+        matches!(
+            slot.module.engine_half(),
+            EngineHalf::Node(_) | EngineHalf::Looper { .. }
+        )
+        .then_some(slot.node)
+    }
+
+    /// The module whose engine half is node `node`.
+    pub fn module_of(&self, node: NodeId) -> Option<ModuleId> {
+        self.modules
+            .iter()
+            .find(|s| s.node == node && self.node(s.id) == Some(node))
+            .map(|s| s.id)
+    }
+
+    /// The point `text` names in this patch, written as [`text`] says.
+    pub fn point(&self, text: &str) -> Result<Point, TextError> {
+        let (owner, part) = match text::parse(text)? {
+            Parsed::Point(point) => return Ok(point),
+            Parsed::Named { owner, part } => (owner, part),
+        };
+        let module = ModuleId::from(owner);
+        if let Some(slot) = self.slot(module) {
+            return slot
+                .module
+                .ports()
+                .iter()
+                .find(|p| p.name == part)
+                .map(|p| Point::module(module, p.name))
+                .ok_or_else(|| TextError::NoSuchPort {
+                    module,
+                    port: part.into(),
+                });
+        }
+        let device = DeviceId::from(owner);
+        if !self.devices.contains(&device) {
+            return Err(TextError::Unknown(owner));
+        }
+        if part == "midi" {
+            return Ok(Point::Midi(device));
+        }
+        let name = Name::new(part).ok_or_else(|| TextError::Syntax {
+            text: text.into(),
+            expected: "a control is named with lowercase letters, digits, - and _",
+        })?;
+        Ok(Point::control(device, Control::Named(name)))
+    }
+
+    /// The connection that lights the controls `connection` takes presses
+    /// from: from the module's light output of the same name back to them.
+    /// `None` if `connection` does not go from controls to a control input
+    /// with such a light.
+    pub fn light_back(&self, connection: &Connection) -> Option<Connection> {
+        let Point::Module { module, port } = connection.to else {
+            return None;
+        };
+        if !matches!(
+            connection.from,
+            Point::Control { .. } | Point::Pads { .. } | Point::RowButtons { .. }
+        ) {
+            return None;
+        }
+        let ports = self.ports(module)?;
+        let is_control_input = ports.iter().any(|p| {
+            p.name == port && p.direction == Direction::Input && p.kind == PortKind::Control
+        });
+        let light = ports.iter().find(|p| {
+            p.name == port && p.direction == Direction::Output && p.kind == PortKind::Lights
+        })?;
+        is_control_input
+            .then(|| Connection::new(Point::module(module, light.name), connection.from))
     }
 
     pub fn connect(&mut self, connection: Connection) -> Result<Vec<Output>, PatchError> {
@@ -525,7 +640,10 @@ impl Core {
         } = *connection;
         let source = self.end(from, Direction::Output)?;
         let destination = self.end(to, Direction::Input)?;
-        let cannot = PatchError::CannotConnect { from, to };
+        let cannot = PatchError::CannotConnect {
+            from: Box::new(from),
+            to: Box::new(to),
+        };
         let same_shape = |a: Shape, b: Shape| {
             matches!(
                 (a, b),
@@ -627,8 +745,8 @@ impl Core {
             _ => Shape::One,
         };
         let wrong_way = || PatchError::CannotConnect {
-            from: point,
-            to: point,
+            from: Box::new(point),
+            to: Box::new(point),
         };
         Ok(match (point, direction) {
             (Point::Module { module, port }, direction) => {

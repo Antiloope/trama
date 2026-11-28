@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Json, Request, State};
+use axum::extract::{Json, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -26,9 +26,15 @@ use crossbeam_channel::Sender;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use super::project::ToProject;
+use serde::Serialize;
+
+use super::project::{Refusal, Reply, ToProject};
 use super::{StartError, log};
-use crate::api::{self, CHANGES_PATH, CONTROL_PATH, ControlRequest, ErrorReply, STATUS_PATH};
+use crate::api::{
+    self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CONNECT_PATH, CONNECTIONS_PATH, CONTROL_PATH,
+    DISCONNECT_PATH, ErrorReply, LOAD_PATH, PORTS_PATH, REMOVE_PATH, SAVE_PATH, STATUS_PATH,
+    UNLOAD_PATH,
+};
 
 /// The changes a WebSocket client may have waiting before it is let go.
 const WATCHER_QUEUE: usize = 4096;
@@ -103,6 +109,16 @@ async fn serve(
         .route("/", get(page))
         .route(STATUS_PATH, get(status))
         .route(CONTROL_PATH, post(control))
+        .route(LOAD_PATH, post(load))
+        .route(UNLOAD_PATH, post(unload))
+        .route(SAVE_PATH, post(save))
+        .route(AUTOSAVE_PATH, post(autosave))
+        .route(ADD_PATH, post(add))
+        .route(REMOVE_PATH, post(remove))
+        .route(CONNECT_PATH, post(connect))
+        .route(DISCONNECT_PATH, post(disconnect))
+        .route(CONNECTIONS_PATH, get(connections))
+        .route(&format!("{PORTS_PATH}/{{module}}"), get(ports))
         .route(CHANGES_PATH, get(changes))
         .layer(middleware::from_fn_with_state(
             api.clone(),
@@ -179,9 +195,58 @@ fn error(status: StatusCode, error: impl Into<String>) -> Response {
         status,
         Json(ErrorReply {
             error: error.into(),
+            unsaved: false,
         }),
     )
         .into_response()
+}
+
+fn refused(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::Bad(reason) => error(StatusCode::BAD_REQUEST, reason),
+        Refusal::Unsaved(reason) => (
+            StatusCode::CONFLICT,
+            Json(ErrorReply {
+                error: reason,
+                unsaved: true,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+/// Hands the project a request whose answer has nothing to say: 204.
+async fn done<R>(
+    api: &Api,
+    body: Result<Json<R>, JsonRejection>,
+    message: fn(R, Reply<()>) -> ToProject,
+) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => return error(rejection.status(), rejection.body_text()),
+    };
+    match api.ask(|reply| message(body, reply)).await {
+        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Some(Err(refusal)) => refused(refusal),
+        None => stopping(),
+    }
+}
+
+/// Hands the project a request whose answer is JSON.
+async fn answered<R, T: Serialize>(
+    api: &Api,
+    body: Result<Json<R>, JsonRejection>,
+    message: fn(R, Reply<T>) -> ToProject,
+) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => return error(rejection.status(), rejection.body_text()),
+    };
+    match api.ask(|reply| message(body, reply)).await {
+        Some(Ok(answer)) => Json(answer).into_response(),
+        Some(Err(refusal)) => refused(refusal),
+        None => stopping(),
+    }
 }
 
 fn stopping() -> Response {
@@ -215,15 +280,78 @@ async fn status(State(api): State<Api>) -> Response {
 
 async fn control(
     State(api): State<Api>,
-    request: Result<Json<ControlRequest>, JsonRejection>,
+    body: Result<Json<api::ControlRequest>, JsonRejection>,
 ) -> Response {
-    let Json(request) = match request {
-        Ok(request) => request,
-        Err(rejection) => return error(rejection.status(), rejection.body_text()),
-    };
-    match api.ask(|reply| ToProject::Control(request, reply)).await {
-        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Some(Err(reason)) => error(StatusCode::BAD_REQUEST, reason),
+    done(&api, body, ToProject::Control).await
+}
+
+async fn load(
+    State(api): State<Api>,
+    body: Result<Json<api::LoadRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Load).await
+}
+
+async fn unload(
+    State(api): State<Api>,
+    body: Result<Json<api::UnloadRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Unload).await
+}
+
+async fn save(
+    State(api): State<Api>,
+    body: Result<Json<api::SaveRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Save).await
+}
+
+async fn autosave(
+    State(api): State<Api>,
+    body: Result<Json<api::AutosaveRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Autosave).await
+}
+
+async fn add(
+    State(api): State<Api>,
+    body: Result<Json<api::AddRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Add).await
+}
+
+async fn remove(
+    State(api): State<Api>,
+    body: Result<Json<api::RemoveRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Remove).await
+}
+
+async fn connect(
+    State(api): State<Api>,
+    body: Result<Json<api::ConnectRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Connect).await
+}
+
+async fn disconnect(
+    State(api): State<Api>,
+    body: Result<Json<api::DisconnectRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Disconnect).await
+}
+
+async fn connections(State(api): State<Api>) -> Response {
+    match api.ask(ToProject::Connections).await {
+        Some(connections) => Json(connections).into_response(),
+        None => stopping(),
+    }
+}
+
+async fn ports(State(api): State<Api>, Path(module): Path<String>) -> Response {
+    match api.ask(|reply| ToProject::Ports(module, reply)).await {
+        Some(Ok(ports)) => Json(ports).into_response(),
+        Some(Err(refusal)) => refused(refusal),
         None => stopping(),
     }
 }

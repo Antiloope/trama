@@ -37,6 +37,7 @@ use trama_protocol::{
 };
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
+use crate::modules::ModuleState;
 
 /// How the clips of a looper keep time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +91,37 @@ impl Default for LooperSettings {
 
 /// The longest recording time a looper takes: an hour.
 pub const MAX_SECONDS: u32 = 3600;
+
+/// A clip that holds a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RecordedClip {
+    /// Counted from 0, like the rows of `clips`.
+    pub scene: u8,
+    /// Counted from 0, like the columns of `clips`.
+    pub track: u8,
+    /// The bars it lasts, for a looper on a clock; 0 for a free one.
+    pub bars: u32,
+}
+
+/// A looper as it is: its settings, and which of its clips hold a
+/// recording. The recordings themselves are audio, which only the engine
+/// holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooperState {
+    pub settings: LooperSettings,
+    /// Scene by scene, track by track.
+    pub clips: Vec<RecordedClip>,
+}
+
+impl From<LooperSettings> for LooperState {
+    /// A looper with every clip empty.
+    fn from(settings: LooperSettings) -> LooperState {
+        LooperState {
+            settings,
+            clips: Vec::new(),
+        }
+    }
+}
 
 /// `prefix` and `suffix` around each track number, 1 to [`MAX_TRACKS`].
 macro_rules! numbered {
@@ -154,14 +186,17 @@ pub(crate) struct Looper {
     node: NodeId,
     settings: LooperSettings,
     ports: Vec<Port>,
-    /// Track by track, scene by scene: whether each clip holds a recording.
-    recorded: Vec<bool>,
+    /// Track by track, scene by scene: the bars of each clip that holds a
+    /// recording (0 for a free looper).
+    recorded: Vec<Option<u32>>,
     tracks: Vec<TrackView>,
     deleting: bool,
 }
 
 impl Looper {
-    pub(crate) fn new(node: NodeId, settings: LooperSettings) -> Result<Looper, &'static str> {
+    /// A looper as `state` describes it.
+    pub(crate) fn new(node: NodeId, state: LooperState) -> Result<Looper, &'static str> {
+        let LooperState { settings, clips } = state;
         if settings.tracks == 0 || usize::from(settings.tracks) > MAX_TRACKS {
             return Err("a looper has 1 to 16 tracks");
         }
@@ -200,11 +235,11 @@ impl Looper {
             Port::output("stop", PortKind::Lights).grid(1, tracks),
             Port::output("delete", PortKind::Lights),
         ]);
-        Ok(Looper {
+        let mut looper = Looper {
             node,
             settings,
             ports,
-            recorded: vec![false; usize::from(tracks) * usize::from(scenes)],
+            recorded: vec![None; usize::from(tracks) * usize::from(scenes)],
             tracks: vec![
                 TrackView {
                     state: TrackState::Stopped,
@@ -213,17 +248,31 @@ impl Looper {
                 usize::from(tracks)
             ],
             deleting: false,
-        })
+        };
+        let synced = settings.timing == LoopTiming::Synced;
+        for clip in clips {
+            if clip.track >= tracks || clip.scene >= scenes {
+                return Err("a recorded clip is outside the looper's tracks and scenes");
+            }
+            if (clip.bars > 0) != synced {
+                return Err(
+                    "a clip of a looper on a clock lasts whole bars, and a free one's none",
+                );
+            }
+            let (track, scene) = (usize::from(clip.track), usize::from(clip.scene));
+            looper.set_recorded(track, scene, Some(clip.bars));
+        }
+        Ok(looper)
     }
 
     fn recorded(&self, track: usize, scene: usize) -> bool {
-        self.recorded[track * usize::from(self.settings.scenes) + scene]
+        self.recorded[track * usize::from(self.settings.scenes) + scene].is_some()
     }
 
-    fn set_recorded(&mut self, track: usize, scene: usize, recorded: bool) {
+    fn set_recorded(&mut self, track: usize, scene: usize, bars: Option<u32>) {
         let scenes = usize::from(self.settings.scenes);
         if let Some(slot) = self.recorded.get_mut(track * scenes + scene) {
-            *slot = recorded;
+            *slot = bars;
         }
     }
 
@@ -276,7 +325,7 @@ impl Looper {
         if !self.recorded(track, scene) && !busy {
             return;
         }
-        self.set_recorded(track, scene, false);
+        self.set_recorded(track, scene, None);
         if busy {
             self.tracks[track].state = TrackState::Stopped;
         }
@@ -420,6 +469,27 @@ impl Module for Looper {
         }
     }
 
+    fn describe(&self) -> ModuleState {
+        let scenes = usize::from(self.settings.scenes);
+        let mut clips: Vec<RecordedClip> = self
+            .recorded
+            .iter()
+            .enumerate()
+            .filter_map(|(index, bars)| {
+                Some(RecordedClip {
+                    track: (index / scenes) as u8,
+                    scene: (index % scenes) as u8,
+                    bars: (*bars)?,
+                })
+            })
+            .collect();
+        clips.sort();
+        ModuleState::Looper(LooperState {
+            settings: self.settings,
+            clips,
+        })
+    }
+
     fn engine_event(&mut self, event: EngineEvent, _out: &mut Effects) {
         match event {
             EngineEvent::Track { track, state, .. } => {
@@ -432,17 +502,21 @@ impl Module for Looper {
                     view.pending = None;
                 }
                 if let TrackState::Playing { scene } = state {
-                    self.set_recorded(track, usize::from(scene), true);
+                    if !self.recorded(track, usize::from(scene)) {
+                        self.set_recorded(track, usize::from(scene), Some(0));
+                    }
                 }
             }
             EngineEvent::Clip {
                 track,
                 scene,
-                recorded,
+                frames,
+                bars,
                 ..
             } => {
                 let (track, scene_index) = (usize::from(track), usize::from(scene));
-                self.set_recorded(track, scene_index, recorded);
+                let recorded = frames > 0;
+                self.set_recorded(track, scene_index, recorded.then_some(bars));
                 if let Some(view) = self.tracks.get_mut(track) {
                     if !recorded && view.pending == Some(TrackAction::Play { scene }) {
                         view.pending = None;

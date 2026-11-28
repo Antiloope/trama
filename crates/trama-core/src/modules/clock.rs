@@ -14,6 +14,7 @@ use trama_protocol::{
 };
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
+use crate::modules::ModuleState;
 
 /// How many BPM `tempo_up` and `tempo_down` add or remove.
 pub const TEMPO_NUDGE: f64 = 5.0;
@@ -92,6 +93,10 @@ impl Clock {
 impl Module for Clock {
     fn ports(&self) -> &[Port] {
         &PORTS
+    }
+
+    fn describe(&self) -> ModuleState {
+        ModuleState::Clock { bpm: self.bpm }
     }
 
     fn receive(&mut self, input: &str, _cell: Option<Cell>, action: Action, out: &mut Effects) {

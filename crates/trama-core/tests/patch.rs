@@ -35,13 +35,13 @@ fn grid(rows: u8, columns: u8, row: u8) -> Point {
 }
 
 fn knob(name: &'static str) -> Point {
-    Point::control(device("knobs"), Control::Axis(name))
+    Point::control(device("knobs"), Control::named(name))
 }
 
 fn turn(name: &'static str, value: f32) -> Input {
     Input {
         device: device("knobs"),
-        control: Control::Axis(name),
+        control: Control::named(name),
         action: Action::Move { value },
     }
 }
@@ -62,17 +62,17 @@ fn sequencer_on(channel: u8, rows: u8) -> ModuleSettings {
     })
 }
 
-/// Devices `pads`, `knobs`, `bass` and `lead`, and a sequencer on channel 1
-/// called `bass` playing the device `bass`.
+/// Devices `pads`, `knobs`, `bass-synth` and `lead-synth`, and a sequencer
+/// on channel 1 called `bass` playing the device `bass-synth`.
 fn core() -> Core {
     let mut core = Core::new(120.0);
-    for name in ["pads", "knobs", "bass", "lead"] {
-        core.add_device(device(name));
+    for name in ["pads", "knobs", "bass-synth", "lead-synth"] {
+        core.add_device(device(name)).unwrap();
     }
     core.add_module(module("bass"), sequencer_on(1, 8)).unwrap();
     core.connect(Connection::new(
         Point::module(module("bass"), "notes"),
-        Point::Midi(device("bass")),
+        Point::Midi(device("bass-synth")),
     ))
     .unwrap();
     core
@@ -115,7 +115,7 @@ fn one_control_feeds_two_modules() {
     core.add_module(module("lead"), sequencer_on(2, 8)).unwrap();
     core.connect(Connection::new(
         Point::module(module("lead"), "notes"),
-        Point::Midi(device("lead")),
+        Point::Midi(device("lead-synth")),
     ))
     .unwrap();
     for sequencer in ["bass", "lead"] {
@@ -131,9 +131,12 @@ fn one_control_feeds_two_modules() {
     assert_eq!(
         midi(&out),
         vec![
-            (device("bass"), MidiMessage::pitch_bend(Channel::ONE, 1.0)),
             (
-                device("lead"),
+                device("bass-synth"),
+                MidiMessage::pitch_bend(Channel::ONE, 1.0)
+            ),
+            (
+                device("lead-synth"),
                 MidiMessage::pitch_bend(Channel::from_number(2).unwrap(), 1.0)
             ),
         ]
@@ -175,7 +178,10 @@ fn a_transform_can_turn_a_value_upside_down() {
     core.start();
     assert_eq!(
         midi(&core.handle_input(&turn("bend", 1.0))),
-        vec![(device("bass"), MidiMessage::pitch_bend(Channel::ONE, -1.0))]
+        vec![(
+            device("bass-synth"),
+            MidiMessage::pitch_bend(Channel::ONE, -1.0)
+        )]
     );
 }
 
@@ -244,7 +250,7 @@ fn two_sequencers_share_a_grid_and_play_on_their_own_channels() {
     core.add_module(lead, sequencer_on(2, 4)).unwrap();
     core.connect(Connection::new(
         Point::module(lead, "notes"),
-        Point::Midi(device("lead")),
+        Point::Midi(device("lead-synth")),
     ))
     .unwrap();
     // The bottom half of the grid plays the bass, the top half the lead.
@@ -289,8 +295,8 @@ fn two_sequencers_share_a_grid_and_play_on_their_own_channels() {
     assert_eq!(
         players,
         vec![
-            (module("bass"), MAIN_CLOCK, 1, vec![device("bass")]),
-            (lead, MAIN_CLOCK, 2, vec![device("lead")]),
+            (module("bass"), MAIN_CLOCK, 1, vec![device("bass-synth")]),
+            (lead, MAIN_CLOCK, 2, vec![device("lead-synth")]),
         ]
     );
     assert_eq!(patch.step_players[1].pattern[2].map(|n| n.pitch), Some(38));
@@ -304,7 +310,7 @@ fn midi_clock_goes_where_the_clock_is_connected() {
             .midi_to
             .is_empty()
     );
-    for synth in ["bass", "lead"] {
+    for synth in ["bass-synth", "lead-synth"] {
         core.connect(Connection::new(
             Point::module(MAIN_CLOCK, "clock"),
             Point::Midi(device(synth)),
@@ -315,7 +321,7 @@ fn midi_clock_goes_where_the_clock_is_connected() {
     assert_eq!(patch.clocks.len(), 1);
     assert_eq!(
         patch.clocks[0].midi_to,
-        vec![device("bass"), device("lead")]
+        vec![device("bass-synth"), device("lead-synth")]
     );
     assert_eq!(core.take_engine_patch(), None, "nothing changed since");
 }
@@ -403,7 +409,12 @@ fn connections_that_cannot_work_are_refused() {
     let mut core = core();
     let bass = module("bass");
     let notes = Point::module(bass, "notes");
-    let cannot = |from, to| Err(PatchError::CannotConnect { from, to });
+    let cannot = |from, to| {
+        Err(PatchError::CannotConnect {
+            from: Box::new(from),
+            to: Box::new(to),
+        })
+    };
 
     let to_nowhere = Point::Midi(device("nowhere"));
     assert_eq!(
@@ -449,7 +460,7 @@ fn connections_that_cannot_work_are_refused() {
         Err(PatchError::InvalidZone)
     );
     assert_eq!(
-        core.connect(Connection::new(notes, Point::Midi(device("bass")))),
+        core.connect(Connection::new(notes, Point::Midi(device("bass-synth")))),
         Err(PatchError::AlreadyConnected)
     );
 
@@ -466,7 +477,7 @@ fn connections_that_cannot_work_are_refused() {
         core.connect(
             Connection::new(
                 Point::module(MAIN_CLOCK, "clock"),
-                Point::Midi(device("lead"))
+                Point::Midi(device("lead-synth"))
             )
             .with(Transform::linear((0.0, 1.0), (0.0, 2.0)))
         ),
@@ -522,7 +533,10 @@ fn removing_a_module_leaves_nothing_hanging() {
     core.take_engine_patch();
 
     let out = core.remove_module(bass).unwrap();
-    assert!(midi(&out).contains(&(device("bass"), MidiMessage::pitch_bend(Channel::ONE, 0.0))));
+    assert!(midi(&out).contains(&(
+        device("bass-synth"),
+        MidiMessage::pitch_bend(Channel::ONE, 0.0)
+    )));
     assert_eq!(
         lights(&out),
         vec![(
@@ -567,14 +581,14 @@ fn modules_added_while_playing_show_up_at_once() {
     let out = core
         .connect(Connection::new(
             Point::module(lead, "octave_up"),
-            Point::control(device("pads"), Control::Button("up")),
+            Point::control(device("pads"), Control::named("up")),
         ))
         .unwrap();
     assert_eq!(
         lights(&out),
         vec![(
             device("pads"),
-            Control::Button("up"),
+            Control::named("up"),
             Light::solid(Color::Dim)
         )]
     );

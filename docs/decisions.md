@@ -39,6 +39,12 @@ A control may feed several modules, but only one connection lights it. Two
 modules lighting one button would make it flicker between them, and the
 musician could not tell which one it shows.
 
+A press and its light are still two connections, but `trama connect` from
+controls to a module's input makes both when the module has a light of the
+same name: a grid that edits a pattern and stays dark is almost never what
+anyone wants. `--no-lights` makes the press alone, for a control another
+module already lights.
+
 ## MIDI timing through anchors
 
 The engine places MIDI on exact samples, but MIDI ports only send "now". The
@@ -58,6 +64,13 @@ model, so a connection works with every device of its kind, and supporting
 a new model means writing its adapter and nothing else. Defaults never assume
 a particular device: with no options, `trama play` creates a virtual MIDI
 port for the synth and uses a grid controller only if one is connected.
+
+Apart from pads and the buttons beside rows, a control is a name, the same
+fixed-size name devices and modules have, rather than a button or an axis:
+whether it presses or moves is in what it sends. A project file or a
+command names controls as text, and the core cannot know, without the
+device, whether `right_trigger` is pressed or moved; a gamepad's trigger
+does both.
 
 ## Modules and connections, not layouts
 
@@ -184,6 +197,29 @@ are for, and they cross to and from the audio thread, which never
 allocates; a name that fits in 32 bytes is copied like a number. Short
 lowercase names are also easy to type in commands.
 
+## One name, one thing
+
+A device and a module of a project never share a name, and `audio-in` and
+`audio-out` are taken by the sound card. The text `synth.notes` then means
+one thing, without a prefix saying whether `synth` is a device or a module,
+and a device called `synth` cannot be confused with the synth module that
+plays it.
+
+## Points are written as text that counts from 1
+
+Commands, project files and what Trama prints name the ends of
+connections with one syntax: `controller.pads:1-4,1-8`, `seq.grid`,
+`audio-out.2`. One syntax means a connection printed by `trama
+connections` can be typed back, and `trama.yaml` reads like the commands
+that built it. It has no parentheses, brackets or spaces, which shells
+treat specially, so nothing needs quotes.
+
+People count from 1: the channels of a sound card are labelled 1 and 2, a
+scale's root is its first degree, the looper's ports are `in_1`. So
+everything a person types or reads counts from 1, the API's JSON included,
+which a person reading `curl`'s output reads too. The code counts from 0,
+and the line between them is the text and the API.
+
 ## Every gamepad is a device
 
 Each gamepad is a device of its own, named `gamepad-1`, `gamepad-2` and so
@@ -279,10 +315,53 @@ inputs do.
 The scratch project is open when the server starts. It lives in `scratch/`
 in the user data folder, where the XDG rules on Linux and Application
 Support on macOS put a program's data, laid out like a project folder.
-It has no devices, so the server opens only the system's default audio
-output, the clock every project needs, and no input, as "Inputs stay
+A project has no devices, so the server opens only the system's default
+audio output, the clock every project needs, and no input, as "Inputs stay
 closed" says. Without a sound card it runs anyway, and says that nothing
 plays, so it also runs in tests and on machines without audio.
+
+## A project is a folder of YAML and WAV files
+
+Everything a song needs is in one folder, so it can be moved, shared or
+kept in version control like any other. The patch is YAML, which people
+read and edit, and which diffs line by line; `serde_yaml` is archived, and
+`serde_yaml_ng` is its maintained fork (MIT). The file has a version, so a
+newer Trama reads older projects and an older one says it cannot read a
+newer file, instead of misreading it.
+
+Loops are WAV files of 32-bit floats, the samples the looper holds as they
+are, which every audio editor opens; `hound` (Apache-2.0) writes and reads
+them. A file a person put there at another sample rate or bit depth still
+loads.
+
+Each module is saved with what was played into it, the pattern or the
+level, and not with what it is doing: a project opens stopped, so loading
+one never starts a sound by itself.
+
+## Saving never holds up the music
+
+The core and the engine run while a project saves. A clip is copied out of
+the engine a piece per block, at most 65 536 frames, so even minutes of
+audio never take more than a sliver of a block; the controller allocates
+the copy and the processor only fills it. Files are written by a thread
+of their own, so the core never waits for the disk, whole to a temporary
+file that is then renamed, so a crash or a power cut never leaves half a
+file. Opening a project stops the music anyway, so its files are read on
+the project's thread.
+
+## Autosave, and a scratch project that is always saved
+
+Losing a jam to a crash is worse than writing small files often, so a
+project saves itself at most a second after a change unless it turns that
+off, and the scratch project always does, which is what lets it survive a
+crash or a restart. A project with autosave off is one someone wants to
+save by hand, as in an editor: leaving it with unsaved changes, or quitting
+with the first Ctrl+C, asks first.
+
+The scratch project is a place to try things, not a second project: saving
+it in a folder makes it that project, and leaving it any other way empties
+it, after asking if it had anything in it. Keeping it would mean a pile of
+leftovers behind every project opened from it.
 
 ## The API is HTTP and a WebSocket on localhost
 
@@ -304,9 +383,10 @@ it. The project's thread puts both in the client's queue, in the order
 they happened, so a client never misses a change between the two or sees
 one twice. A client that falls 4096 changes behind is dropped rather than
 waited for: a phone on a slow network must never slow the core, and it
-reconnects to a fresh snapshot. Lights and MIDI are for devices, and there
-are many of them, so clients get what modules show instead: transport,
-steps, playheads.
+reconnects to a fresh snapshot. Opening another project sends every client
+a new snapshot, rather than a change for everything that went and came.
+Lights and MIDI are for devices, and there are many of them, so clients get
+what modules show instead: transport, steps, playheads.
 
 ## Pages of other sites cannot drive Trama
 

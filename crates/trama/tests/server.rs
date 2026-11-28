@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama::api::{
-    Action, CHANGES_PATH, Cell, Change, ControlRequest, Event, Project, STATUS_PATH, Status,
+    Action, AddRequest, CHANGES_PATH, Cell, Change, ConnectRequest, ControlRequest,
+    DisconnectRequest, Event, LoadRequest, ModuleInfo, Note, Project, RemoveRequest, STATUS_PATH,
+    SaveRequest, Status, UnloadRequest,
 };
-use trama::client::Client;
+use trama::client::{Client, Unsaved};
+use trama::project::file::{GainEntry, ModuleEntry, SequencerEntry};
 use trama::server::{Server, ServerConfig, StartError};
 use trama::user_data::{Running, UserData};
 use tungstenite::client::IntoClientRequest;
@@ -30,16 +33,83 @@ struct TestServer {
 fn start() -> TestServer {
     let folder = tempfile::tempdir().unwrap();
     let data = UserData::at(folder.path().join("trama"));
-    let server = Server::start(ServerConfig {
+    TestServer {
+        server: start_on(&data),
+        data,
+        _folder: folder,
+    }
+}
+
+fn start_on(data: &UserData) -> Server {
+    Server::start(ServerConfig {
         port: 0,
         user_data: data.clone(),
         sound_card: false,
     })
-    .unwrap();
-    TestServer {
-        server,
-        data,
-        _folder: folder,
+    .unwrap()
+}
+
+fn scratch(unsaved: bool) -> Project {
+    Project {
+        folder: None,
+        unsaved,
+        autosave: true,
+    }
+}
+
+fn module(name: &str, kind: &str) -> ModuleInfo {
+    ModuleInfo {
+        name: name.into(),
+        kind: kind.into(),
+    }
+}
+
+/// A sequencer of four steps and four rows.
+fn add_sequencer(client: &Client, name: &str) {
+    client
+        .add(&AddRequest {
+            name: name.into(),
+            module: ModuleEntry::StepSequencer(SequencerEntry {
+                steps: 4,
+                rows: 4,
+                ..SequencerEntry::default()
+            }),
+        })
+        .unwrap();
+}
+
+fn add_gain(client: &Client, name: &str) {
+    client
+        .add(&AddRequest {
+            name: name.into(),
+            module: ModuleEntry::Gain(GainEntry::default()),
+        })
+        .unwrap();
+}
+
+fn connect(client: &Client, from: &str, to: &str) -> Vec<String> {
+    client
+        .connect(&ConnectRequest {
+            from: from.into(),
+            to: to.into(),
+            map: None,
+            curve: None,
+            lights: true,
+        })
+        .unwrap()
+        .connections
+}
+
+/// Events until one that `wanted` picks.
+fn wait_for(socket: &mut Socket, wanted: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let mut events = Vec::new();
+    loop {
+        let event = next_event(socket);
+        let found = wanted(&event);
+        events.push(event);
+        if found {
+            return events;
+        }
     }
 }
 
@@ -103,9 +173,10 @@ fn raw_get(port: u16, path: &str, headers: &str) -> String {
 fn the_scratch_project_starts_with_its_main_clock_stopped() {
     let running = start();
     let status = Client::at(running.server.port()).status().unwrap();
-    assert_eq!(status.project, Project::Scratch);
+    assert_eq!(status.project, scratch(false));
     assert_eq!(status.sound_card, None);
-    assert_eq!(status.modules, vec!["clock".to_string()]);
+    assert_eq!(status.modules, vec![module("clock", "clock")]);
+    assert!(status.connections.is_empty());
     assert_eq!(status.state, vec![transport(false, 120.0)]);
     assert_eq!(status.warnings, vec!["no sound card, so nothing plays"]);
     assert!(running.data.scratch_project().is_dir());
@@ -339,5 +410,257 @@ fn a_control_must_be_json() {
     assert_eq!(
         client.status().unwrap().state,
         vec![transport(false, 120.0)]
+    );
+}
+
+#[test]
+fn a_patch_built_with_requests_is_saved_and_opens_again() {
+    let running = start();
+    let port = running.server.port();
+    let client = Client::at(port);
+    let mut socket = watch(port);
+    snapshot(&mut socket);
+
+    add_sequencer(&client, "seq");
+    let events = wait_for(
+        &mut socket,
+        |e| matches!(e, Event::Change(Change::ModuleAdded(info)) if info.name == "seq"),
+    );
+    assert!(events.contains(&Event::Change(Change::ModuleAdded(module(
+        "seq",
+        "step-sequencer"
+    )))));
+    add_gain(&client, "monitor");
+    assert_eq!(
+        connect(&client, "monitor.out", "audio-out.1"),
+        vec!["monitor.out -> audio-out.1"]
+    );
+    assert_eq!(
+        connect(&client, "clock.clock", "seq.clock"),
+        vec!["clock.clock -> seq.clock"]
+    );
+    wait_for(&mut socket, |e| {
+        *e == Event::Change(Change::Connected {
+            connection: "clock.clock -> seq.clock".into(),
+        })
+    });
+    client
+        .control(&ControlRequest {
+            cell: Some(Cell { row: 3, column: 2 }),
+            ..press("seq", "grid")
+        })
+        .unwrap();
+    let ports = client.ports("seq").unwrap();
+    let grid = ports.inputs.iter().find(|p| p.name == "grid").unwrap();
+    assert_eq!((grid.kind.as_str(), grid.grid), ("control", Some((4, 4))));
+    assert!(ports.outputs.iter().any(|p| p.name == "notes"));
+    assert!(client.status().unwrap().project.unsaved);
+
+    let folder = running.data.scratch_project().with_file_name("song");
+    client
+        .save(&SaveRequest {
+            folder: Some(folder.display().to_string()),
+        })
+        .unwrap();
+    let saved = std::fs::read_to_string(folder.join("trama.yaml")).unwrap();
+    assert!(saved.contains("- monitor.out -> audio-out.1"), "{saved}");
+    assert!(saved.contains("- degree: 3\n"), "{saved}");
+    let status = client.status().unwrap();
+    let folder = std::fs::canonicalize(&folder).unwrap();
+    assert_eq!(
+        status.project,
+        Project {
+            folder: Some(folder.display().to_string()),
+            unsaved: false,
+            autosave: true
+        }
+    );
+    assert!(
+        !running.data.scratch_project().join("trama.yaml").exists(),
+        "the scratch project was emptied"
+    );
+
+    client.unload(&UnloadRequest::default()).unwrap();
+    assert!(matches!(
+        wait_for(&mut socket, |e| matches!(e, Event::Snapshot(_))).pop(),
+        Some(Event::Snapshot(Status { modules, .. })) if modules == vec![module("clock", "clock")]
+    ));
+
+    client
+        .load(&LoadRequest {
+            folder: folder.display().to_string(),
+            discard: false,
+        })
+        .unwrap();
+    let Some(Event::Snapshot(opened)) =
+        wait_for(&mut socket, |e| matches!(e, Event::Snapshot(_))).pop()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        opened.modules,
+        vec![
+            module("clock", "clock"),
+            module("seq", "step-sequencer"),
+            module("monitor", "gain")
+        ]
+    );
+    assert_eq!(
+        opened.connections,
+        vec!["monitor.out -> audio-out.1", "clock.clock -> seq.clock"]
+    );
+    assert!(opened.state.contains(&Change::Step {
+        module: "seq".into(),
+        step: 2,
+        note: Some(Note {
+            pitch: 39,
+            velocity: 127
+        })
+    }));
+
+    let gone = client
+        .remove(&RemoveRequest { name: "seq".into() })
+        .unwrap();
+    assert_eq!(gone.connections, vec!["clock.clock -> seq.clock"]);
+    let gone = client
+        .disconnect(&DisconnectRequest {
+            from: "monitor.out".into(),
+            to: "audio-out.1".into(),
+            lights: true,
+        })
+        .unwrap();
+    assert_eq!(gone.connections, vec!["monitor.out -> audio-out.1"]);
+    assert!(client.connections().unwrap().connections.is_empty());
+}
+
+#[test]
+fn leaving_unsaved_changes_needs_a_word() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let folder = running.data.scratch_project().with_file_name("song");
+    client
+        .save(&SaveRequest {
+            folder: Some(folder.display().to_string()),
+        })
+        .unwrap();
+    client.autosave(false).unwrap();
+    add_gain(&client, "monitor");
+
+    let status = client.status().unwrap();
+    assert!(status.project.unsaved && !status.project.autosave);
+    let refusal = client.unload(&UnloadRequest::default()).unwrap_err();
+    assert!(
+        refusal.downcast_ref::<Unsaved>().is_some(),
+        "{refusal}: refused as unsaved"
+    );
+    assert!(
+        refusal.to_string().ends_with("has unsaved changes"),
+        "{refusal}"
+    );
+    client.unload(&UnloadRequest { discard: true }).unwrap();
+
+    // The scratch project with something in it asks too.
+    add_gain(&client, "monitor");
+    let load = LoadRequest {
+        folder: std::fs::canonicalize(&folder)
+            .unwrap()
+            .display()
+            .to_string(),
+        discard: false,
+    };
+    let refusal = client.load(&load).unwrap_err();
+    assert_eq!(refusal.to_string(), "the scratch project has changes");
+    client
+        .load(&LoadRequest {
+            discard: true,
+            ..load
+        })
+        .unwrap();
+    // What was saved before autosave went off: no gain.
+    let status = client.status().unwrap();
+    assert_eq!(status.modules, vec![module("clock", "clock")]);
+    assert!(!status.project.autosave);
+}
+
+#[test]
+fn the_scratch_project_survives_a_restart() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_sequencer(&client, "seq");
+    let data = running.data.clone();
+    running.server.stop();
+
+    let again = start_on(&data);
+    let status = Client::at(again.port()).status().unwrap();
+    assert_eq!(status.project, scratch(true));
+    assert_eq!(
+        status.modules,
+        vec![module("clock", "clock"), module("seq", "step-sequencer")]
+    );
+}
+
+#[test]
+fn a_project_that_cannot_be_read_changes_nothing() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_gain(&client, "monitor");
+    let folder = running.data.scratch_project().with_file_name("broken");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("trama.yaml"),
+        "version: 1\nmodules:\n  seq:\n    kind: step-sequencer\n    scale: lydian\n",
+    )
+    .unwrap();
+    let error = client
+        .load(&LoadRequest {
+            folder: folder.display().to_string(),
+            discard: true,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("module seq: the scale is one of"), "{error}");
+    let refusal = client
+        .load(&LoadRequest {
+            folder: "song".into(),
+            discard: true,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("absolute"), "{refusal}");
+    assert_eq!(
+        client.status().unwrap().modules,
+        vec![module("clock", "clock"), module("monitor", "gain")]
+    );
+}
+
+#[test]
+fn connections_that_cannot_be_made_say_why() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_sequencer(&client, "seq");
+    let refusal = |from: &str, to: &str| {
+        client
+            .connect(&ConnectRequest {
+                from: from.into(),
+                to: to.into(),
+                map: None,
+                curve: None,
+                lights: true,
+            })
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refusal("controller.pads:1-4,1-4", "seq.grid"),
+        "there is no device called controller"
+    );
+    assert_eq!(
+        refusal("seq.notes", "seq.nothing"),
+        "module seq has no input or output called nothing"
+    );
+    assert!(refusal("seq", "seq.grid").contains("a point is a name, a dot"));
+    assert_eq!(
+        refusal("clock.clock", "audio-out.1"),
+        "clock.clock cannot go to audio-out.1"
     );
 }

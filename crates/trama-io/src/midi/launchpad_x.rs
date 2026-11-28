@@ -37,8 +37,15 @@ pub const PROGRAMMER_MODE: [u8; 9] = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x0E, 
 /// System exclusive message that switches back to the normal ("live") mode.
 pub const LIVE_MODE: [u8; 9] = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x0E, 0x00, 0xF7];
 
-const TOP_BUTTONS: [&str; 8] = [
-    "up", "down", "left", "right", "session", "note", "custom", "capture",
+const TOP_BUTTONS: [Control; 8] = [
+    Control::named("up"),
+    Control::named("down"),
+    Control::named("left"),
+    Control::named("right"),
+    Control::named("session"),
+    Control::named("note"),
+    Control::named("custom"),
+    Control::named("capture"),
 ];
 
 pub fn parse(bytes: &[u8]) -> Option<(Control, Action)> {
@@ -76,7 +83,7 @@ pub fn light_message(control: Control, light: Light) -> Option<[u8; 3]> {
             Some([0x90 | channel, (row + 1) * 10 + column + 1, color])
         }
         Control::RowButton { row } if row < 8 => Some([0xB0 | channel, (row + 1) * 10 + 9, color]),
-        Control::Button(name) => Some([0xB0 | channel, button_number(name)?, color]),
+        Control::Named(_) => Some([0xB0 | channel, button_number(control)?, color]),
         _ => None,
     }
 }
@@ -91,7 +98,7 @@ fn pad(note: u8) -> Option<Control> {
 
 fn button(number: u8) -> Option<Control> {
     match number {
-        91..=98 => Some(Control::Button(TOP_BUTTONS[usize::from(number - 91)])),
+        91..=98 => Some(TOP_BUTTONS[usize::from(number - 91)]),
         19..=89 if number % 10 == 9 => Some(Control::RowButton {
             row: number / 10 - 1,
         }),
@@ -99,8 +106,8 @@ fn button(number: u8) -> Option<Control> {
     }
 }
 
-fn button_number(name: &str) -> Option<u8> {
-    let i = TOP_BUTTONS.iter().position(|b| *b == name)?;
+fn button_number(control: Control) -> Option<u8> {
+    let i = TOP_BUTTONS.iter().position(|b| *b == control)?;
     Some(91 + i as u8)
 }
 
@@ -243,11 +250,11 @@ mod tests {
     fn top_buttons_have_names_and_the_right_column_is_row_buttons() {
         assert_eq!(
             parse(&[0xB0, 91, 127]),
-            Some((Control::Button("up"), Action::Press { velocity: 1.0 }))
+            Some((Control::named("up"), Action::Press { velocity: 1.0 }))
         );
         assert_eq!(
             parse(&[0xB0, 98, 0]),
-            Some((Control::Button("capture"), Action::Release))
+            Some((Control::named("capture"), Action::Release))
         );
         assert_eq!(
             parse(&[0xB0, 89, 127]).map(|(c, _)| c),
@@ -288,6 +295,6 @@ mod tests {
             Some([0x92, 45, 5])
         );
         assert_eq!(light_message(pad, Light::OFF), Some([0x90, 45, 0]));
-        assert_eq!(light_message(Control::Button("nope"), Light::OFF), None);
+        assert_eq!(light_message(Control::named("nope"), Light::OFF), None);
     }
 }

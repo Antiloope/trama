@@ -3,22 +3,43 @@
 //! The command line as a client of the running server: it finds the
 //! server through the user data folder and talks to its API.
 
+use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use ureq::Agent;
 
-use crate::api::{CONTROL_PATH, ControlRequest, ErrorReply, STATUS_PATH, Status};
+use crate::api::{
+    ADD_PATH, AUTOSAVE_PATH, AddRequest, AutosaveRequest, CONNECT_PATH, CONNECTIONS_PATH,
+    CONTROL_PATH, ConnectRequest, Connections, ControlRequest, DISCONNECT_PATH, DisconnectRequest,
+    ErrorReply, LOAD_PATH, LoadRequest, PORTS_PATH, Ports, REMOVE_PATH, RemoveRequest, SAVE_PATH,
+    STATUS_PATH, SaveRequest, Status, UNLOAD_PATH, UnloadRequest,
+};
 use crate::user_data::{Running, UserData};
 
-/// How long a client waits for the server to answer.
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a client waits for the server to answer. Saving waits for
+/// every loop to be copied out of the engine and written.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The running server, as a client sees it.
 pub struct Client {
     port: u16,
     agent: Agent,
 }
+
+/// The server refused because what is open has unsaved changes.
+#[derive(Debug)]
+pub struct Unsaved(pub String);
+
+impl fmt::Display for Unsaved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsaved {}
 
 impl Client {
     /// The server running on `user_data`, or an error that says how to
@@ -50,28 +71,96 @@ impl Client {
     }
 
     pub fn status(&self) -> anyhow::Result<Status> {
-        let mut response = self
-            .agent
-            .get(self.url(STATUS_PATH))
-            .call()
-            .with_context(|| self.unreachable())?;
-        if !response.status().is_success() {
-            bail!(refusal(&mut response));
-        }
-        Ok(response.body_mut().read_json()?)
+        self.get(STATUS_PATH)
     }
 
     /// Sends a press, release or value to a control input of a module.
     pub fn control(&self, request: &ControlRequest) -> anyhow::Result<()> {
+        self.post(CONTROL_PATH, request)
+    }
+
+    /// Opens the project in `folder`, an absolute path. Fails with
+    /// [`Unsaved`] if what is open has unsaved changes and `discard` is
+    /// false.
+    pub fn load(&self, request: &LoadRequest) -> anyhow::Result<()> {
+        self.post(LOAD_PATH, request)
+    }
+
+    pub fn unload(&self, request: &UnloadRequest) -> anyhow::Result<()> {
+        self.post(UNLOAD_PATH, request)
+    }
+
+    pub fn save(&self, request: &SaveRequest) -> anyhow::Result<()> {
+        self.post(SAVE_PATH, request)
+    }
+
+    pub fn autosave(&self, on: bool) -> anyhow::Result<()> {
+        self.post(AUTOSAVE_PATH, &AutosaveRequest { on })
+    }
+
+    pub fn add(&self, request: &AddRequest) -> anyhow::Result<()> {
+        self.post(ADD_PATH, request)
+    }
+
+    /// Removes a module, and answers the connections that went with it.
+    pub fn remove(&self, request: &RemoveRequest) -> anyhow::Result<Connections> {
+        self.ask(REMOVE_PATH, request)
+    }
+
+    /// Connects, and answers the connections made.
+    pub fn connect(&self, request: &ConnectRequest) -> anyhow::Result<Connections> {
+        self.ask(CONNECT_PATH, request)
+    }
+
+    /// Disconnects, and answers the connections removed.
+    pub fn disconnect(&self, request: &DisconnectRequest) -> anyhow::Result<Connections> {
+        self.ask(DISCONNECT_PATH, request)
+    }
+
+    pub fn connections(&self) -> anyhow::Result<Connections> {
+        self.get(CONNECTIONS_PATH)
+    }
+
+    pub fn ports(&self, module: &str) -> anyhow::Result<Ports> {
+        self.get(&format!("{PORTS_PATH}/{module}"))
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
         let mut response = self
             .agent
-            .post(self.url(CONTROL_PATH))
+            .get(self.url(path))
+            .call()
+            .with_context(|| self.unreachable())?;
+        if !response.status().is_success() {
+            return Err(refusal(&mut response));
+        }
+        Ok(response.body_mut().read_json()?)
+    }
+
+    /// A request whose answer says nothing.
+    fn post<R: Serialize>(&self, path: &str, request: &R) -> anyhow::Result<()> {
+        let mut response = self
+            .agent
+            .post(self.url(path))
             .send_json(request)
             .with_context(|| self.unreachable())?;
         if !response.status().is_success() {
-            bail!(refusal(&mut response));
+            return Err(refusal(&mut response));
         }
         Ok(())
+    }
+
+    /// A request answered with JSON.
+    fn ask<R: Serialize, T: DeserializeOwned>(&self, path: &str, request: &R) -> anyhow::Result<T> {
+        let mut response = self
+            .agent
+            .post(self.url(path))
+            .send_json(request)
+            .with_context(|| self.unreachable())?;
+        if !response.status().is_success() {
+            return Err(refusal(&mut response));
+        }
+        Ok(response.body_mut().read_json()?)
     }
 
     fn url(&self, path: &str) -> String {
@@ -84,10 +173,11 @@ impl Client {
 }
 
 /// What a refusal says, or its status when it says nothing readable.
-fn refusal(response: &mut ureq::http::Response<ureq::Body>) -> String {
+fn refusal(response: &mut ureq::http::Response<ureq::Body>) -> anyhow::Error {
     let status = response.status();
     match response.body_mut().read_json::<ErrorReply>() {
-        Ok(reply) => reply.error,
-        Err(_) => format!("the server answered {status}"),
+        Ok(reply) if reply.unsaved => Unsaved(reply.error).into(),
+        Ok(reply) => anyhow::Error::msg(reply.error),
+        Err(_) => anyhow::anyhow!("the server answered {status}"),
     }
 }

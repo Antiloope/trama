@@ -31,6 +31,7 @@ use std::ops::Range;
 
 use trama_protocol::{EngineEvent, NodeId, NodeKind, TrackAction, TrackState};
 
+use crate::clips::{ClipAudio, ClipCopy, Progress, resample};
 use crate::graph::{MAX_FRAMES, Ramp};
 use crate::patch::Outbox;
 
@@ -84,6 +85,10 @@ pub(crate) struct LooperShape {
 }
 
 impl LooperShape {
+    pub(crate) fn channels(self) -> u8 {
+        self.channels
+    }
+
     pub(crate) fn of(kind: NodeKind) -> Option<LooperShape> {
         match kind {
             NodeKind::Looper {
@@ -242,6 +247,38 @@ impl Looper {
     pub(crate) fn continue_from(&mut self, old: &mut Looper) {
         if self.memory.is_none() && old.shape == self.shape {
             self.memory = old.memory.take();
+        }
+    }
+
+    /// Puts `clip` into its memory, off the audio thread, converted to
+    /// `sample_rate`. Gives it back if it is not one of this looper's
+    /// clips, or does not fit in the memory left.
+    pub(crate) fn preload(&mut self, clip: ClipAudio, sample_rate: u32) -> Result<(), ClipAudio> {
+        let fits_shape = clip.node == self.id
+            && clip.track < self.shape.tracks
+            && clip.scene < self.shape.scenes
+            && clip.channels == self.shape.channels
+            && clip.frames() > 0
+            && (clip.bars > 0) == self.shape.synced;
+        let Some(memory) = self.memory.as_deref_mut().filter(|_| fits_shape) else {
+            return Err(clip);
+        };
+        let channels = usize::from(clip.channels);
+        let samples = resample(&clip.samples, channels, clip.sample_rate, sample_rate);
+        let (track, scene) = (usize::from(clip.track), usize::from(clip.scene));
+        if memory.preload(track, scene, &samples, clip.bars) {
+            Ok(())
+        } else {
+            Err(clip)
+        }
+    }
+
+    /// Copies up to `budget` more frames of the clip `copy` is for, and
+    /// takes them off `budget`.
+    pub(crate) fn copy(&self, copy: &mut ClipCopy, budget: &mut usize) -> Progress {
+        match self.memory.as_deref() {
+            Some(memory) => memory.copy(copy, budget),
+            None => Progress::Changed,
         }
     }
 
@@ -461,7 +498,7 @@ impl Memory {
             TrackAction::Record { scene } if usize::from(scene) < self.scenes => {
                 let index = usize::from(scene);
                 if self.empty(track, index) {
-                    self.tell_clip(track, index, false, id, out);
+                    self.tell_clip(track, index, id, out);
                 }
                 let t = &mut self.tracks[track];
                 let before = t.finishing.as_ref().map_or(0, |f| 1 - f.before);
@@ -510,13 +547,13 @@ impl Memory {
         };
         if frames == 0 {
             self.release(track, recording.scene);
-            self.tell_clip(track, recording.scene, false, id, out);
+            self.tell_clip(track, recording.scene, id, out);
             return;
         }
         let clip = self.clip(track, recording.scene);
         clip.frames = frames;
         clip.bars = bars;
-        self.tell_clip(track, recording.scene, true, id, out);
+        self.tell_clip(track, recording.scene, id, out);
         recording.end = Some(frames);
         if let Some(older) = self.tracks[track].finishing.take() {
             self.cut_short(track, older, at, id, out);
@@ -553,6 +590,75 @@ impl Memory {
         held
     }
 
+    /// Fills clip `scene` of track `track` with `samples`. Returns `false`
+    /// if they do not fit in the chunks left.
+    fn preload(&mut self, track: usize, scene: usize, samples: &[f32], bars: u32) -> bool {
+        self.release(track, scene);
+        let channels = self.pool.channels;
+        let frames = samples.len() / channels;
+        let needed = frames.div_ceil(CHUNK_FRAMES);
+        if frames == 0 || needed > self.pool.free.len() {
+            return false;
+        }
+        let index = track * self.scenes + scene;
+        let Memory { pool, clips, .. } = self;
+        let clip = &mut clips[index];
+        for slot in &mut clip.chunks[..needed] {
+            *slot = pool.free.pop_front().unwrap_or_default();
+        }
+        clip.used = needed;
+        for (chunk, piece) in samples.chunks(CHUNK_FRAMES * channels).enumerate() {
+            let at = clip.chunks[chunk] as usize * CHUNK_FRAMES * channels;
+            pool.samples[at..at + piece.len()].copy_from_slice(piece);
+        }
+        clip.frames = frames as u64;
+        clip.bars = if self.synced { bars } else { 0 };
+        true
+    }
+
+    /// Copies what `copy` is for, a chunk at a time, until `budget` frames
+    /// are used up. A clip still being written waits; one that is not what
+    /// it was when the copy was asked for has changed.
+    fn copy(&self, copy: &mut ClipCopy, budget: &mut usize) -> Progress {
+        let (track, scene) = (usize::from(copy.audio.track), usize::from(copy.audio.scene));
+        if track >= self.tracks.len() || scene >= self.scenes {
+            return Progress::Changed;
+        }
+        let t = &self.tracks[track];
+        let writing = [&t.recording, &t.finishing]
+            .into_iter()
+            .any(|r| r.as_ref().is_some_and(|r| r.scene == scene));
+        if writing {
+            return Progress::Waiting;
+        }
+        let clip = &self.clips[track * self.scenes + scene];
+        let channels = self.pool.channels;
+        if clip.frames != copy.frames
+            || clip.bars != copy.audio.bars
+            || usize::from(copy.audio.channels) != channels
+            || copy.audio.samples.len() as u64 != copy.frames * channels as u64
+        {
+            return Progress::Changed;
+        }
+        while copy.copied < copy.frames && *budget > 0 {
+            let frame = copy.copied as usize;
+            let within = frame % CHUNK_FRAMES;
+            let frames = (CHUNK_FRAMES - within)
+                .min((copy.frames - copy.copied) as usize)
+                .min(*budget);
+            let from = self.pool.at(clip, copy.copied);
+            copy.audio.samples[frame * channels..(frame + frames) * channels]
+                .copy_from_slice(&self.pool.samples[from..from + frames * channels]);
+            copy.copied += frames as u64;
+            *budget -= frames;
+        }
+        if copy.copied == copy.frames {
+            Progress::Finished
+        } else {
+            Progress::Copied
+        }
+    }
+
     fn release(&mut self, track: usize, scene: usize) {
         let index = track * self.scenes + scene;
         let clip = &mut self.clips[index];
@@ -576,7 +682,7 @@ impl Memory {
             self.fade_out(track);
         }
         self.empty(track, scene);
-        self.tell_clip(track, scene, false, id, out);
+        self.tell_clip(track, scene, id, out);
         if busy {
             self.tell(track, TrackState::Stopped, at, id, out);
         }
@@ -728,7 +834,7 @@ impl Memory {
                         clip.frames = frames;
                         clip.bars = bars;
                         self.finalize(track, &recording, frames);
-                        self.tell_clip(track, scene, true, id, out);
+                        self.tell_clip(track, scene, id, out);
                         let fade = self.fade_frames;
                         let clip = &self.clips[track * self.scenes + scene];
                         let mut voice = Voice::new(scene, clip, recording.phase, fade);
@@ -741,7 +847,7 @@ impl Memory {
                     }
                     None => {
                         self.release(track, scene);
-                        self.tell_clip(track, scene, false, id, out);
+                        self.tell_clip(track, scene, id, out);
                         self.tell(track, TrackState::Stopped, at, id, out);
                     }
                 }
@@ -766,6 +872,7 @@ impl Memory {
                 clip.frames = frames;
                 clip.bars = bars;
                 self.finalize(track, &recording, frames);
+                self.tell_clip(track, scene, id, out);
                 if let Some(voice) = &mut self.tracks[track].playing {
                     if voice.scene == scene {
                         voice.frames = frames;
@@ -784,7 +891,7 @@ impl Memory {
                     self.tell(track, TrackState::Stopped, at, id, out);
                 }
                 self.release(track, scene);
-                self.tell_clip(track, scene, false, id, out);
+                self.tell_clip(track, scene, id, out);
             }
         }
     }
@@ -864,12 +971,15 @@ impl Memory {
         });
     }
 
-    fn tell_clip(&self, track: usize, scene: usize, recorded: bool, id: NodeId, out: &mut Outbox) {
+    /// Tells what clip `scene` of track `track` holds now.
+    fn tell_clip(&self, track: usize, scene: usize, id: NodeId, out: &mut Outbox) {
+        let clip = &self.clips[track * self.scenes + scene];
         out.event(EngineEvent::Clip {
             node: id,
             track: track as u8,
             scene: scene as u8,
-            recorded,
+            frames: clip.frames,
+            bars: clip.bars,
         });
     }
 }
@@ -988,7 +1098,7 @@ impl Voice {
 
 /// The value between `b` and `c`, `t` of the way, on the curve through
 /// `a`, `b`, `c` and `d`.
-fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+pub(crate) fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let slope_b = 0.5 * (c - a);
     let slope_c = 0.5 * (d - b);
     let k = b - c;
@@ -1000,7 +1110,7 @@ fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
 
 /// A vector of `len` default values whose memory the system has already
 /// provided, so writing to it on the audio thread never waits for that.
-fn touched<T: Copy + Default>(len: usize) -> Vec<T> {
+pub(crate) fn touched<T: Copy + Default>(len: usize) -> Vec<T> {
     let mut values = vec![T::default(); len];
     let per_page = (4096 / std::mem::size_of::<T>().max(1)).max(1);
     for index in (0..len).step_by(per_page) {

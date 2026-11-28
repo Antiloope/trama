@@ -20,7 +20,9 @@
 
 use std::fmt;
 
-use trama_protocol::{Cell, Control, DeviceId, ModuleId};
+use trama_protocol::{Cell, Control, DeviceId, ModuleId, Name};
+
+use crate::text::{self, ControlText, Span};
 
 /// One end of a connection.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,33 +87,34 @@ impl Point {
 }
 
 impl fmt::Display for Point {
+    /// As [`crate::text`] writes it, counting from 1.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Point::Control { device, control } => write!(f, "{device}.{}", ControlName(*control)),
+            Point::Control { device, control } => write!(f, "{device}.{}", ControlText(*control)),
             Point::Pads { device, zone } => write!(
                 f,
-                "{device}.pads({}, {})+{}x{}",
-                zone.row, zone.column, zone.rows, zone.columns
+                "{device}.pads:{},{}",
+                Span {
+                    first: zone.row,
+                    count: zone.rows
+                },
+                Span {
+                    first: zone.column,
+                    count: zone.columns
+                }
             ),
-            Point::RowButtons { device, rows } => {
-                write!(f, "{device}.row_buttons({})+{}", rows.row, rows.count)
-            }
+            Point::RowButtons { device, rows } => write!(
+                f,
+                "{device}.row_buttons:{}",
+                Span {
+                    first: rows.row,
+                    count: rows.count
+                }
+            ),
             Point::Midi(device) => write!(f, "{device}.midi"),
-            Point::AudioIn(channel) => write!(f, "audio-in.{}", channel + 1),
-            Point::AudioOut(channel) => write!(f, "audio-out.{}", channel + 1),
+            Point::AudioIn(channel) => write!(f, "audio-in.{}", u32::from(*channel) + 1),
+            Point::AudioOut(channel) => write!(f, "audio-out.{}", u32::from(*channel) + 1),
             Point::Module { module, port } => write!(f, "{module}.{port}"),
-        }
-    }
-}
-
-struct ControlName(Control);
-
-impl fmt::Display for ControlName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Control::Pad { row, column } => write!(f, "pad({row}, {column})"),
-            Control::RowButton { row } => write!(f, "row_button({row})"),
-            Control::Button(name) | Control::Axis(name) => f.write_str(name),
         }
     }
 }
@@ -265,15 +268,28 @@ impl Connection {
 }
 
 impl fmt::Display for Connection {
+    /// `from -> to`, and the transform, if any: `, map 0..1:60..180` and
+    /// `, exponential` when it is.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} → {}", self.from, self.to)
+        write!(f, "{} -> {}", self.from, self.to)?;
+        if let Some(transform) = &self.transform {
+            write!(f, ", map {}", text::map(transform))?;
+            if transform.curve != Curve::Linear {
+                write!(f, ", {}", transform.curve.name())?;
+            }
+        }
+        Ok(())
     }
 }
 
 /// Why the core refused a change to the patch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PatchError {
     DuplicateModule(ModuleId),
+    /// A device and a module of a project never share a name.
+    NameTaken(Name),
+    /// The name of something that is neither a device nor a module.
+    ReservedName(Name),
     UnknownModule(ModuleId),
     /// The main clock belongs to the project and cannot be removed.
     MainClock,
@@ -286,10 +302,11 @@ pub enum PatchError {
         module: ModuleId,
         port: &'static str,
     },
-    /// What `from` produces is not what `to` receives.
+    /// What `from` produces is not what `to` receives. The points are
+    /// boxed, so the error stays small.
     CannotConnect {
-        from: Point,
-        to: Point,
+        from: Box<Point>,
+        to: Box<Point>,
     },
     AlreadyConnected,
     NotConnected,
@@ -316,6 +333,13 @@ impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PatchError::DuplicateModule(id) => write!(f, "there is already a module called {id}"),
+            PatchError::NameTaken(name) => write!(
+                f,
+                "{name} is taken: a device and a module never share a name"
+            ),
+            PatchError::ReservedName(name) => {
+                write!(f, "{name} names the sound card's channels")
+            }
             PatchError::UnknownModule(id) => write!(f, "there is no module called {id}"),
             PatchError::MainClock => f.write_str("the main clock cannot be removed"),
             PatchError::InvalidSettings { module, reason } => {
@@ -335,7 +359,7 @@ impl fmt::Display for PatchError {
                 f,
                 "{}.{} is already lit by another connection",
                 device,
-                ControlName(*control)
+                ControlText(*control)
             ),
             PatchError::Loop => f.write_str("the audio would go round in a circle"),
             PatchError::InvalidZone => f.write_str("a zone needs at least one pad or button"),
