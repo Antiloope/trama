@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A project is a folder: `trama.yaml` ([`file`](mod@file)), and in `loops/` a WAV
-//! file for each clip a looper recorded.
+//! A project is a folder: `trama.yaml` ([`file`](mod@file)), `gear.yaml`
+//! ([`gear`]) when it uses devices, and in `loops/` a WAV file for each clip
+//! a looper recorded.
 //!
 //! Every file is written whole to a temporary file next to it and then
 //! renamed, so a crash or a power cut leaves the old one or the new one,
 //! never half of either.
 
 pub mod file;
+pub mod gear;
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use file::{ModuleEntry, ProjectFile};
+use gear::Gear;
 use trama_core::Core;
 use trama_engine::ClipAudio;
 use trama_protocol::ModuleId;
 
 /// The file of a project, in its folder.
 pub const FILE: &str = "trama.yaml";
+
+/// The file of a project's devices, in its folder.
+pub const GEAR_FILE: &str = "gear.yaml";
 
 /// The folder of a project's loops: one folder per looper, one file per
 /// clip.
@@ -30,6 +36,10 @@ pub type ClipKey = (ModuleId, u8, u8);
 
 pub fn file_path(folder: &Path) -> PathBuf {
     folder.join(FILE)
+}
+
+pub fn gear_path(folder: &Path) -> PathBuf {
+    folder.join(GEAR_FILE)
 }
 
 /// Where the recording of a clip lives in `folder`.
@@ -49,6 +59,7 @@ pub fn is_project(folder: &Path) -> bool {
 /// A project read from its folder.
 pub struct Opened {
     pub core: Core,
+    pub gear: Gear,
     pub autosave: bool,
     /// The recordings of its clips, for the engine. Each names its
     /// looper's node in `core`.
@@ -70,6 +81,7 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
     })?;
     let mut project =
         ProjectFile::from_yaml(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let gear = read_gear(folder)?;
     let mut warnings = Vec::new();
     let mut audio = Vec::new();
     for (name, entry) in &mut project.modules.0 {
@@ -108,7 +120,7 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
         });
     }
     let core = project
-        .build()
+        .build(&gear)
         .map_err(|reason| format!("{}: {reason}", path.display()))?;
     let clips = audio
         .into_iter()
@@ -130,10 +142,23 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
         .collect();
     Ok(Opened {
         core,
+        gear,
         autosave: project.autosave,
         clips,
         warnings,
     })
+}
+
+/// The devices of the project in `folder`: none without a `gear.yaml`.
+fn read_gear(folder: &Path) -> Result<Gear, String> {
+    let path = gear_path(folder);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            Gear::from_yaml(&text).map_err(|reason| format!("{}: {reason}", path.display()))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Gear::default()),
+        Err(error) => Err(format!("reading {}: {error}", path.display())),
+    }
 }
 
 /// A WAV file's audio.

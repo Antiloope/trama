@@ -7,7 +7,8 @@
 use trama_core::modules::gain::GainSettings;
 use trama_core::modules::step_sequencer::StepSequencerSettings;
 use trama_core::{
-    Connection, Core, MAIN_CLOCK, ModuleSettings, Output, PatchError, Point, Transform, Zone,
+    Connection, Core, DeviceKind, MAIN_CLOCK, ModuleSettings, Output, PatchError, Point, Transform,
+    Zone,
 };
 use trama_protocol::{
     Action, Cell, Channel, Color, Command, Control, DeviceId, EngineCommand, Input, Light,
@@ -62,12 +63,18 @@ fn sequencer_on(channel: u8, rows: u8) -> ModuleSettings {
     })
 }
 
-/// Devices `pads`, `knobs`, `bass-synth` and `lead-synth`, and a sequencer
-/// on channel 1 called `bass` playing the device `bass-synth`.
+/// Devices `pads` (a grid), `knobs` (a gamepad), `bass-synth` and
+/// `lead-synth`, and a sequencer on channel 1 called `bass` playing the
+/// device `bass-synth`.
 fn core() -> Core {
     let mut core = Core::new(120.0);
-    for name in ["pads", "knobs", "bass-synth", "lead-synth"] {
-        core.add_device(device(name)).unwrap();
+    for (name, kind) in [
+        ("pads", DeviceKind::Grid),
+        ("knobs", DeviceKind::Gamepad),
+        ("bass-synth", DeviceKind::MidiSynth),
+        ("lead-synth", DeviceKind::MidiSynth),
+    ] {
+        core.add_device(device(name), kind).unwrap();
     }
     core.add_module(module("bass"), sequencer_on(1, 8)).unwrap();
     core.connect(Connection::new(

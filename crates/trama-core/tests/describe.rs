@@ -7,7 +7,8 @@ use trama_core::modules::gain::GainSettings;
 use trama_core::modules::looper::{LoopTiming, LooperSettings, LooperState, RecordedClip};
 use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
 use trama_core::{
-    Connection, Core, MAIN_CLOCK, ModuleSettings, ModuleState, PatchError, Point, TextError, Zone,
+    Connection, Core, DeviceKind, MAIN_CLOCK, ModuleSettings, ModuleState, PatchError, Point,
+    TextError, Zone,
 };
 use trama_protocol::{
     Action, Cell, Command, Control, DeviceId, EngineEvent, ModuleId, Name, NodeId,
@@ -52,19 +53,26 @@ fn press(core: &mut Core, module: ModuleId, input: &'static str, cell: Option<Ce
 #[test]
 fn a_device_and_a_module_never_share_a_name() {
     let mut core = Core::new(120.0);
-    core.add_device(device("synth")).unwrap();
-    core.add_device(device("synth")).unwrap();
+    core.add_device(device("synth"), DeviceKind::MidiSynth)
+        .unwrap();
+    core.add_device(device("synth"), DeviceKind::MidiSynth)
+        .unwrap();
+    assert_eq!(
+        core.add_device(device("synth"), DeviceKind::Grid),
+        Err(PatchError::NameTaken(Name::new("synth").unwrap())),
+        "one name, one device"
+    );
     assert_eq!(
         core.add_module(module("synth"), sequencer()),
         Err(PatchError::NameTaken(Name::new("synth").unwrap()))
     );
     core.add_module(module("seq"), sequencer()).unwrap();
     assert_eq!(
-        core.add_device(device("seq")),
+        core.add_device(device("seq"), DeviceKind::Grid),
         Err(PatchError::NameTaken(Name::new("seq").unwrap()))
     );
     assert_eq!(
-        core.add_device(device("clock")),
+        core.add_device(device("clock"), DeviceKind::Grid),
         Err(PatchError::NameTaken(Name::new("clock").unwrap()))
     );
     for reserved in ["audio-in", "audio-out"] {
@@ -73,7 +81,7 @@ fn a_device_and_a_module_never_share_a_name() {
             Err(PatchError::ReservedName(Name::new(reserved).unwrap()))
         );
         assert_eq!(
-            core.add_device(device(reserved)),
+            core.add_device(device(reserved), DeviceKind::Grid),
             Err(PatchError::ReservedName(Name::new(reserved).unwrap()))
         );
     }
@@ -82,7 +90,8 @@ fn a_device_and_a_module_never_share_a_name() {
 #[test]
 fn text_names_the_points_of_the_patch() {
     let mut core = Core::new(120.0);
-    core.add_device(device("controller")).unwrap();
+    core.add_device(device("controller"), DeviceKind::Grid)
+        .unwrap();
     core.add_module(module("seq"), sequencer()).unwrap();
     core.add_module(module("loops"), looper(LoopTiming::Free))
         .unwrap();
@@ -139,7 +148,8 @@ fn text_names_the_points_of_the_patch() {
 #[test]
 fn connections_print_as_they_are_typed() {
     let mut core = Core::new(120.0);
-    core.add_device(device("controller")).unwrap();
+    core.add_device(device("controller"), DeviceKind::Grid)
+        .unwrap();
     core.add_module(module("seq"), sequencer()).unwrap();
     for (from, to) in [
         ("controller.pads:1-4,1-4", "seq.grid"),
@@ -165,7 +175,8 @@ fn connections_print_as_they_are_typed() {
 #[test]
 fn controls_that_feed_an_input_get_its_light_back() {
     let mut core = Core::new(120.0);
-    core.add_device(device("controller")).unwrap();
+    core.add_device(device("controller"), DeviceKind::Grid)
+        .unwrap();
     core.add_module(module("seq"), sequencer()).unwrap();
     let pads = core.point("controller.pads:1-4,1-4").unwrap();
     let grid = core.point("seq.grid").unwrap();
@@ -182,6 +193,114 @@ fn controls_that_feed_an_input_get_its_light_back() {
     let bend = core.point("seq.pitch_bend").unwrap();
     assert_eq!(core.light_back(&Connection::new(button, bend)), None);
     assert_eq!(core.light_back(&Connection::new(grid, pads)), None);
+
+    // A gamepad has no lights to give anything back to.
+    core.add_device(device("joy"), DeviceKind::Gamepad).unwrap();
+    let south = core.point("joy.south").unwrap();
+    let play = core.point("clock.play").unwrap();
+    assert_eq!(core.light_back(&Connection::new(south, play)), None);
+}
+
+#[test]
+fn a_device_offers_what_its_kind_has() {
+    let mut core = Core::new(120.0);
+    for (name, kind) in [
+        ("pads", DeviceKind::Grid),
+        ("joy", DeviceKind::Gamepad),
+        ("synth", DeviceKind::MidiSynth),
+    ] {
+        core.add_device(device(name), kind).unwrap();
+    }
+    core.add_module(module("seq"), sequencer()).unwrap();
+    let connect = |core: &mut Core, from: &str, to: &str| {
+        let connection = Connection::new(core.point(from).unwrap(), core.point(to).unwrap());
+        core.connect(connection)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    for (from, to) in [
+        ("pads.pads:1-4,1-4", "seq.grid"),
+        ("seq.grid", "pads.pads:1-4,1-4"),
+        ("joy.south", "clock.play"),
+        ("seq.notes", "synth.midi"),
+    ] {
+        assert_eq!(connect(&mut core, from, to), Ok(()), "{from} -> {to}");
+    }
+    for (from, to, reason) in [
+        (
+            "clock.play",
+            "joy.south",
+            "joy is a gamepad: it has no lights",
+        ),
+        (
+            "joy.pad:1,1",
+            "clock.play",
+            "joy is a gamepad: it has no pads",
+        ),
+        (
+            "joy.row_buttons:1-2",
+            "seq.clear",
+            "joy is a gamepad: it has no buttons beside rows",
+        ),
+        (
+            "seq.notes",
+            "pads.midi",
+            "pads is a grid: it has no MIDI input",
+        ),
+        (
+            "synth.south",
+            "clock.play",
+            "synth is a midi-synth: it has no controls by name",
+        ),
+    ] {
+        assert_eq!(
+            connect(&mut core, from, to),
+            Err(reason.to_string()),
+            "{from} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn a_device_removed_takes_its_connections_and_lights() {
+    let mut core = Core::new(120.0);
+    core.add_device(device("pads"), DeviceKind::Grid).unwrap();
+    core.add_module(module("seq"), sequencer()).unwrap();
+    let pads = core.point("pads.pads:1-1,1-2").unwrap();
+    let grid = core.point("seq.grid").unwrap();
+    core.connect(Connection::new(pads, grid)).unwrap();
+    core.connect(Connection::new(grid, pads)).unwrap();
+    let lit = |out: &[trama_core::Output]| {
+        out.iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    trama_core::Output::Notify(trama_protocol::Notification::Light { .. })
+                )
+            })
+            .count()
+    };
+    assert_eq!(lit(&core.start()), 2);
+    assert_eq!(
+        lit(&core.show_again(device("pads"))),
+        2,
+        "a device that appears again is lit again"
+    );
+    assert_eq!(lit(&core.show_again(device("pads"))), 2);
+    press(
+        &mut core,
+        module("seq"),
+        "grid",
+        Some(Cell { row: 0, column: 0 }),
+    );
+    let out = core.remove_device(device("pads")).unwrap();
+    assert_eq!(lit(&out), 1, "the pad that shows a note is turned off");
+    assert!(core.connections().is_empty());
+    assert_eq!(core.device_kind(device("pads")), None);
+    assert_eq!(
+        core.remove_device(device("pads")),
+        Err(PatchError::UnknownDevice(device("pads")))
+    );
 }
 
 #[test]

@@ -22,6 +22,7 @@ use std::fmt;
 
 use trama_protocol::{Cell, Control, DeviceId, ModuleId, Name};
 
+use crate::device::DeviceKind;
 use crate::text::{self, ControlText, Span};
 
 /// One end of a connection.
@@ -298,6 +299,13 @@ pub enum PatchError {
         reason: &'static str,
     },
     UnknownDevice(DeviceId),
+    /// The device has nothing a connection could use there, such as
+    /// lights on a gamepad.
+    Lacks {
+        device: DeviceId,
+        kind: DeviceKind,
+        lacking: &'static str,
+    },
     NoSuchPort {
         module: ModuleId,
         port: &'static str,
@@ -346,6 +354,11 @@ impl fmt::Display for PatchError {
                 write!(f, "settings of {module}: {reason}")
             }
             PatchError::UnknownDevice(id) => write!(f, "there is no device called {id}"),
+            PatchError::Lacks {
+                device,
+                kind,
+                lacking,
+            } => write!(f, "{device} is a {kind}: it has no {lacking}"),
             PatchError::NoSuchPort { module, port } => {
                 write!(f, "module {module} has nothing called {port}")
             }

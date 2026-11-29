@@ -15,6 +15,12 @@
 //!   `/api/disconnect` ([`DisconnectRequest`]), which answer the
 //!   [`Connections`] they made or removed; `GET /api/connections` answers
 //!   every connection, and `GET /api/ports/<module>` a module's [`Ports`].
+//!   `POST /api/learn` ([`LearnRequest`]) waits for a control to move and
+//!   connects it.
+//! - The devices: `GET /api/devices` answers [`Devices`], those of the
+//!   project and the others there are; `POST /api/use` ([`UseRequest`])
+//!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
+//!   another in its place. `/api/remove` takes one out.
 //! - `GET /api/changes` is a WebSocket. Each message is an [`Event`]: a
 //!   snapshot first, then every change, with none lost between them. Every
 //!   client gets a new snapshot when another project opens.
@@ -34,9 +40,14 @@ use serde::{Deserialize, Serialize};
 use trama_protocol::Notification;
 
 use crate::project::file::ModuleEntry;
+use crate::project::gear::DeviceEntry;
 
 /// The port the server listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8726;
+
+/// How long the server waits for a control to move when it learns a
+/// connection.
+pub const LEARN_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub const STATUS_PATH: &str = "/api/status";
 pub const CONTROL_PATH: &str = "/api/control";
@@ -50,6 +61,10 @@ pub const REMOVE_PATH: &str = "/api/remove";
 pub const CONNECT_PATH: &str = "/api/connect";
 pub const DISCONNECT_PATH: &str = "/api/disconnect";
 pub const CONNECTIONS_PATH: &str = "/api/connections";
+pub const LEARN_PATH: &str = "/api/learn";
+pub const DEVICES_PATH: &str = "/api/devices";
+pub const USE_PATH: &str = "/api/use";
+pub const REPLACE_PATH: &str = "/api/replace";
 /// Followed by `/` and a module's name.
 pub const PORTS_PATH: &str = "/api/ports";
 
@@ -61,6 +76,8 @@ pub struct Status {
     /// `None` without a sound card, when nothing plays.
     pub sound_card: Option<SoundCard>,
     pub modules: Vec<ModuleInfo>,
+    /// The project's devices, the sound card's included.
+    pub devices: Vec<DeviceInfo>,
     /// Every connection, as it is typed.
     pub connections: Vec<String>,
     /// What the modules show, as the changes that would bring a client
@@ -90,9 +107,53 @@ pub struct ModuleInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundCard {
+    /// The output, Trama's clock.
     pub name: String,
     pub sample_rate: u32,
     pub channels: u16,
+    /// The input, when the project uses one and it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<SoundInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundInput {
+    pub name: String,
+    pub channels: u16,
+    /// On a clock of its own, so resampled to the output's.
+    pub resampled: bool,
+}
+
+/// A device of the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub name: String,
+    /// `grid`, `midi-synth`, `gamepad`, `audio-output` or `audio-input`.
+    pub kind: String,
+    /// What `gear.yaml` recognises it by, for people to read.
+    pub looks_for: String,
+    /// What the system calls the device connected as this one, or `None`
+    /// while it is missing.
+    pub connected: Option<String>,
+}
+
+/// A device that is there and that the project does not use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherDevice {
+    /// What it can be in a project, as [`DeviceInfo::kind`] says.
+    pub kind: String,
+    /// A grid's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What the system calls it: its MIDI port, or its own name.
+    pub name: String,
+}
+
+/// The project's devices and the others there are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Devices {
+    pub devices: Vec<DeviceInfo>,
+    pub others: Vec<OtherDevice>,
 }
 
 /// Something that changed.
@@ -127,6 +188,12 @@ pub enum Change {
     },
     Disconnected {
         connection: String,
+    },
+    /// A device joined the project, was connected, went missing or was
+    /// replaced.
+    Device(DeviceInfo),
+    DeviceRemoved {
+        name: String,
     },
 }
 
@@ -247,9 +314,50 @@ pub struct AddRequest {
     pub module: ModuleEntry,
 }
 
+/// Remove a module, or a device of the project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveRequest {
     pub name: String,
+    /// For the sound card, which opens the project again: lose its
+    /// unsaved changes.
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// Add device `name` to the project, as `gear.yaml` describes one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UseRequest {
+    pub name: String,
+    pub device: DeviceEntry,
+    /// For the sound card, which opens the project again: lose its
+    /// unsaved changes.
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// Use, as device `name`, the one the system calls `with` (or part of it),
+/// of the same kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceRequest {
+    pub name: String,
+    pub with: String,
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// Wait for a control of a device of the project to move, and connect it
+/// to input `to`. For an input shaped like a grid, wait for two pads, or
+/// two buttons beside rows, at opposite corners. Answers the connections
+/// made, or 400 when nothing moved in time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnRequest {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+    #[serde(default = "yes")]
+    pub lights: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,12 +459,43 @@ pub fn describe(status: &Status, port: u16) -> String {
         ),
         None => line("sound card", "none"),
     }
+    if let Some(input) = status
+        .sound_card
+        .as_ref()
+        .and_then(|card| card.input.as_ref())
+    {
+        let clock = if input.resampled {
+            ", on a clock of its own, resampled"
+        } else {
+            ""
+        };
+        line(
+            "audio in",
+            &format!("{} ({} channels{clock})", input.name, input.channels),
+        );
+    }
     let modules: Vec<String> = status
         .modules
         .iter()
         .map(|m| format!("{} ({})", m.name, m.kind))
         .collect();
     line("modules", &modules.join(", "));
+    let devices: Vec<String> = status
+        .devices
+        .iter()
+        .map(|d| match d.connected {
+            Some(_) => format!("{} ({})", d.name, d.kind),
+            None => format!("{} ({}, missing)", d.name, d.kind),
+        })
+        .collect();
+    line(
+        "devices",
+        &if devices.is_empty() {
+            "none".into()
+        } else {
+            devices.join(", ")
+        },
+    );
     line(
         "connections",
         &match status.connections.len() {
@@ -380,6 +519,49 @@ pub fn describe(status: &Status, port: u16) -> String {
         line("warning", warning);
     }
     format!("trama {}\n{text}", status.version)
+}
+
+/// What `trama devices` prints.
+pub fn describe_devices(devices: &Devices) -> String {
+    let mut text = String::new();
+    if devices.devices.is_empty() {
+        text.push_str("The project uses no devices.\n");
+    }
+    let name_width = devices
+        .devices
+        .iter()
+        .map(|d| d.name.len())
+        .max()
+        .unwrap_or(0);
+    let kind_width = devices
+        .devices
+        .iter()
+        .map(|d| d.kind.len())
+        .chain(devices.others.iter().map(|o| o.kind.len()))
+        .max()
+        .unwrap_or(0);
+    for device in &devices.devices {
+        let state = match &device.connected {
+            Some(name) => format!("connected: {name}"),
+            None => format!("missing: {}", device.looks_for),
+        };
+        let _ = writeln!(
+            text,
+            "{:<name_width$}  {:<kind_width$}  {state}",
+            device.name, device.kind
+        );
+    }
+    if !devices.others.is_empty() {
+        text.push_str("\nAlso here, not in the project:\n");
+        for other in &devices.others {
+            let name = match &other.model {
+                Some(model) => format!("{model} {:?}", other.name),
+                None => format!("{:?}", other.name),
+            };
+            let _ = writeln!(text, "  {:<kind_width$}  {name}", other.kind);
+        }
+    }
+    text
 }
 
 /// What `trama ports` prints for a module.

@@ -5,18 +5,22 @@
 //!
 //! Threads:
 //!
-//! - the project's: the core, the engine's controller and the sound card.
-//!   It owns the state and gets every request as a message, so clients
-//!   never touch the core and never wait for each other;
+//! - the project's: the core, the engine's controller, the sound card and
+//!   the devices. It owns the state and gets every request and every press
+//!   as a message, so clients never touch the core and never wait for each
+//!   other;
 //! - the API's: an HTTP server, which turns requests into messages for the
 //!   project and sends its changes on to WebSocket clients;
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
-//! - the sound card's audio threads, which run the engine's processor.
+//! - the sound card's audio threads, which run the engine's processor;
+//! - the devices' adapters: a grid's input and lights, the gamepads, the
+//!   synths' MIDI output.
 //!
 //! Only one server runs on a user data folder at a time: it holds the
 //! folder's lock (see [`crate::user_data`]).
 
+mod devices;
 mod disk;
 mod http;
 mod project;
@@ -39,9 +43,10 @@ pub struct ServerConfig {
     /// 0 picks any free port.
     pub port: u16,
     pub user_data: UserData,
-    /// Whether to open the system's default audio output, which is Trama's
-    /// clock. Without one nothing plays, but everything else works.
-    pub sound_card: bool,
+    /// Whether to open the sound card, Trama's clock, and the devices the
+    /// project uses. Without them nothing plays and every device is
+    /// missing, but everything else works.
+    pub hardware: bool,
 }
 
 /// A running server. Dropping it stops it, as [`Server::stop`] does.
@@ -110,11 +115,11 @@ impl Server {
 
         let disk = Disk::start().map_err(io_error("starting the disk's thread"))?;
         let (to_project, inbox) = crossbeam_channel::unbounded();
-        let sound_card = config.sound_card;
+        let hardware = config.hardware;
         let scratch = config.user_data.scratch_project();
         let project = thread::Builder::new()
             .name("project".into())
-            .spawn(move || project::run(sound_card, scratch, disk, &inbox))
+            .spawn(move || project::run(hardware, scratch, disk, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let api = http::start(listeners, port, to_project.clone(), api_stopping)

@@ -3,6 +3,7 @@
 //! MIDI: finding ports, plus one module per kind of MIDI device.
 
 pub mod clock_map;
+pub mod grid;
 pub mod launchpad_x;
 pub mod synth;
 
@@ -36,8 +37,18 @@ pub fn list_ports() -> Result<MidiPorts> {
     })
 }
 
-fn matches(name: &str, pattern: &str) -> bool {
+/// Whether the port called `name` is one `pattern` names: part of its
+/// name, ignoring case.
+pub fn port_matches(name: &str, pattern: &str) -> bool {
     name.to_lowercase().contains(&pattern.to_lowercase())
+}
+
+/// The port called `pattern`, or else the first `pattern` names.
+fn find(names: &[String], pattern: &str) -> Option<usize> {
+    names
+        .iter()
+        .position(|n| n == pattern)
+        .or_else(|| names.iter().position(|n| port_matches(n, pattern)))
 }
 
 fn not_found(kind: &str, pattern: &str, available: Vec<String>) -> Error {
@@ -51,8 +62,8 @@ fn not_found(kind: &str, pattern: &str, available: Vec<String>) -> Error {
     ))
 }
 
-/// Connects to the first input port whose name contains `pattern`
-/// (ignoring case). `on_message` runs on a thread of the MIDI library for
+/// Connects to the input port called `pattern`, or else the first whose
+/// name contains it (ignoring case). `on_message` runs on a thread of the MIDI library for
 /// every message that arrives.
 pub(crate) fn connect_input<F>(pattern: &str, on_message: F) -> Result<MidiInputConnection<()>>
 where
@@ -64,10 +75,7 @@ where
         .iter()
         .filter_map(|p| input.port_name(p).ok())
         .collect();
-    let index = names
-        .iter()
-        .position(|n| matches(n, pattern))
-        .ok_or_else(|| not_found("input", pattern, names.clone()))?;
+    let index = find(&names, pattern).ok_or_else(|| not_found("input", pattern, names.clone()))?;
     let mut on_message = on_message;
     input
         .connect(
@@ -79,8 +87,9 @@ where
         .map_err(|e| Error::context(&format!("connecting to \"{}\"", names[index]), e))
 }
 
-/// Connects to the first output port whose name contains `pattern`
-/// (ignoring case). Returns the connection and the port's full name.
+/// Connects to the output port called `pattern`, or else the first whose
+/// name contains it (ignoring case). Returns the connection and the port's
+/// full name.
 pub(crate) fn connect_output(pattern: &str) -> Result<(MidiOutputConnection, String)> {
     let output = MidiOutput::new(CLIENT_NAME).map_err(|e| Error::context("opening MIDI", e))?;
     let ports = output.ports();
@@ -88,10 +97,7 @@ pub(crate) fn connect_output(pattern: &str) -> Result<(MidiOutputConnection, Str
         .iter()
         .filter_map(|p| output.port_name(p).ok())
         .collect();
-    let index = names
-        .iter()
-        .position(|n| matches(n, pattern))
-        .ok_or_else(|| not_found("output", pattern, names.clone()))?;
+    let index = find(&names, pattern).ok_or_else(|| not_found("output", pattern, names.clone()))?;
     let name = names[index].clone();
     let connection = output
         .connect(&ports[index], "trama-out")

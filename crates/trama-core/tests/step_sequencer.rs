@@ -5,7 +5,7 @@
 //! devices or audio needed.
 
 use trama_core::modules::step_sequencer::StepSequencerSettings;
-use trama_core::{Connection, Core, MAIN_CLOCK, ModuleSettings, Output, Point, Zone};
+use trama_core::{Connection, Core, DeviceKind, MAIN_CLOCK, ModuleSettings, Output, Point, Zone};
 use trama_protocol::{
     Action, Channel, Color, Control, DeviceId, EngineCommand, EngineEvent, Input, Light,
     MidiMessage, ModuleId, Notification, StepNote,
@@ -47,8 +47,12 @@ fn button(
 /// `trama play` connects them.
 fn core_at(bpm: f64, gamepad: bool) -> Core {
     let mut core = Core::new(bpm);
-    for device in [pads(), joy(), synth()] {
-        core.add_device(device).unwrap();
+    for (device, kind) in [
+        (pads(), DeviceKind::Grid),
+        (joy(), DeviceKind::Gamepad),
+        (synth(), DeviceKind::MidiSynth),
+    ] {
+        core.add_device(device, kind).unwrap();
     }
     core.add_module(
         sequencer(),

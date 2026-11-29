@@ -71,16 +71,49 @@ enum Command {
         #[command(subcommand)]
         module: commands::AddModule,
     },
-    /// Remove a module and its connections.
-    Remove { module: String },
+    /// Remove a module, or a device of the project, and its connections.
+    Remove {
+        name: String,
+        #[command(flatten)]
+        leaving: commands::Leaving,
+    },
+    /// The devices the project uses, connected or missing, and the others
+    /// Trama can see.
+    Devices,
+    /// Add a device to the project. Its connections call it by its name.
+    Use {
+        #[command(subcommand)]
+        device: commands::UseDevice,
+    },
+    /// Use another device of the same kind as a device of the project, such
+    /// as `trama replace pads "LPX MIDI 2"`. Its connections stay as they
+    /// are.
+    Replace {
+        /// The device of the project.
+        name: String,
+        /// Part of what the system calls the other, as `trama devices`
+        /// lists it.
+        with: String,
+        #[command(flatten)]
+        leaving: commands::Leaving,
+    },
     /// A module's inputs and outputs.
     Ports { module: String },
     /// Connect a control, a zone of pads or an output to an input, such as
     /// `trama connect controller.pads:1-4,1-8 seq.grid`. Controls also get
     /// the input's light back.
     Connect {
-        from: String,
-        to: String,
+        /// What produces: a control, a zone of pads, an output.
+        #[arg(required_unless_present = "learn")]
+        from: Option<String>,
+        /// What receives.
+        #[arg(required_unless_present = "learn")]
+        to: Option<String>,
+        /// Wait for a control of a device of the project to move, and
+        /// connect it to this input. For an input shaped like a grid, press
+        /// two pads, or two buttons beside rows, at opposite corners.
+        #[arg(long, value_name = "INPUT", conflicts_with_all = ["from", "to"])]
+        learn: Option<String>,
         /// The range the control sends and the range the input takes:
         /// 0..1:60..180.
         #[arg(long, allow_hyphen_values = true)]
@@ -121,15 +154,37 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Save { folder }) => commands::save(&client()?, folder.as_deref()),
         Some(Command::Autosave { state }) => commands::autosave(&client()?, state),
         Some(Command::Add { module }) => commands::add(&client()?, module),
-        Some(Command::Remove { module }) => commands::remove(&client()?, &module),
+        Some(Command::Remove { name, leaving }) => commands::remove(&client()?, &name, &leaving),
+        Some(Command::Devices) => commands::devices(&client()?),
+        Some(Command::Use { device }) => commands::use_device(&client()?, device),
+        Some(Command::Replace {
+            name,
+            with,
+            leaving,
+        }) => commands::replace(&client()?, &name, &with, &leaving),
         Some(Command::Ports { module }) => commands::ports(&client()?, &module),
+        Some(Command::Connect {
+            learn: Some(to),
+            map,
+            curve,
+            no_lights,
+            ..
+        }) => commands::learn(&client()?, &to, map, curve, no_lights),
         Some(Command::Connect {
             from,
             to,
             map,
             curve,
             no_lights,
-        }) => commands::connect(&client()?, &from, &to, map, curve, no_lights),
+            ..
+        }) => commands::connect(
+            &client()?,
+            &from.unwrap_or_default(),
+            &to.unwrap_or_default(),
+            map,
+            curve,
+            no_lights,
+        ),
         Some(Command::Disconnect {
             from,
             to,
@@ -145,7 +200,7 @@ fn serve(port: u16) -> anyhow::Result<()> {
     let server = Server::start(ServerConfig {
         port,
         user_data: UserData::find()?,
-        sound_card: true,
+        hardware: true,
     })?;
     let status = server.status()?;
     print!("{}", api::describe(&status, server.port()));

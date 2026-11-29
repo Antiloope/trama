@@ -21,7 +21,7 @@ in other terminals build, save and open through its API.
 
 | Kind             | What works                                                            |
 |------------------|-----------------------------------------------------------------------|
-| Sound cards      | any output and input the system offers (PipeWire or ALSA on Linux, CoreAudio on macOS), with every channel they have; the input must share the output's clock (see below) |
+| Sound cards      | any output and input the system offers (PipeWire or ALSA on Linux, CoreAudio on macOS), with every channel they have; an input on another clock than the output is resampled (see below) |
 | Synths           | anything with a MIDI input: hardware, or a program on a virtual MIDI port |
 | Grid controllers | Novation Launchpad X                                                  |
 | Gamepads         | those gilrs recognises (evdev on Linux, IOKit on macOS)               |
@@ -56,8 +56,8 @@ The server has one project open. It starts on the scratch project, as it
 was left: what is made there is saved, as it changes, in the user data
 folder (`~/.local/share/trama`, or `$XDG_DATA_HOME/trama`, on Linux;
 `~/Library/Application Support/trama` on macOS), until it is saved as a
-project. It opens the system's default audio output, which is Trama's
-clock, and no input. Other terminals are its clients:
+project. It opens the sound card and the devices the project uses (see
+"Devices"). Other terminals are its clients:
 
 ```sh
 cargo run -- status
@@ -69,6 +69,7 @@ trama 0.1.0
   project:    the scratch project
   sound card: My Card (48000 Hz, 2 channels)
   modules:    clock (clock)
+  devices:    none
   connections: none
   clock:      stopped, 120 BPM
 ```
@@ -91,13 +92,17 @@ to 4, columns 1 to 8), `device.row_buttons:5-8`, `device.midi`,
 bottom-left. Connecting controls to a module's input also lights them with
 the module's light of the same name; `--no-lights` connects only the
 presses. `--map 0..1:60..180` and `--curve exponential` transform a moving
-value on its way.
+value on its way. `trama connect --learn seq.play` waits for a control to
+move and connects it, so no one needs to know what it is called; for an
+input shaped like a grid, it waits for two pads at opposite corners of the
+zone.
 
 A project is a folder:
 
 ```
 my-song/
 ├── trama.yaml   the modules, with their settings and what was played into them, and the connections
+├── gear.yaml    the devices it uses and how to recognise them
 └── loops/       what the loopers recorded, one WAV file per clip
 ```
 
@@ -114,15 +119,71 @@ to save or discard them; `--save` and `--discard` answer for scripts. With
 autosave off and unsaved changes, the first Ctrl+C on the server says so,
 and a second one quits without saving.
 
-A project has no devices: the server opens none, and `trama play`, below,
-is what plays the gear.
-
 The server listens on localhost only, and answers only programs on this
 computer and its own pages. Its address shows the same status in a
 browser. `--port` picks another port; commands find the server whatever
 its port. One server runs at a time, and `trama play` does not start while
 one does. [The architecture](docs/architecture.md#the-server) describes
 the API.
+
+### Devices
+
+A project says which devices it uses in `gear.yaml`, so it opens on
+another computer or with other gear and says what is missing. Each device
+has a name its connections call it by, a kind, and part of the name the
+system gives it, as `trama doctor` lists it:
+
+```yaml
+version: 1
+devices:
+  audio-out:
+    kind: audio-output
+    device: USB Audio
+  pads:
+    kind: grid
+    model: launchpad-x
+  mono:
+    kind: midi-synth
+    port: My Synth
+  joy:
+    kind: gamepad
+```
+
+| Kind           | What it is                     | Recognised by                                         |
+|----------------|--------------------------------|-------------------------------------------------------|
+| `grid`         | pads in rows and columns, lit  | `model` (`launchpad-x`), and `port` to tell two apart |
+| `midi-synth`   | anything with a MIDI input     | `port`, or `virtual`: a port Trama creates            |
+| `gamepad`      | buttons and sticks, no lights  | `device`; without it, any gamepad                     |
+| `audio-output` | the sound card's output, `audio-out`, Trama's clock | `device`; without it, the system's default |
+| `audio-input`  | the sound card's input, `audio-in` | `device`; without it, the system's default        |
+
+Without `audio-out` the server plays through the system's default output,
+and without `audio-in` it opens no input.
+
+```sh
+trama devices                                  # the project's devices, connected or missing, and the others here
+trama use grid pads --model launchpad-x        # add a device, under the name its connections use
+trama use midi-synth mono --port "My Synth"
+trama use midi-synth soft --virtual "trama synth"
+trama use gamepad joy
+trama use audio-output --device "USB Audio"    # the project opens again with it
+trama replace pads "LPX MIDI 2"                # another grid as pads; every connection stays
+trama remove joy                               # the device and its connections
+```
+
+When a project opens, every device that is there is connected. One that
+is missing is a warning in the log and in `trama status`; the project opens
+anyway, and that device's connections do nothing until it is plugged in,
+when it connects by itself. Trama never puts another device in a missing
+one's place: `trama replace` does, with a device of the same kind, and
+saving writes it to `gear.yaml`. A device plugged in that the project does
+not use is listed by `trama devices`, and nothing is connected to it.
+
+The sound card is the engine's clock, so another sound card stops the music
+and opens the project again with it, after saving what saves itself. A
+named output that is not there gives way to the system's default, since
+without one nothing plays; once it is plugged in, `trama replace audio-out
+"USB Audio"` opens the project with it.
 
 ### Playing the step sequencer
 

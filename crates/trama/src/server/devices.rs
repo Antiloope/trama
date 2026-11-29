@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The open project's devices, on the project's thread: which of them are
+//! connected, and the adapters that talk to them.
+//!
+//! When a project opens, every device of its `gear.yaml` that is there is
+//! connected; the others are missing, and their connections do nothing
+//! until they are. Once a second the MIDI ports are looked at again, and
+//! gamepads say when they come and go: a missing device that appears is
+//! connected, and one that goes is missing. Trama never puts another
+//! device in a missing one's place by itself.
+//!
+//! The sound card is not here: it is the engine's clock, and opening it
+//! opens the engine ([`super::project`]).
+//!
+//! Everything asked of the system goes through [`System`], so tests stand
+//! in for the hardware.
+
+use crossbeam_channel::{Receiver, Sender};
+use rtrb::Consumer;
+use trama_io::audio;
+use trama_io::gamepad::{GamepadEvent, Gamepads};
+use trama_io::midi::grid::{Grid, GridModel};
+use trama_io::midi::synth::{SynthOutputs, SynthPort};
+use trama_io::midi::{self, MidiPorts, port_matches};
+use trama_protocol::{DeviceId, Input, MidiOut, Notification};
+
+use super::log;
+use crate::api::{DeviceInfo, OtherDevice};
+use crate::project::gear::{DeviceEntry, Gear, SynthEntry, SystemDevice};
+
+/// What the adapters' threads tell the project's.
+pub(super) enum DeviceEvent {
+    /// From a grid, named as the project calls it.
+    Input(Input),
+    Gamepad(GamepadEvent),
+}
+
+/// What happened to the project's devices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Happened {
+    /// From a device of the project, named as the project calls it.
+    Input(Input),
+    Connected(DeviceId),
+    Missing(DeviceId),
+}
+
+/// The sound card's outputs and inputs, by the names the system gives
+/// them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AudioDevices {
+    pub(super) outputs: Vec<String>,
+    pub(super) inputs: Vec<String>,
+}
+
+/// What the devices need of the system.
+pub(super) trait System {
+    fn midi_ports(&mut self) -> Result<MidiPorts, String>;
+    fn audio_devices(&mut self) -> AudioDevices;
+    /// Connects the grid of `model` on the ports `port` names. Its presses
+    /// come back as [`DeviceEvent::Input`] from `device`, and it shows the
+    /// lights `lights` brings until that closes. Returns the full name of
+    /// its port.
+    fn open_grid(
+        &mut self,
+        model: GridModel,
+        device: DeviceId,
+        port: &str,
+        lights: Receiver<Notification>,
+    ) -> Result<String, String>;
+    /// Lets the grid go, once its lights have closed.
+    fn close_grid(&mut self, device: DeviceId);
+    /// Sends `device`'s MIDI to `port`. Returns the full name of the port.
+    fn open_synth(&mut self, device: DeviceId, port: &SynthPort) -> Result<String, String>;
+    fn close_synth(&mut self, device: DeviceId);
+    /// Live MIDI for a synth.
+    fn send_midi(&mut self, notification: Notification);
+    /// The engine whose MIDI the synths play from now on.
+    fn set_engine(&mut self, midi: Consumer<MidiOut>, sample_rate: u32);
+    /// Lets everything go, grids back as they were found.
+    fn close(&mut self);
+}
+
+/// The computer's own MIDI ports, gamepads and sound cards.
+pub(super) struct Hardware {
+    events: Sender<DeviceEvent>,
+    grids: Vec<(DeviceId, Grid)>,
+    synths: Option<SynthOutputs>,
+    to_synths: Option<Sender<Notification>>,
+    gamepads: Option<Gamepads>,
+}
+
+impl Hardware {
+    /// Starts reading gamepads, which tell `events` when they come and go,
+    /// and the thread that sends to synths.
+    pub(super) fn start(events: Sender<DeviceEvent>) -> Hardware {
+        let (to_synths, notifications) = crossbeam_channel::unbounded();
+        let synths = SynthOutputs::start(notifications);
+        let gamepad_events = events.clone();
+        let gamepads = match Gamepads::start(move |event| {
+            let _ = gamepad_events.send(DeviceEvent::Gamepad(event));
+        }) {
+            Ok(gamepads) => Some(gamepads),
+            Err(error) => {
+                log("gamepads", format!("{error}; carrying on without them"));
+                None
+            }
+        };
+        Hardware {
+            events,
+            grids: Vec::new(),
+            synths: Some(synths),
+            to_synths: Some(to_synths),
+            gamepads,
+        }
+    }
+}
+
+impl System for Hardware {
+    fn midi_ports(&mut self) -> Result<MidiPorts, String> {
+        midi::list_ports().map_err(|error| error.to_string())
+    }
+
+    fn audio_devices(&mut self) -> AudioDevices {
+        match audio::list_devices() {
+            Ok(report) => AudioDevices {
+                outputs: report.outputs.into_iter().map(|d| d.name).collect(),
+                inputs: report.inputs.into_iter().map(|d| d.name).collect(),
+            },
+            Err(_) => AudioDevices::default(),
+        }
+    }
+
+    fn open_grid(
+        &mut self,
+        model: GridModel,
+        device: DeviceId,
+        port: &str,
+        lights: Receiver<Notification>,
+    ) -> Result<String, String> {
+        let events = self.events.clone();
+        let grid = Grid::connect(
+            model,
+            device,
+            port,
+            move |input| {
+                let _ = events.send(DeviceEvent::Input(input));
+            },
+            lights,
+        )
+        .map_err(|error| error.to_string())?;
+        let name = grid.port().to_string();
+        self.grids.push((device, grid));
+        Ok(name)
+    }
+
+    fn close_grid(&mut self, device: DeviceId) {
+        if let Some(index) = self.grids.iter().position(|(id, _)| *id == device) {
+            let (_, grid) = self.grids.remove(index);
+            grid.join();
+        }
+    }
+
+    fn open_synth(&mut self, device: DeviceId, port: &SynthPort) -> Result<String, String> {
+        let synths = self.synths.as_ref().ok_or("Trama is stopping")?;
+        synths.add(device, port).map_err(|error| error.to_string())
+    }
+
+    fn close_synth(&mut self, device: DeviceId) {
+        if let Some(synths) = &self.synths {
+            synths.remove(device);
+        }
+    }
+
+    fn send_midi(&mut self, notification: Notification) {
+        if let Some(to_synths) = &self.to_synths {
+            let _ = to_synths.send(notification);
+        }
+    }
+
+    fn set_engine(&mut self, midi: Consumer<MidiOut>, sample_rate: u32) {
+        if let Some(synths) = &self.synths {
+            synths.set_engine(midi, sample_rate);
+        }
+    }
+
+    fn close(&mut self) {
+        drop(self.to_synths.take());
+        if let Some(synths) = self.synths.take() {
+            synths.join();
+        }
+        for (_, grid) in self.grids.drain(..) {
+            grid.join();
+        }
+        if let Some(gamepads) = self.gamepads.take() {
+            gamepads.stop();
+        }
+    }
+}
+
+/// A server without hardware, as in tests: every device is missing.
+pub(super) struct NoHardware;
+
+impl System for NoHardware {
+    fn midi_ports(&mut self) -> Result<MidiPorts, String> {
+        Ok(no_ports())
+    }
+
+    fn audio_devices(&mut self) -> AudioDevices {
+        AudioDevices::default()
+    }
+
+    fn open_grid(
+        &mut self,
+        _: GridModel,
+        _: DeviceId,
+        _: &str,
+        _: Receiver<Notification>,
+    ) -> Result<String, String> {
+        Err("this server opens no devices".into())
+    }
+
+    fn close_grid(&mut self, _: DeviceId) {}
+
+    fn open_synth(&mut self, _: DeviceId, _: &SynthPort) -> Result<String, String> {
+        Err("this server opens no devices".into())
+    }
+
+    fn close_synth(&mut self, _: DeviceId) {}
+
+    fn send_midi(&mut self, _: Notification) {}
+
+    fn set_engine(&mut self, _: Consumer<MidiOut>, _: u32) {}
+
+    fn close(&mut self) {}
+}
+
+fn no_ports() -> MidiPorts {
+    MidiPorts {
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+    }
+}
+
+pub(super) struct Devices {
+    system: Box<dyn System>,
+    events: Receiver<DeviceEvent>,
+    /// Kept, so `events` stays open with no adapter to send.
+    _sender: Sender<DeviceEvent>,
+    slots: Vec<Slot>,
+    /// The gamepads there are, by the name the gamepad adapter gives them,
+    /// with the name the system gives them, in the order they came.
+    gamepads: Vec<(DeviceId, String)>,
+    /// What went wrong the last time the MIDI ports were looked at, so it
+    /// is said once.
+    midi_error: Option<String>,
+}
+
+/// A device of the project.
+struct Slot {
+    id: DeviceId,
+    entry: DeviceEntry,
+    state: State,
+    /// Why it could not be connected the last time, so it is said once.
+    error: Option<String>,
+}
+
+enum State {
+    Missing,
+    Grid {
+        port: String,
+        lights: Sender<Notification>,
+    },
+    Synth {
+        port: String,
+    },
+    /// A gamepad, by the name the gamepad adapter gives it.
+    Gamepad {
+        handle: DeviceId,
+        name: String,
+    },
+}
+
+impl Devices {
+    /// No devices yet, on the system `system` makes, whose adapters send
+    /// what happens to the sender it is given.
+    pub(super) fn new(system: impl FnOnce(Sender<DeviceEvent>) -> Box<dyn System>) -> Devices {
+        let (sender, events) = crossbeam_channel::unbounded();
+        Devices {
+            system: system(sender.clone()),
+            events,
+            _sender: sender,
+            slots: Vec::new(),
+            gamepads: Vec::new(),
+            midi_error: None,
+        }
+    }
+
+    /// What the adapters send, for [`Devices::event`].
+    pub(super) fn events(&self) -> Receiver<DeviceEvent> {
+        self.events.clone()
+    }
+
+    /// Lets every device go, then connects those of `gear` that are there.
+    /// Returns those connected.
+    pub(super) fn set(&mut self, gear: &Gear) -> Vec<DeviceId> {
+        for index in 0..self.slots.len() {
+            self.disconnect(index);
+        }
+        self.slots = gear
+            .devices()
+            .map(|(id, entry)| Slot {
+                id,
+                entry: entry.clone(),
+                state: State::Missing,
+                error: None,
+            })
+            .collect();
+        let ports = self.ports();
+        self.connect_missing(&ports)
+    }
+
+    /// Adds `entry` as device `id`, or puts it in the place of the one
+    /// called `id`, and connects it if it is there. Returns whether it is.
+    pub(super) fn set_device(&mut self, id: DeviceId, entry: DeviceEntry) -> bool {
+        let index = match self.slots.iter().position(|s| s.id == id) {
+            Some(index) => {
+                self.disconnect(index);
+                self.slots[index].entry = entry;
+                self.slots[index].error = None;
+                index
+            }
+            None => {
+                self.slots.push(Slot {
+                    id,
+                    entry,
+                    state: State::Missing,
+                    error: None,
+                });
+                self.slots.len() - 1
+            }
+        };
+        let ports = self.ports();
+        self.connect(index, &ports)
+    }
+
+    pub(super) fn remove(&mut self, id: DeviceId) {
+        if let Some(index) = self.slots.iter().position(|s| s.id == id) {
+            self.disconnect(index);
+            self.slots.remove(index);
+        }
+    }
+
+    /// Looks at the MIDI ports again, if a device of the project is on one:
+    /// devices whose port went are missing, and missing devices that are
+    /// there are connected.
+    pub(super) fn rescan(&mut self) -> Vec<Happened> {
+        let on_midi = self
+            .slots
+            .iter()
+            .any(|s| matches!(s.entry, DeviceEntry::Grid(_) | DeviceEntry::MidiSynth(_)));
+        if !on_midi {
+            return Vec::new();
+        }
+        let ports = self.ports();
+        let mut happened = Vec::new();
+        for index in 0..self.slots.len() {
+            let gone = match &self.slots[index].state {
+                State::Grid { port, .. } => !ports.outputs.contains(port),
+                State::Synth { port } => {
+                    !is_virtual(&self.slots[index].entry) && !ports.outputs.contains(port)
+                }
+                State::Missing | State::Gamepad { .. } => false,
+            };
+            if gone {
+                self.disconnect(index);
+                happened.push(Happened::Missing(self.slots[index].id));
+            }
+        }
+        happened.extend(
+            self.connect_missing(&ports)
+                .into_iter()
+                .map(Happened::Connected),
+        );
+        happened
+    }
+
+    /// What an adapter's event means for the project.
+    pub(super) fn event(&mut self, event: DeviceEvent) -> Vec<Happened> {
+        match event {
+            DeviceEvent::Input(input) => vec![Happened::Input(input)],
+            DeviceEvent::Gamepad(GamepadEvent::Input(input)) => self
+                .slots
+                .iter()
+                .find(
+                    |s| matches!(s.state, State::Gamepad { handle, .. } if handle == input.device),
+                )
+                .map(|slot| {
+                    Happened::Input(Input {
+                        device: slot.id,
+                        ..input
+                    })
+                })
+                .into_iter()
+                .collect(),
+            DeviceEvent::Gamepad(GamepadEvent::Connected { device, name }) => {
+                if !self.gamepads.iter().any(|(handle, _)| *handle == device) {
+                    self.gamepads.push((device, name));
+                }
+                self.connect_missing(&no_ports())
+                    .into_iter()
+                    .map(Happened::Connected)
+                    .collect()
+            }
+            DeviceEvent::Gamepad(GamepadEvent::Disconnected { device }) => {
+                self.gamepads.retain(|(handle, _)| *handle != device);
+                let index = self.slots.iter().position(
+                    |s| matches!(s.state, State::Gamepad { handle, .. } if handle == device),
+                );
+                match index {
+                    Some(index) => {
+                        self.disconnect(index);
+                        vec![Happened::Missing(self.slots[index].id)]
+                    }
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Sends a light to its grid, or live MIDI to the synths. Nothing
+    /// reaches a missing device.
+    pub(super) fn notify(&mut self, notification: Notification) {
+        match notification {
+            Notification::Light { device, .. } => {
+                for slot in &self.slots {
+                    if let State::Grid { lights, .. } = &slot.state {
+                        if slot.id == device {
+                            let _ = lights.send(notification);
+                        }
+                    }
+                }
+            }
+            Notification::Midi { .. } => self.system.send_midi(notification),
+            _ => {}
+        }
+    }
+
+    pub(super) fn infos(&self) -> Vec<DeviceInfo> {
+        self.slots.iter().map(Slot::info).collect()
+    }
+
+    pub(super) fn info(&self, id: DeviceId) -> Option<DeviceInfo> {
+        self.slots.iter().find(|s| s.id == id).map(Slot::info)
+    }
+
+    /// The devices that are there and that no device of the project is
+    /// connected as.
+    pub(super) fn others(&mut self) -> Vec<OtherDevice> {
+        let ports = self.ports();
+        let taken = self.taken_ports(None);
+        let free: Vec<&String> = ports
+            .outputs
+            .iter()
+            .filter(|p| !taken.contains(p))
+            .collect();
+        let mut others = Vec::new();
+        for model in GridModel::ALL {
+            for port in free.iter().filter(|p| port_matches(p, model.port())) {
+                others.push(OtherDevice {
+                    kind: "grid".into(),
+                    model: Some(model.name().into()),
+                    name: (*port).clone(),
+                });
+            }
+        }
+        for port in &free {
+            if !GridModel::ALL.iter().any(|m| port_matches(port, m.port())) {
+                others.push(OtherDevice {
+                    kind: "midi-synth".into(),
+                    model: None,
+                    name: (*port).clone(),
+                });
+            }
+        }
+        let taken = self.taken_gamepads(None);
+        for (handle, name) in &self.gamepads {
+            if !taken.contains(handle) {
+                others.push(OtherDevice {
+                    kind: "gamepad".into(),
+                    model: None,
+                    name: name.clone(),
+                });
+            }
+        }
+        let audio = self.system.audio_devices();
+        for (kind, names) in [
+            ("audio-output", audio.outputs),
+            ("audio-input", audio.inputs),
+        ] {
+            others.extend(names.into_iter().map(|name| OtherDevice {
+                kind: kind.into(),
+                model: None,
+                name,
+            }));
+        }
+        others
+    }
+
+    /// Whether what `entry` looks for is there, and free for device `id`.
+    pub(super) fn is_there(&mut self, entry: &DeviceEntry, id: Option<DeviceId>) -> bool {
+        let wanted = |name: &str| {
+            entry
+                .looks_for()
+                .is_none_or(|pattern| port_matches(name, pattern))
+        };
+        match entry {
+            DeviceEntry::Grid(_) | DeviceEntry::MidiSynth(_) if is_virtual(entry) => true,
+            DeviceEntry::Grid(_) | DeviceEntry::MidiSynth(_) => {
+                let taken = self.taken_ports(id);
+                self.ports()
+                    .outputs
+                    .iter()
+                    .any(|port| wanted(port) && !taken.contains(port))
+            }
+            DeviceEntry::Gamepad(_) => {
+                let taken = self.taken_gamepads(id);
+                self.gamepads
+                    .iter()
+                    .any(|(handle, name)| wanted(name) && !taken.contains(handle))
+            }
+            DeviceEntry::AudioOutput(_) => self
+                .system
+                .audio_devices()
+                .outputs
+                .iter()
+                .any(|n| wanted(n)),
+            DeviceEntry::AudioInput(_) => {
+                self.system.audio_devices().inputs.iter().any(|n| wanted(n))
+            }
+        }
+    }
+
+    pub(super) fn set_engine(&mut self, midi: Consumer<MidiOut>, sample_rate: u32) {
+        self.system.set_engine(midi, sample_rate);
+    }
+
+    /// Lets every device go, grids back as they were found.
+    pub(super) fn close(&mut self) {
+        for index in 0..self.slots.len() {
+            self.disconnect(index);
+        }
+        self.system.close();
+    }
+
+    /// The MIDI ports there are; none, said once, when the system cannot
+    /// tell.
+    fn ports(&mut self) -> MidiPorts {
+        match self.system.midi_ports() {
+            Ok(ports) => {
+                self.midi_error = None;
+                ports
+            }
+            Err(error) => {
+                if self.midi_error.as_ref() != Some(&error) {
+                    log("midi", format!("{error}; no MIDI device can be connected"));
+                    self.midi_error = Some(error);
+                }
+                no_ports()
+            }
+        }
+    }
+
+    /// The ports devices of the project other than `except` are connected
+    /// to.
+    fn taken_ports(&self, except: Option<DeviceId>) -> Vec<String> {
+        self.slots
+            .iter()
+            .filter(|s| Some(s.id) != except)
+            .filter_map(|s| match &s.state {
+                State::Grid { port, .. } | State::Synth { port } => Some(port.clone()),
+                State::Missing | State::Gamepad { .. } => None,
+            })
+            .collect()
+    }
+
+    fn taken_gamepads(&self, except: Option<DeviceId>) -> Vec<DeviceId> {
+        self.slots
+            .iter()
+            .filter(|s| Some(s.id) != except)
+            .filter_map(|s| match s.state {
+                State::Gamepad { handle, .. } => Some(handle),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Connects every missing device that is there. Returns those
+    /// connected.
+    fn connect_missing(&mut self, ports: &MidiPorts) -> Vec<DeviceId> {
+        let mut connected = Vec::new();
+        for index in 0..self.slots.len() {
+            if matches!(self.slots[index].state, State::Missing) && self.connect(index, ports) {
+                connected.push(self.slots[index].id);
+            }
+        }
+        connected
+    }
+
+    /// Connects device `index` if what it looks for is there and free.
+    /// Returns whether it is connected.
+    fn connect(&mut self, index: usize, ports: &MidiPorts) -> bool {
+        let id = self.slots[index].id;
+        let entry = self.slots[index].entry.clone();
+        let wanted = |name: &str| {
+            entry
+                .looks_for()
+                .is_none_or(|pattern| port_matches(name, pattern))
+        };
+        let opened = match &entry {
+            DeviceEntry::Grid(_) => {
+                let taken = self.taken_ports(Some(id));
+                let (Some(model), Some(pattern)) = (entry.grid_model(), entry.looks_for()) else {
+                    return false;
+                };
+                if !ports
+                    .outputs
+                    .iter()
+                    .any(|p| wanted(p) && !taken.contains(p))
+                {
+                    return false;
+                }
+                let (lights, shown) = crossbeam_channel::unbounded();
+                self.system
+                    .open_grid(model, id, pattern, shown)
+                    .map(|port| State::Grid { port, lights })
+            }
+            DeviceEntry::MidiSynth(SynthEntry {
+                virtual_port: Some(name),
+                ..
+            }) => self
+                .system
+                .open_synth(id, &SynthPort::Virtual(name.clone()))
+                .map(|port| State::Synth { port }),
+            DeviceEntry::MidiSynth(_) => {
+                let taken = self.taken_ports(Some(id));
+                let Some(port) = ports
+                    .outputs
+                    .iter()
+                    .find(|p| wanted(p) && !taken.contains(p))
+                else {
+                    return false;
+                };
+                self.system
+                    .open_synth(id, &SynthPort::Named(port.clone()))
+                    .map(|port| State::Synth { port })
+            }
+            DeviceEntry::Gamepad(SystemDevice { .. }) => {
+                let taken = self.taken_gamepads(Some(id));
+                let Some((handle, name)) = self
+                    .gamepads
+                    .iter()
+                    .find(|(handle, name)| wanted(name) && !taken.contains(handle))
+                else {
+                    return false;
+                };
+                Ok(State::Gamepad {
+                    handle: *handle,
+                    name: name.clone(),
+                })
+            }
+            DeviceEntry::AudioOutput(_) | DeviceEntry::AudioInput(_) => return false,
+        };
+        let slot = &mut self.slots[index];
+        match opened {
+            Ok(state) => {
+                slot.state = state;
+                slot.error = None;
+                true
+            }
+            Err(error) => {
+                if slot.error.as_ref() != Some(&error) {
+                    log("device", format!("{}: {error}", slot.id));
+                    slot.error = Some(error);
+                }
+                false
+            }
+        }
+    }
+
+    /// Lets device `index` go, if it is connected.
+    fn disconnect(&mut self, index: usize) {
+        let id = self.slots[index].id;
+        match std::mem::replace(&mut self.slots[index].state, State::Missing) {
+            State::Grid { lights, .. } => {
+                // Closing its lights lets the grid go back as it was found.
+                drop(lights);
+                self.system.close_grid(id);
+            }
+            State::Synth { .. } => self.system.close_synth(id),
+            State::Missing | State::Gamepad { .. } => {}
+        }
+    }
+}
+
+impl Slot {
+    fn info(&self) -> DeviceInfo {
+        DeviceInfo {
+            name: self.id.to_string(),
+            kind: self.entry.kind_name().into(),
+            looks_for: self.entry.to_string(),
+            connected: match &self.state {
+                State::Missing => None,
+                State::Grid { port, .. } | State::Synth { port } => Some(port.clone()),
+                State::Gamepad { name, .. } => Some(name.clone()),
+            },
+        }
+    }
+}
+
+fn is_virtual(entry: &DeviceEntry) -> bool {
+    matches!(
+        entry,
+        DeviceEntry::MidiSynth(SynthEntry {
+            virtual_port: Some(_),
+            ..
+        })
+    )
+}

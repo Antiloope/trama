@@ -29,6 +29,8 @@ pub(super) enum Job {
     },
     /// Removes a clip's file, and the folders it leaves empty.
     Remove(PathBuf),
+    /// Removes a file, if it is there.
+    Delete(PathBuf),
     /// Empties a project's folder of what Trama wrote in it.
     Clear(PathBuf),
     /// Tells back that every job before it is done.
@@ -135,8 +137,17 @@ fn run(job: &Job) -> Result<(), String> {
             }
             Ok(())
         }
+        Job::Delete(path) => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(doing("removing", path)(error)),
+        },
         Job::Clear(folder) => {
-            for written in [folder.join(project::FILE), folder.join(LOOPS)] {
+            for written in [
+                folder.join(project::FILE),
+                folder.join(project::GEAR_FILE),
+                folder.join(LOOPS),
+            ] {
                 let removed = if written.is_dir() {
                     fs::remove_dir_all(&written)
                 } else {

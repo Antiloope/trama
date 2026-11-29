@@ -11,8 +11,8 @@ use trama_core::modules::gain::GainSettings;
 use trama_core::modules::looper::{LoopTiming, LooperSettings};
 use trama_core::modules::step_sequencer::StepSequencerSettings;
 use trama_core::{
-    Connection, Core, Direction, MAIN_CLOCK, ModuleSettings, PatchError, Point, PortKind,
-    RowButtons, Zone,
+    Connection, Core, DeviceKind, Direction, MAIN_CLOCK, ModuleSettings, PatchError, Point,
+    PortKind, RowButtons, Zone,
 };
 use trama_protocol::{Control, DeviceId, ModuleId};
 
@@ -154,7 +154,7 @@ pub fn connect_loop_audio(
 
 /// The sequencer's notes and the main clock to `synth`.
 pub fn connect_synth(core: &mut Core, synth: DeviceId) -> Result<(), PatchError> {
-    core.add_device(synth)?;
+    core.add_device(synth, DeviceKind::MidiSynth)?;
     for (module, output) in [(SEQUENCER, "notes"), (MAIN_CLOCK, "clock")] {
         core.connect(Connection::new(
             Point::module(module, output),
@@ -170,7 +170,7 @@ pub fn connect_synth(core: &mut Core, synth: DeviceId) -> Result<(), PatchError>
 /// are rows. Up and down move the octave, left and right the tempo. Each
 /// control shows the light of what it does.
 pub fn connect_pads(core: &mut Core, pads: DeviceId, layout: Layout) -> Result<(), PatchError> {
-    core.add_device(pads)?;
+    core.add_device(pads, DeviceKind::Grid)?;
     let both_ways = |core: &mut Core, control: Point, port: Point, lit: bool| {
         core.connect(Connection::new(control, port))?;
         if lit {
@@ -248,7 +248,7 @@ pub fn connect_pads(core: &mut Core, pads: DeviceId, layout: Layout) -> Result<(
 /// left stick bends the pitch and the right trigger is the modulation
 /// wheel. Every gamepad connected this way plays the same sequencer.
 pub fn connect_gamepad(core: &mut Core, gamepad: DeviceId) -> Result<(), PatchError> {
-    core.add_device(gamepad)?;
+    core.add_device(gamepad, DeviceKind::Gamepad)?;
     for (control, module, port) in [
         (Control::named("south"), MAIN_CLOCK, "play"),
         (Control::named("dpad_up"), SEQUENCER, "octave_up"),

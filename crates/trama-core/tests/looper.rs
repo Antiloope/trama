@@ -6,7 +6,8 @@
 
 use trama_core::modules::looper::{LoopTiming, LooperSettings, PlayingPress};
 use trama_core::{
-    Connection, Core, MAIN_CLOCK, ModuleSettings, Output, PatchError, Point, RowButtons, Zone,
+    Connection, Core, DeviceKind, MAIN_CLOCK, ModuleSettings, Output, PatchError, Point,
+    RowButtons, Zone,
 };
 use trama_protocol::{
     Action, Color, Control, DeviceId, EngineCommand, EngineEvent, Input, Light, LightMode,
@@ -29,7 +30,7 @@ fn looper() -> ModuleId {
 /// tracks, and the top row button held to delete.
 fn core_with(settings: LooperSettings) -> Core {
     let mut core = Core::new(120.0);
-    core.add_device(pads()).unwrap();
+    core.add_device(pads(), DeviceKind::Grid).unwrap();
     core.add_module(looper(), ModuleSettings::Looper(settings))
         .unwrap();
     let clips = Point::Pads {

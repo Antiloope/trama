@@ -40,9 +40,13 @@ From fastest to slowest:
    input and output, its round trip and the loop that steers its
    resampler, the patch `trama play` builds and how it shares the grid,
    the server's lock and how it lets go of a client that falls behind,
-   the text of points, `trama.yaml` and WAV files read back as they were
-   written, and the open project recording a loop, saving it and opening
-   it again, with an engine the test runs itself.
+   the text of points, `trama.yaml`, `gear.yaml` and WAV files read back
+   as they were written, and the open project recording a loop, saving it
+   and opening it again, with an engine the test runs itself. The open
+   project also runs on a stand-in for the hardware, whose MIDI ports the
+   test plugs in and out: it opens with a device missing, connects it
+   when it appears, keeps every connection when another grid replaces
+   one, and learns the control that moves.
    `crates/trama-io/src/audio/clocks_apart.rs` runs an input and an output
    offline on clocks that drift apart, for minutes, and checks that the
    cushion stays put and a sine comes out clean.
@@ -52,8 +56,9 @@ From fastest to slowest:
    sequencer as `trama play` does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
    what connections accept, refuse and carry; `describe.rs` checks names,
-   the text of points, the light back of a connection, and that each module
-   is built again as it was described.
+   what each kind of device offers, the light back of a connection, the
+   text of points, and that each module is built again as it was
+   described.
 3. **The engine offline** (`crates/trama-engine/tests`): it runs without a
    sound card. `offline.rs` checks which MIDI comes out on which sample,
    for several block sizes and while patches are swapped; `graph.rs` feeds
@@ -69,8 +74,9 @@ From fastest to slowest:
    is refused with its reason, requests from other sites are refused, a
    second server says where the first one is, a patch built with requests
    is saved and opens again, leaving unsaved changes is refused, the
-   scratch project survives a restart and a broken project changes
-   nothing.
+   scratch project survives a restart, a broken project changes nothing,
+   and devices join a project, missing, and are saved in its
+   `gear.yaml`.
 5. **Real-time safety** (`crates/trama-engine/tests/realtime.rs`): the
    processor runs under `assert_no_alloc`, which aborts the test if the
    audio path allocates, with step players, gains and loopers recording,
