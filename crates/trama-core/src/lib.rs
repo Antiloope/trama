@@ -21,10 +21,14 @@
 //! A device and a module of the patch never share a name, so the text of
 //! a point ([`text`]) can only mean one of them.
 //!
+//! Each device has a kind ([`DeviceKind`]), and connections only use what
+//! that kind has: no lights on a gamepad, no pads on a synth.
+//!
 //! The core has no devices, no audio and no threads of its own: every method
 //! takes a message or a change and returns the messages to send. That makes
 //! it plain logic, easy to test.
 
+pub mod device;
 pub mod module;
 pub mod modules;
 pub mod music;
@@ -33,6 +37,7 @@ pub mod text;
 
 use std::collections::{BTreeSet, HashMap};
 
+pub use device::DeviceKind;
 pub use module::{Direction, Port, PortKind, Shape};
 use module::{Effect, Effects, EngineHalf, Module};
 use modules::clock::Clock;
@@ -73,7 +78,7 @@ struct Slot {
 }
 
 pub struct Core {
-    devices: Vec<DeviceId>,
+    devices: Vec<(DeviceId, DeviceKind)>,
     modules: Vec<Slot>,
     next_node: u32,
     connections: Vec<Connection>,
@@ -104,13 +109,49 @@ impl Core {
 
     /// Adds `device` to the devices connections can use, if it is not
     /// there already.
-    pub fn add_device(&mut self, device: DeviceId) -> Result<(), PatchError> {
-        if self.devices.contains(&device) {
+    pub fn add_device(&mut self, device: DeviceId, kind: DeviceKind) -> Result<(), PatchError> {
+        if self.device_kind(device) == Some(kind) {
             return Ok(());
         }
         self.check_name(device.name())?;
-        self.devices.push(device);
+        self.devices.push((device, kind));
         Ok(())
+    }
+
+    /// Removes `device` and every connection it has, turning off what they
+    /// lit.
+    pub fn remove_device(&mut self, device: DeviceId) -> Result<Vec<Output>, PatchError> {
+        let index = self
+            .devices
+            .iter()
+            .position(|(id, _)| *id == device)
+            .ok_or(PatchError::UnknownDevice(device))?;
+        let (gone, kept): (Vec<Connection>, Vec<Connection>) = self
+            .connections
+            .iter()
+            .partition(|c| c.from.device() == Some(device) || c.to.device() == Some(device));
+        if gone
+            .iter()
+            .any(|c| matches!(self.carries(c), PortKind::Notes | PortKind::Clock))
+        {
+            self.engine_patch_changed = true;
+        }
+        let mut out = Vec::new();
+        for connection in &gone {
+            self.unlight(connection, &mut out);
+        }
+        self.connections = kept;
+        self.devices.remove(index);
+        Ok(out)
+    }
+
+    /// What `device` should show, for a device that has just appeared and
+    /// has seen none of it.
+    pub fn show_again(&mut self, device: DeviceId) -> Vec<Output> {
+        self.shown.retain(|(shown, _), _| *shown != device);
+        let mut out = Vec::new();
+        self.refresh_lights(&mut out);
+        out
     }
 
     /// Whether `name` is free for a new device or module.
@@ -118,7 +159,7 @@ impl Core {
         if RESERVED_NAMES.contains(&name.as_str()) {
             return Err(PatchError::ReservedName(name));
         }
-        let taken = self.devices.iter().any(|d| d.name() == name)
+        let taken = self.devices.iter().any(|(d, _)| d.name() == name)
             || self.modules.iter().any(|s| s.id.name() == name);
         if taken {
             return Err(PatchError::NameTaken(name));
@@ -126,8 +167,15 @@ impl Core {
         Ok(())
     }
 
-    pub fn devices(&self) -> &[DeviceId] {
-        &self.devices
+    pub fn devices(&self) -> impl Iterator<Item = (DeviceId, DeviceKind)> + '_ {
+        self.devices.iter().copied()
+    }
+
+    pub fn device_kind(&self, device: DeviceId) -> Option<DeviceKind> {
+        self.devices
+            .iter()
+            .find(|(id, _)| *id == device)
+            .map(|(_, kind)| *kind)
     }
 
     pub fn add_module(
@@ -255,7 +303,7 @@ impl Core {
                 });
         }
         let device = DeviceId::from(owner);
-        if !self.devices.contains(&device) {
+        if self.device_kind(device).is_none() {
             return Err(TextError::Unknown(owner));
         }
         if part == "midi" {
@@ -271,7 +319,7 @@ impl Core {
     /// The connection that lights the controls `connection` takes presses
     /// from: from the module's light output of the same name back to them.
     /// `None` if `connection` does not go from controls to a control input
-    /// with such a light.
+    /// with such a light, or the controls have no lights.
     pub fn light_back(&self, connection: &Connection) -> Option<Connection> {
         let Point::Module { module, port } = connection.to else {
             return None;
@@ -280,6 +328,10 @@ impl Core {
             connection.from,
             Point::Control { .. } | Point::Pads { .. } | Point::RowButtons { .. }
         ) {
+            return None;
+        }
+        let kind = self.device_kind(connection.from.device()?)?;
+        if !kind.has_lights() {
             return None;
         }
         let ports = self.ports(module)?;
@@ -720,8 +772,15 @@ impl Core {
     /// (`Output`) or the end that receives (`Input`).
     fn end(&self, point: Point, direction: Direction) -> Result<End, PatchError> {
         if let Some(device) = point.device() {
-            if !self.devices.contains(&device) {
-                return Err(PatchError::UnknownDevice(device));
+            let kind = self
+                .device_kind(device)
+                .ok_or(PatchError::UnknownDevice(device))?;
+            if let Some(lacking) = lacking(kind, point, direction) {
+                return Err(PatchError::Lacks {
+                    device,
+                    kind,
+                    lacking,
+                });
             }
         }
         match point {
@@ -919,6 +978,36 @@ impl Core {
             _ => None,
         }
     }
+}
+
+/// What a device of `kind` lacks to be `point` at the end of a connection
+/// that goes in `direction`, if it lacks anything.
+fn lacking(kind: DeviceKind, point: Point, direction: Direction) -> Option<&'static str> {
+    let control = match point {
+        Point::Midi(_) => return (!kind.has_midi_input()).then_some("MIDI input"),
+        Point::Control { control, .. } => Some(control),
+        Point::Pads { .. } | Point::RowButtons { .. } => None,
+        _ => return None,
+    };
+    let has = match control {
+        Some(Control::Named(_)) => kind.has_named_controls(),
+        Some(Control::Pad { .. } | Control::RowButton { .. }) | None => kind.has_pads(),
+    };
+    if !has {
+        return Some(match point {
+            Point::RowButtons { .. }
+            | Point::Control {
+                control: Control::RowButton { .. },
+                ..
+            } => "buttons beside rows",
+            Point::Control {
+                control: Control::Named(_),
+                ..
+            } => "controls by name",
+            _ => "pads",
+        });
+    }
+    (direction == Direction::Input && !kind.has_lights()).then_some("lights")
 }
 
 /// One end of a connection, as far as checking it goes.

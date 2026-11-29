@@ -13,15 +13,17 @@ use ureq::Agent;
 
 use crate::api::{
     ADD_PATH, AUTOSAVE_PATH, AddRequest, AutosaveRequest, CONNECT_PATH, CONNECTIONS_PATH,
-    CONTROL_PATH, ConnectRequest, Connections, ControlRequest, DISCONNECT_PATH, DisconnectRequest,
-    ErrorReply, LOAD_PATH, LoadRequest, PORTS_PATH, Ports, REMOVE_PATH, RemoveRequest, SAVE_PATH,
-    STATUS_PATH, SaveRequest, Status, UNLOAD_PATH, UnloadRequest,
+    CONTROL_PATH, ConnectRequest, Connections, ControlRequest, DEVICES_PATH, DISCONNECT_PATH,
+    Devices, DisconnectRequest, ErrorReply, LEARN_PATH, LOAD_PATH, LearnRequest, LoadRequest,
+    PORTS_PATH, Ports, REMOVE_PATH, REPLACE_PATH, RemoveRequest, ReplaceRequest, SAVE_PATH,
+    STATUS_PATH, SaveRequest, Status, UNLOAD_PATH, USE_PATH, UnloadRequest, UseRequest,
 };
 use crate::user_data::{Running, UserData};
 
 /// How long a client waits for the server to answer. Saving waits for
-/// every loop to be copied out of the engine and written.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// every loop to be copied out of the engine and written, and learning a
+/// connection for a control to move.
+const TIMEOUT: Duration = Duration::from_secs(45);
 
 /// The running server, as a client sees it.
 pub struct Client {
@@ -102,7 +104,8 @@ impl Client {
         self.post(ADD_PATH, request)
     }
 
-    /// Removes a module, and answers the connections that went with it.
+    /// Removes a module or a device, and answers the connections that went
+    /// with it.
     pub fn remove(&self, request: &RemoveRequest) -> anyhow::Result<Connections> {
         self.ask(REMOVE_PATH, request)
     }
@@ -115,6 +118,27 @@ impl Client {
     /// Disconnects, and answers the connections removed.
     pub fn disconnect(&self, request: &DisconnectRequest) -> anyhow::Result<Connections> {
         self.ask(DISCONNECT_PATH, request)
+    }
+
+    /// Waits for a control to move and connects it, and answers the
+    /// connections made.
+    pub fn learn(&self, request: &LearnRequest) -> anyhow::Result<Connections> {
+        self.ask(LEARN_PATH, request)
+    }
+
+    pub fn devices(&self) -> anyhow::Result<Devices> {
+        self.get(DEVICES_PATH)
+    }
+
+    /// Adds a device to the project. Fails with [`Unsaved`] when it is the
+    /// sound card, which opens the project again, the project has unsaved
+    /// changes and `discard` is false.
+    pub fn use_device(&self, request: &UseRequest) -> anyhow::Result<()> {
+        self.post(USE_PATH, request)
+    }
+
+    pub fn replace(&self, request: &ReplaceRequest) -> anyhow::Result<()> {
+        self.post(REPLACE_PATH, request)
     }
 
     pub fn connections(&self) -> anyhow::Result<Connections> {

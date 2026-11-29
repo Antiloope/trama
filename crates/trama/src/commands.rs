@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The commands that open, save and build the project in the running
-//! server. Each is a request of the API; this side reads the command line,
+//! The commands that open, save and build the project, and choose its
+//! devices, in the running server. Each is a request of the API; this side reads the command line,
 //! makes folders absolute, asks what to do with unsaved changes, and prints
 //! the answer.
 
@@ -11,14 +11,17 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use trama::api::{
-    AddRequest, ConnectRequest, DisconnectRequest, LoadRequest, RemoveRequest, SaveRequest,
-    UnloadRequest, describe_ports,
+    AddRequest, ConnectRequest, DisconnectRequest, LEARN_TIME, LearnRequest, LoadRequest,
+    RemoveRequest, ReplaceRequest, SaveRequest, UnloadRequest, UseRequest, describe_devices,
+    describe_ports,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, Timing};
+use trama::project::gear::{AUDIO_IN, AUDIO_OUT, DeviceEntry, GridEntry, SynthEntry, SystemDevice};
 
-/// What to do with unsaved changes when leaving what is open.
-#[derive(Args)]
+/// What to do with unsaved changes when leaving what is open, or opening
+/// it again with another sound card.
+#[derive(Args, Default)]
 pub struct Leaving {
     /// Save them first.
     #[arg(long, conflicts_with = "discard")]
@@ -98,6 +101,62 @@ pub enum AddModule {
         /// instead of stopping it.
         #[arg(long)]
         restart: bool,
+    },
+}
+
+/// A device to add to the project, with how to recognise it: part of the
+/// name the system gives it, as `trama devices` lists it.
+#[derive(Subcommand)]
+pub enum UseDevice {
+    /// A grid controller: pads in rows and columns, with lights.
+    Grid {
+        name: String,
+        /// Its model, which Trama has an adapter for: launchpad-x.
+        #[arg(long)]
+        model: String,
+        /// Part of the name of its MIDI ports. Without it, the name its
+        /// model's ports usually have.
+        #[arg(long)]
+        port: Option<String>,
+    },
+    /// A synth with a MIDI input.
+    MidiSynth {
+        name: String,
+        /// Part of the name of its MIDI port.
+        #[arg(
+            long,
+            required_unless_present = "virtual_port",
+            conflicts_with = "virtual_port"
+        )]
+        port: Option<String>,
+        /// Create a MIDI port called this, for a program to connect to.
+        #[arg(long = "virtual", value_name = "NAME")]
+        virtual_port: Option<String>,
+    },
+    /// A gamepad.
+    Gamepad {
+        name: String,
+        /// Part of the name the system gives it. Without it, any gamepad.
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// The sound card's output, `audio-out`, which is Trama's clock. The
+    /// project opens again with it, and the music stops.
+    AudioOutput {
+        /// Part of its name. Without it, the system's default.
+        #[arg(long)]
+        device: Option<String>,
+        #[command(flatten)]
+        leaving: Leaving,
+    },
+    /// The sound card's input, `audio-in`. The project opens again with
+    /// it, and the music stops.
+    AudioInput {
+        /// Part of its name. Without it, the system's default.
+        #[arg(long)]
+        device: Option<String>,
+        #[command(flatten)]
+        leaving: Leaving,
     },
 }
 
@@ -202,13 +261,110 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn remove(client: &Client, module: &str) -> anyhow::Result<()> {
-    let gone = client.remove(&RemoveRequest {
-        name: module.into(),
+pub fn remove(client: &Client, name: &str, leaving: &Leaving) -> anyhow::Result<()> {
+    let mut gone = None;
+    let removed = leave(client, leaving, |discard| {
+        gone = Some(client.remove(&RemoveRequest {
+            name: name.into(),
+            discard,
+        })?);
+        Ok(())
     })?;
-    println!("removed {module}");
-    for connection in gone.connections {
+    if removed {
+        println!("removed {name}");
+    }
+    for connection in gone.map(|gone| gone.connections).unwrap_or_default() {
         println!("disconnected {connection}");
+    }
+    Ok(())
+}
+
+pub fn devices(client: &Client) -> anyhow::Result<()> {
+    print!("{}", describe_devices(&client.devices()?));
+    Ok(())
+}
+
+pub fn use_device(client: &Client, device: UseDevice) -> anyhow::Result<()> {
+    let none = Leaving::default();
+    let (name, entry, leaving) = match device {
+        UseDevice::Grid { name, model, port } => {
+            (name, DeviceEntry::Grid(GridEntry { model, port }), &none)
+        }
+        UseDevice::MidiSynth {
+            name,
+            port,
+            virtual_port,
+        } => (
+            name,
+            DeviceEntry::MidiSynth(SynthEntry { port, virtual_port }),
+            &none,
+        ),
+        UseDevice::Gamepad { name, device } => {
+            (name, DeviceEntry::Gamepad(SystemDevice { device }), &none)
+        }
+        UseDevice::AudioOutput {
+            device,
+            ref leaving,
+        } => (
+            AUDIO_OUT.into(),
+            DeviceEntry::AudioOutput(SystemDevice { device }),
+            leaving,
+        ),
+        UseDevice::AudioInput {
+            device,
+            ref leaving,
+        } => (
+            AUDIO_IN.into(),
+            DeviceEntry::AudioInput(SystemDevice { device }),
+            leaving,
+        ),
+    };
+    let added = leave(client, leaving, |discard| {
+        client.use_device(&UseRequest {
+            name: name.clone(),
+            device: entry.clone(),
+            discard,
+        })
+    })?;
+    if added {
+        print_device(client, &name)?;
+    }
+    Ok(())
+}
+
+pub fn replace(client: &Client, name: &str, with: &str, leaving: &Leaving) -> anyhow::Result<()> {
+    let replaced = leave(client, leaving, |discard| {
+        client.replace(&ReplaceRequest {
+            name: name.into(),
+            with: with.into(),
+            discard,
+        })
+    })?;
+    if replaced {
+        print_device(client, name)?;
+    }
+    Ok(())
+}
+
+/// Says whether device `name` is connected.
+fn print_device(client: &Client, name: &str) -> anyhow::Result<()> {
+    let devices = client.devices()?.devices;
+    match devices.iter().find(|d| d.name == name) {
+        Some(device) => {
+            let then = match name {
+                AUDIO_OUT => "so Trama plays through the system's default",
+                AUDIO_IN => "so nothing comes in",
+                _ => "it connects when it is there",
+            };
+            match &device.connected {
+                Some(found) => println!("{name} ({}) is connected: {found}", device.kind),
+                None => println!(
+                    "{name} ({}) is missing: nothing here is {}; {then}",
+                    device.kind, device.looks_for
+                ),
+            }
+        }
+        None => println!("{name} is in the project"),
     }
     Ok(())
 }
@@ -230,13 +386,41 @@ pub fn connect(
         from: from.into(),
         to: to.into(),
         map,
-        curve: curve.map(|curve| {
-            match curve {
-                CurveName::Linear => "linear",
-                CurveName::Exponential => "exponential",
-            }
-            .into()
-        }),
+        curve: curve.map(curve_name),
+        lights: !no_lights,
+    })?;
+    for connection in made.connections {
+        println!("connected {connection}");
+    }
+    Ok(())
+}
+
+/// Waits for a control to move and connects it to `to`.
+pub fn learn(
+    client: &Client,
+    to: &str,
+    map: Option<String>,
+    curve: Option<CurveName>,
+    no_lights: bool,
+) -> anyhow::Result<()> {
+    let input = to.split_once('.').and_then(|(module, input)| {
+        let ports = client.ports(module).ok()?;
+        ports.inputs.into_iter().find(|p| p.name == input)
+    });
+    // Without such an input, the server says what is wrong.
+    let seconds = LEARN_TIME.as_secs();
+    match input.map(|input| input.grid.is_some()) {
+        Some(true) => println!(
+            "Press two pads at opposite corners of the zone, or two buttons beside rows, within \
+             {seconds} seconds..."
+        ),
+        Some(false) => println!("Move the control to connect to {to} within {seconds} seconds..."),
+        None => {}
+    }
+    let made = client.learn(&LearnRequest {
+        to: to.into(),
+        map,
+        curve: curve.map(curve_name),
         lights: !no_lights,
     })?;
     for connection in made.connections {
@@ -274,7 +458,7 @@ pub fn connections(client: &Client) -> anyhow::Result<()> {
 fn leave(
     client: &Client,
     leaving: &Leaving,
-    request: impl Fn(bool) -> anyhow::Result<()>,
+    mut request: impl FnMut(bool) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
     if leaving.save {
         client
@@ -322,6 +506,14 @@ fn leave(
         }
         _ => bail!("{answer:?} is none of the answers; nothing changed"),
     }
+}
+
+fn curve_name(curve: CurveName) -> String {
+    match curve {
+        CurveName::Linear => "linear",
+        CurveName::Exponential => "exponential",
+    }
+    .into()
 }
 
 fn prompt(question: &str) -> anyhow::Result<String> {

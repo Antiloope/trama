@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama::api::{
-    Action, AddRequest, CHANGES_PATH, Cell, Change, ConnectRequest, ControlRequest,
-    DisconnectRequest, Event, LoadRequest, ModuleInfo, Note, Project, RemoveRequest, STATUS_PATH,
-    SaveRequest, Status, UnloadRequest,
+    Action, AddRequest, CHANGES_PATH, Cell, Change, ConnectRequest, ControlRequest, DeviceInfo,
+    DisconnectRequest, Event, LoadRequest, ModuleInfo, Note, Project, RemoveRequest,
+    ReplaceRequest, STATUS_PATH, SaveRequest, Status, UnloadRequest, UseRequest,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, ModuleEntry, SequencerEntry};
+use trama::project::gear::{DeviceEntry, GridEntry, SynthEntry, SystemDevice};
 use trama::server::{Server, ServerConfig, StartError};
 use trama::user_data::{Running, UserData};
 use tungstenite::client::IntoClientRequest;
@@ -44,7 +45,7 @@ fn start_on(data: &UserData) -> Server {
     Server::start(ServerConfig {
         port: 0,
         user_data: data.clone(),
-        sound_card: false,
+        hardware: false,
     })
     .unwrap()
 }
@@ -300,7 +301,7 @@ fn a_second_server_says_where_the_first_one_is() {
     let second = Server::start(ServerConfig {
         port: 0,
         user_data: running.data.clone(),
-        sound_card: false,
+        hardware: false,
     });
     let port = running.server.port();
     match second {
@@ -314,7 +315,7 @@ fn a_second_server_says_where_the_first_one_is() {
     let again = Server::start(ServerConfig {
         port: 0,
         user_data: data,
-        sound_card: false,
+        hardware: false,
     });
     assert!(again.is_ok());
 }
@@ -326,7 +327,7 @@ fn a_port_in_use_is_reported() {
     let other = Server::start(ServerConfig {
         port: running.server.port(),
         user_data: UserData::at(folder.path().join("trama")),
-        sound_card: false,
+        hardware: false,
     });
     assert!(matches!(other, Err(StartError::PortTaken(port)) if port == running.server.port()));
 }
@@ -519,7 +520,10 @@ fn a_patch_built_with_requests_is_saved_and_opens_again() {
     }));
 
     let gone = client
-        .remove(&RemoveRequest { name: "seq".into() })
+        .remove(&RemoveRequest {
+            name: "seq".into(),
+            discard: false,
+        })
         .unwrap();
     assert_eq!(gone.connections, vec!["clock.clock -> seq.clock"]);
     let gone = client
@@ -600,6 +604,27 @@ fn the_scratch_project_survives_a_restart() {
 }
 
 #[test]
+fn the_scratch_project_keeps_its_devices_over_a_restart() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    client
+        .use_device(&UseRequest {
+            name: "joy".into(),
+            device: DeviceEntry::Gamepad(SystemDevice::default()),
+            discard: false,
+        })
+        .unwrap();
+    let data = running.data.clone();
+    running.server.stop();
+
+    let again = start_on(&data);
+    let status = Client::at(again.port()).status().unwrap();
+    assert_eq!(status.project, scratch(true));
+    let names: Vec<_> = status.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["joy"]);
+}
+
+#[test]
 fn a_project_that_cannot_be_read_changes_nothing() {
     let running = start();
     let client = Client::at(running.server.port());
@@ -662,5 +687,163 @@ fn connections_that_cannot_be_made_say_why() {
     assert_eq!(
         refusal("clock.clock", "audio-out.1"),
         "clock.clock cannot go to audio-out.1"
+    );
+}
+
+#[test]
+fn devices_join_the_project_and_are_saved_in_its_gear() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let mut socket = watch(running.server.port());
+    snapshot(&mut socket);
+    add_sequencer(&client, "seq");
+    let grid = DeviceEntry::Grid(GridEntry {
+        model: "launchpad-x".into(),
+        port: None,
+    });
+    client
+        .use_device(&UseRequest {
+            name: "pads".into(),
+            device: grid.clone(),
+            discard: false,
+        })
+        .unwrap();
+    let pads = DeviceInfo {
+        name: "pads".into(),
+        kind: "grid".into(),
+        looks_for: "launchpad-x".into(),
+        connected: None,
+    };
+    assert!(matches!(
+        wait_for(&mut socket, |e| matches!(e, Event::Change(Change::Device(_)))).pop(),
+        Some(Event::Change(Change::Device(info))) if info == pads
+    ));
+    let refused = client.use_device(&UseRequest {
+        name: "pads".into(),
+        device: grid,
+        discard: false,
+    });
+    assert!(refused.unwrap_err().to_string().contains("already"));
+    let synth = DeviceEntry::MidiSynth(SynthEntry {
+        port: Some("My Synth".into()),
+        virtual_port: None,
+    });
+    client
+        .use_device(&UseRequest {
+            name: "mono".into(),
+            device: synth,
+            discard: false,
+        })
+        .unwrap();
+    let devices = client.devices().unwrap().devices;
+    assert_eq!(devices.len(), 2);
+    assert!(
+        devices.iter().all(|d| d.connected.is_none()),
+        "a server without hardware has every device missing"
+    );
+    assert!(
+        client
+            .status()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("pads (grid, launchpad-x) is missing")),
+    );
+
+    assert_eq!(
+        connect(&client, "pads.pads:1-4,1-4", "seq.grid"),
+        [
+            "pads.pads:1-4,1-4 -> seq.grid",
+            "seq.grid -> pads.pads:1-4,1-4"
+        ]
+    );
+    connect(&client, "seq.notes", "mono.midi");
+    let refused = client.connect(&ConnectRequest {
+        from: "seq.notes".into(),
+        to: "pads.midi".into(),
+        map: None,
+        curve: None,
+        lights: true,
+    });
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "pads is a grid: it has no MIDI input"
+    );
+    let refused = client.replace(&ReplaceRequest {
+        name: "pads".into(),
+        with: "Another Grid".into(),
+        discard: false,
+    });
+    assert!(refused.unwrap_err().to_string().starts_with("no grid here"));
+
+    let folder = running.data.scratch_project().with_file_name("song");
+    client
+        .save(&SaveRequest {
+            folder: Some(folder.display().to_string()),
+        })
+        .unwrap();
+    let gear = std::fs::read_to_string(folder.join("gear.yaml")).unwrap();
+    assert_eq!(
+        gear,
+        "version: 1\ndevices:\n  pads:\n    kind: grid\n    model: launchpad-x\n  mono:\n    \
+         kind: midi-synth\n    port: My Synth\n"
+    );
+    client.unload(&UnloadRequest::default()).unwrap();
+    client
+        .load(&LoadRequest {
+            folder: folder.display().to_string(),
+            discard: false,
+        })
+        .unwrap();
+    let opened = client.status().unwrap();
+    assert_eq!(opened.devices.len(), 2);
+    assert_eq!(
+        opened.connections.len(),
+        3,
+        "the devices' connections open too"
+    );
+
+    // The sound card opens the project again.
+    let card = DeviceEntry::AudioOutput(SystemDevice {
+        device: Some("USB Audio".into()),
+    });
+    client
+        .use_device(&UseRequest {
+            name: "audio-out".into(),
+            device: card,
+            discard: false,
+        })
+        .unwrap();
+    let reopened = client.status().unwrap();
+    assert_eq!(reopened.devices.len(), 3);
+    assert_eq!(reopened.connections.len(), 3);
+    assert!(reopened.project.unsaved, "the sound card is not saved yet");
+    client
+        .remove(&RemoveRequest {
+            name: "audio-out".into(),
+            discard: false,
+        })
+        .unwrap();
+
+    let gone = client
+        .remove(&RemoveRequest {
+            name: "pads".into(),
+            discard: false,
+        })
+        .unwrap();
+    assert_eq!(gone.connections.len(), 2, "the pads and their lights");
+    client.save(&SaveRequest::default()).unwrap();
+    let gear = std::fs::read_to_string(folder.join("gear.yaml")).unwrap();
+    assert!(!gear.contains("pads"), "{gear}");
+    client
+        .remove(&RemoveRequest {
+            name: "mono".into(),
+            discard: false,
+        })
+        .unwrap();
+    client.save(&SaveRequest::default()).unwrap();
+    assert!(
+        !folder.join("gear.yaml").exists(),
+        "a project without devices has no gear.yaml"
     );
 }

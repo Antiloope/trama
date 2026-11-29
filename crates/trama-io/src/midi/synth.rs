@@ -2,8 +2,9 @@
 
 //! Synths with a MIDI input: hardware, or programs on virtual ports.
 //!
-//! One thread sends to every synth. Each is a device with a name, and gets
-//! the MIDI addressed to it from two places:
+//! One thread sends to every synth. Synths come and go while it runs, each
+//! a device with a name, and each gets the MIDI addressed to it from two
+//! places:
 //!
 //! - the engine's queue: notes and clock placed on exact samples, sent at
 //!   their sample's moment plus a fixed delay;
@@ -14,7 +15,7 @@ use std::collections::BinaryHeap;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use midir::MidiOutputConnection;
 use rtrb::Consumer;
 use trama_protocol::{DeviceId, MidiMessage, MidiOut, Notification};
@@ -31,8 +32,10 @@ const LATENCY: Duration = Duration::from_millis(10);
 const MAX_WAIT: Duration = Duration::from_millis(1);
 
 /// Where to send the synth's MIDI.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SynthPort {
-    /// The first output port whose name contains this text.
+    /// The output port with this name, or else the first whose name
+    /// contains it, ignoring case.
     Named(String),
     /// A new port with this name that other programs connect to.
     Virtual(String),
@@ -40,38 +43,49 @@ pub enum SynthPort {
 
 pub struct SynthOutputs {
     thread: JoinHandle<()>,
-    ports: Vec<(DeviceId, String)>,
+    changes: Sender<Change>,
+}
+
+/// What changes on the thread while it sends.
+enum Change {
+    Add(DeviceId, MidiOutputConnection),
+    Remove(DeviceId),
+    Engine(Consumer<MidiOut>, u32),
 }
 
 impl SynthOutputs {
-    /// Opens the port of every synth in `synths` and starts sending. MIDI
-    /// for a device that is not in `synths` is dropped.
-    pub fn start(
-        synths: Vec<(DeviceId, SynthPort)>,
-        sample_rate: u32,
-        engine_midi: Consumer<MidiOut>,
-        notifications: Receiver<Notification>,
-    ) -> Result<SynthOutputs> {
-        let mut outputs = Vec::with_capacity(synths.len());
-        let mut ports = Vec::with_capacity(synths.len());
-        for (device, port) in synths {
-            let (connection, port) = match port {
-                SynthPort::Named(pattern) => super::connect_output(&pattern)?,
-                SynthPort::Virtual(name) => (super::create_virtual_output(&name)?, name),
-            };
-            outputs.push((device, connection));
-            ports.push((device, port));
-        }
+    /// Starts sending, to no synth until [`SynthOutputs::add`] adds one,
+    /// the [`Notification::Midi`] that arrive on `notifications`. MIDI for
+    /// a device that is not a synth here is dropped.
+    pub fn start(notifications: Receiver<Notification>) -> SynthOutputs {
+        let (changes, inbox) = crossbeam_channel::unbounded();
         let thread = thread::Builder::new()
             .name("synth-midi".into())
-            .spawn(move || Scheduler::new(outputs, sample_rate).run(engine_midi, notifications))
+            .spawn(move || Scheduler::new().run(&inbox, &notifications))
             .expect("could not start a thread");
-        Ok(SynthOutputs { thread, ports })
+        SynthOutputs { thread, changes }
     }
 
-    /// Each synth, with the full name of the port it sends to.
-    pub fn ports(&self) -> &[(DeviceId, String)] {
-        &self.ports
+    /// Sends what the engine whose MIDI queue is `midi` places, at
+    /// `sample_rate`, from now on, in place of any engine before it.
+    pub fn set_engine(&self, midi: Consumer<MidiOut>, sample_rate: u32) {
+        let _ = self.changes.send(Change::Engine(midi, sample_rate));
+    }
+
+    /// Opens `port` and sends `device`'s MIDI to it, in place of any port
+    /// `device` had. Returns the full name of the port.
+    pub fn add(&self, device: DeviceId, port: &SynthPort) -> Result<String> {
+        let (connection, name) = match port {
+            SynthPort::Named(pattern) => super::connect_output(pattern)?,
+            SynthPort::Virtual(name) => (super::create_virtual_output(name)?, name.clone()),
+        };
+        let _ = self.changes.send(Change::Add(device, connection));
+        Ok(name)
+    }
+
+    /// Stops sending to `device` and closes its port.
+    pub fn remove(&self, device: DeviceId) {
+        let _ = self.changes.send(Change::Remove(device));
     }
 
     /// Waits until everything pending has been sent. Call it after closing
@@ -94,24 +108,29 @@ struct Pending {
 
 struct Scheduler {
     outputs: Vec<(DeviceId, MidiOutputConnection)>,
+    engine: Option<Consumer<MidiOut>>,
     clock: ClockMap,
     pending: BinaryHeap<Reverse<Pending>>,
     order: u64,
 }
 
 impl Scheduler {
-    fn new(outputs: Vec<(DeviceId, MidiOutputConnection)>, sample_rate: u32) -> Scheduler {
+    fn new() -> Scheduler {
         Scheduler {
-            outputs,
-            clock: ClockMap::new(sample_rate),
+            outputs: Vec::new(),
+            engine: None,
+            clock: ClockMap::new(1),
             pending: BinaryHeap::new(),
             order: 0,
         }
     }
 
-    fn run(mut self, mut engine: Consumer<MidiOut>, notifications: Receiver<Notification>) {
+    fn run(mut self, changes: &Receiver<Change>, notifications: &Receiver<Notification>) {
         loop {
-            self.take_from_engine(&mut engine);
+            while let Ok(change) = changes.try_recv() {
+                self.change(change);
+            }
+            self.take_from_engine();
             let now = Instant::now();
             self.send_due(now);
 
@@ -131,14 +150,34 @@ impl Scheduler {
             }
         }
         // Shutting down: send what is left (such as the last note off) now.
-        self.take_from_engine(&mut engine);
+        while let Ok(change) = changes.try_recv() {
+            self.change(change);
+        }
+        self.take_from_engine();
         while let Some(Reverse(message)) = self.pending.pop() {
             self.send(message.to, &message.bytes[..usize::from(message.len)]);
         }
     }
 
-    fn take_from_engine(&mut self, engine: &mut Consumer<MidiOut>) {
-        while let Ok(out) = engine.pop() {
+    fn change(&mut self, change: Change) {
+        match change {
+            Change::Add(device, connection) => {
+                self.outputs.retain(|(other, _)| *other != device);
+                self.outputs.push((device, connection));
+            }
+            Change::Remove(device) => self.outputs.retain(|(other, _)| *other != device),
+            Change::Engine(midi, sample_rate) => {
+                // Samples count from 0 again: the anchors of the engine
+                // before say nothing about this one.
+                self.take_from_engine();
+                self.engine = Some(midi);
+                self.clock = ClockMap::new(sample_rate);
+            }
+        }
+    }
+
+    fn take_from_engine(&mut self) {
+        while let Some(out) = self.engine.as_mut().and_then(|engine| engine.pop().ok()) {
             match out {
                 MidiOut::Anchor { sample, at } => self.clock.add_anchor(sample, at),
                 MidiOut::Message {

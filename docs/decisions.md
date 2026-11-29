@@ -65,6 +65,13 @@ a new model means writing its adapter and nothing else. Defaults never assume
 a particular device: with no options, `trama play` creates a virtual MIDI
 port for the synth and uses a grid controller only if one is connected.
 
+The core knows each device's kind (a grid, a gamepad, a MIDI synth) and
+what that kind has, so it refuses a connection to something a device
+lacks, such as lights on a gamepad, and `trama connect` lights back only
+what has lights. A kind says what a device offers, never who made it. A
+project names a grid's model only so the program picks the adapter that
+talks to it.
+
 Apart from pads and the buttons beside rows, a control is a name, the same
 fixed-size name devices and modules have, rather than a button or an axis:
 whether it presses or moves is in what it sends. A project file or a
@@ -222,9 +229,12 @@ and the line between them is the text and the API.
 
 ## Every gamepad is a device
 
-Each gamepad is a device of its own, named `gamepad-1`, `gamepad-2` and so
-on, so two players can have different jobs. `trama play` connects every
-gamepad the same way when it appears.
+Each gamepad is a device of its own, so two players can have different
+jobs. `trama play` names them `gamepad-1`, `gamepad-2` and so on, and
+connects every gamepad the same way when it appears. A project names its
+gamepads in `gear.yaml`, and each takes a gamepad that is there, the first
+whose name matches, in the order they came: two gamepads of one model say
+nothing that tells them apart.
 
 ## The audio graph is a patchbay
 
@@ -295,7 +305,8 @@ slide past the reads. Monitoring also feels the block size itself:
 
 ## Inputs stay closed and monitoring starts muted
 
-`trama play` opens an input only when `--audio-in` names one. Opening a
+`trama play` opens an input only when `--audio-in` names one, and the
+server only when the project lists `audio-in`. Opening a
 microphone shows that it is in use on Linux desktops and asks for
 permission on macOS, which no one should meet just to run the sequencer.
 When an input is open, its monitoring gains start muted unless `--monitor`
@@ -315,10 +326,10 @@ inputs do.
 The scratch project is open when the server starts. It lives in `scratch/`
 in the user data folder, where the XDG rules on Linux and Application
 Support on macOS put a program's data, laid out like a project folder.
-A project has no devices, so the server opens only the system's default
-audio output, the clock every project needs, and no input, as "Inputs stay
-closed" says. Without a sound card it runs anyway, and says that nothing
-plays, so it also runs in tests and on machines without audio.
+The server opens the sound card and the devices the open project lists,
+and no input unless the project lists one, as "Inputs stay closed" says.
+Without a sound card it runs anyway, and says that nothing plays, so it
+also runs in tests and on machines without audio.
 
 ## A project is a folder of YAML and WAV files
 
@@ -362,6 +373,56 @@ The scratch project is a place to try things, not a second project: saving
 it in a folder makes it that project, and leaving it any other way empties
 it, after asking if it had anything in it. Keeping it would mean a pile of
 leftovers behind every project opened from it.
+
+## A project lists its gear
+
+A project says which devices it uses, so it opens on another computer or
+with other gear and says what is missing, instead of guessing. `gear.yaml`
+is a file of its own beside `trama.yaml`: the patch says what goes where,
+the gear says what is plugged in, and moving a project to other gear
+changes only the gear. Everything lives in the project, hardware
+included; there is no configuration for each computer.
+
+Each device has a name the user chooses, which its connections use, so a
+connection never names a model or a port. It is recognised by part of
+the name the system gives it, ignoring case, the way `trama doctor` lists
+it, because full port names carry numbers that change from one plug to
+the next.
+
+A missing device is a warning and not an error: the project opens, and
+that device's connections do nothing until it appears, so a forgotten
+cable never stops a rehearsal. Trama never puts another device in its
+place by itself, since the one it would pick may not be the one meant:
+`trama replace` does, with a device of the same kind, and every connection
+keeps working, because connections name controls by kind. A device the
+project does not use is never connected; `trama use` adds it.
+
+## The sound card is gear, and another one opens the project again
+
+The sound card is listed with the other devices, as `audio-out` and
+`audio-in`, the names its channels already have, so connections do not
+change and one command chooses any device. Its output is Trama's clock,
+and an engine is made for its sample rate, so another sound card needs
+another engine: the project saves what saves itself and opens again with
+it, as `load` opens a project, and the music stops. A sound card is looked
+for when a project opens and when it is chosen, never by itself in the
+middle of a set.
+
+A named output that is not there gives way to the system's default, the
+one exception to "Trama never replaces a device": without an output there
+is no clock, and nothing plays, not even MIDI. A missing input is missing,
+like any device, because opening a microphone no one chose is worse than
+silence.
+
+## Learning a connection
+
+`trama connect --learn` connects the next control that moves, so no one
+needs to know that a stick is `left_stick_y`. A press counts, and a stick
+or trigger moved halfway, so a gamepad resting on a table does not. An
+input shaped like a grid needs a zone, which one press cannot say, so it
+takes two pads at opposite corners. What is pressed while learning never
+reaches the patch, its release included, so learning `clock.play` does not
+start the music.
 
 ## The API is HTTP and a WebSocket on localhost
 

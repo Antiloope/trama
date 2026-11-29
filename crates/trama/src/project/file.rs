@@ -4,8 +4,9 @@
 //! played into them, its connections, and whether it saves itself.
 //!
 //! The file counts from 1, as people do: channels, scale degrees, scenes and
-//! tracks. Connections are written as [`trama_core::text`] says. A module's
-//! entry is also what the API takes to add one.
+//! tracks. Connections are written as [`trama_core::text`] says, and name
+//! devices as `gear.yaml` ([`super::gear`]) calls them. A module's entry is
+//! also what the API takes to add one.
 
 use std::fmt;
 
@@ -21,6 +22,8 @@ use trama_core::music::Scale;
 use trama_core::text::{map, parse_map, split_connection};
 use trama_core::{Connection, Core, Curve, MAIN_CLOCK, ModuleState, Transform};
 use trama_protocol::{Channel, ModuleId};
+
+use super::gear::Gear;
 
 /// The version of the file Trama writes. It reads every version up to it.
 pub const VERSION: u32 = 1;
@@ -422,8 +425,8 @@ impl ProjectFile {
         serde_yaml_ng::from_str(text).map_err(|error| error.to_string())
     }
 
-    /// The patch it describes, stopped, with no devices.
-    pub fn build(&self) -> Result<Core, String> {
+    /// The patch it describes, stopped, with the devices of `gear`.
+    pub fn build(&self, gear: &Gear) -> Result<Core, String> {
         let mut bpm = DEFAULT_BPM;
         let mut others = Vec::new();
         for (name, entry) in &self.modules.0 {
@@ -444,6 +447,12 @@ impl ProjectFile {
             }
         }
         let mut core = Core::new(bpm);
+        for (id, entry) in gear.devices() {
+            if let Some(kind) = entry.kind() {
+                core.add_device(id, kind)
+                    .map_err(|error| format!("device {id}: {error}"))?;
+            }
+        }
         for (id, entry) in others {
             let state = entry
                 .state()
@@ -575,7 +584,7 @@ mod tests {
         let yaml = file.to_yaml();
         let read = ProjectFile::from_yaml(&yaml).unwrap();
         assert_eq!(read, file);
-        let built = read.build().unwrap();
+        let built = read.build(&Gear::default()).unwrap();
         assert_eq!(ProjectFile::describe(&built, false).to_yaml(), yaml);
         assert_eq!(built.state(), core.state());
     }
@@ -615,7 +624,7 @@ mod tests {
         };
         assert_eq!((seq.steps, seq.rows, seq.channel), (16, 8, 1));
         assert!(
-            file.build()
+            file.build(&Gear::default())
                 .err()
                 .unwrap()
                 .starts_with("connection \"seq.notes -> seq.pitch_bend\": ")
@@ -636,7 +645,7 @@ mod tests {
             "version: 1\nmodules:\n  seq:\n    kind: step-sequencer\n    scale: lydian\n",
         )
         .unwrap()
-        .build()
+        .build(&Gear::default())
         .err()
         .unwrap();
         assert!(
@@ -647,7 +656,7 @@ mod tests {
             "version: 1\nmodules:\n  other:\n    kind: clock\n    bpm: 90\n",
         )
         .unwrap()
-        .build()
+        .build(&Gear::default())
         .err()
         .unwrap();
         assert!(not_main.contains("one clock"), "{not_main}");
@@ -670,7 +679,12 @@ mod tests {
             ..ProjectFile::describe(&core, true)
         };
         // A transform only goes on a connection that carries controls.
-        assert!(file.build().err().unwrap().contains("transform"));
+        assert!(
+            file.build(&Gear::default())
+                .err()
+                .unwrap()
+                .contains("transform")
+        );
         assert_eq!(
             transform("-1..1:1..-1", None),
             Ok(Transform::linear((-1.0, 1.0), (1.0, -1.0)))

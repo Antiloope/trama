@@ -32,8 +32,8 @@ use super::project::{Refusal, Reply, ToProject};
 use super::{StartError, log};
 use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CONNECT_PATH, CONNECTIONS_PATH, CONTROL_PATH,
-    DISCONNECT_PATH, ErrorReply, LOAD_PATH, PORTS_PATH, REMOVE_PATH, SAVE_PATH, STATUS_PATH,
-    UNLOAD_PATH,
+    DEVICES_PATH, DISCONNECT_PATH, ErrorReply, LEARN_PATH, LOAD_PATH, PORTS_PATH, REMOVE_PATH,
+    REPLACE_PATH, SAVE_PATH, STATUS_PATH, UNLOAD_PATH, USE_PATH,
 };
 
 /// The changes a WebSocket client may have waiting before it is let go.
@@ -118,6 +118,10 @@ async fn serve(
         .route(CONNECT_PATH, post(connect))
         .route(DISCONNECT_PATH, post(disconnect))
         .route(CONNECTIONS_PATH, get(connections))
+        .route(LEARN_PATH, post(learn))
+        .route(DEVICES_PATH, get(devices))
+        .route(USE_PATH, post(use_device))
+        .route(REPLACE_PATH, post(replace))
         .route(&format!("{PORTS_PATH}/{{module}}"), get(ports))
         .route(CHANGES_PATH, get(changes))
         .layer(middleware::from_fn_with_state(
@@ -339,6 +343,34 @@ async fn disconnect(
     body: Result<Json<api::DisconnectRequest>, JsonRejection>,
 ) -> Response {
     answered(&api, body, ToProject::Disconnect).await
+}
+
+async fn learn(
+    State(api): State<Api>,
+    body: Result<Json<api::LearnRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Learn).await
+}
+
+async fn devices(State(api): State<Api>) -> Response {
+    match api.ask(ToProject::Devices).await {
+        Some(devices) => Json(devices).into_response(),
+        None => stopping(),
+    }
+}
+
+async fn use_device(
+    State(api): State<Api>,
+    body: Result<Json<api::UseRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Use).await
+}
+
+async fn replace(
+    State(api): State<Api>,
+    body: Result<Json<api::ReplaceRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Replace).await
 }
 
 async fn connections(State(api): State<Api>) -> Response {

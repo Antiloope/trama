@@ -343,8 +343,13 @@ fn stopping_the_clock_keeps_the_whole_bars_recorded() {
     assert_eq!(rig.clip_events(), vec![true]);
     let start = BAR + 30_000;
     let clip = clip(noise, 0, BAR as usize);
-    for k in FADE as usize..BAR as usize {
-        assert_close(rig.output[(start + k as u64) as usize], clip[k], "one bar");
+    for (k, &sample) in clip
+        .iter()
+        .enumerate()
+        .take(BAR as usize)
+        .skip(FADE as usize)
+    {
+        assert_close(rig.output[(start + k as u64) as usize], sample, "one bar");
     }
 }
 

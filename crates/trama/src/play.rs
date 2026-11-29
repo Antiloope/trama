@@ -301,11 +301,10 @@ pub fn run(args: PlayArgs) -> anyhow::Result<()> {
 
     let synths = match synth_port {
         Some(port) => {
-            let synths =
-                SynthOutputs::start(vec![(SYNTH, port)], sample_rate, engine_midi, subscribe())?;
-            for (_, port) in synths.ports() {
-                println!("  synth:    {port} (channel {})", channel.number());
-            }
+            let synths = SynthOutputs::start(subscribe());
+            synths.set_engine(engine_midi, sample_rate);
+            let port = synths.add(SYNTH, &port)?;
+            println!("  synth:    {port} (channel {})", channel.number());
             patch::connect_synth(&mut core, SYNTH)?;
             Some(synths)
         }
@@ -409,7 +408,7 @@ pub fn run(args: PlayArgs) -> anyhow::Result<()> {
             Ok(CoreMessage::Gamepad(GamepadEvent::Input(input))) => run.input(input),
             Ok(CoreMessage::Gamepad(GamepadEvent::Connected { device, name })) => {
                 println!("  gamepad:  {name}, as {device}");
-                if !run.core.devices().contains(&device) {
+                if run.core.device_kind(device).is_none() {
                     patch::connect_gamepad(&mut run.core, device)?;
                 }
             }
