@@ -43,6 +43,8 @@ use trama_protocol::{
     Notification,
 };
 
+use super::AudioOptions;
+use super::audio_in::InputReport;
 use super::devices::{DeviceEvent, Devices, Happened, Hardware, NoHardware, System};
 use super::disk::{Disk, Job, Report};
 use super::log;
@@ -111,9 +113,15 @@ fn bad(reason: impl ToString) -> Refusal {
 }
 
 /// Serves `inbox` until it says to quit. With `hardware`, the project
-/// opens its sound card and devices; without it, nothing plays and every
-/// device is missing.
-pub(super) fn run(hardware: bool, scratch: PathBuf, disk: Disk, inbox: &Receiver<ToProject>) {
+/// opens its sound card, as `audio` says, and its devices; without it,
+/// nothing plays and every device is missing.
+pub(super) fn run(
+    hardware: bool,
+    audio: AudioOptions,
+    scratch: PathBuf,
+    disk: Disk,
+    inbox: &Receiver<ToProject>,
+) {
     let devices = Devices::new(|events| -> Box<dyn System> {
         if hardware {
             Box::new(Hardware::start(events))
@@ -121,7 +129,7 @@ pub(super) fn run(hardware: bool, scratch: PathBuf, disk: Disk, inbox: &Receiver
             Box::new(NoHardware)
         }
     });
-    let mut project = OpenProject::start(hardware, scratch, disk, devices);
+    let mut project = OpenProject::start(hardware, audio, scratch, disk, devices);
     project.serve(inbox);
     project.close();
 }
@@ -133,6 +141,7 @@ struct OpenProject {
     devices: Devices,
     /// Whether to open the sound card.
     hardware: bool,
+    audio_options: AudioOptions,
     engine: Option<EngineController>,
     /// Kept open while the project is; the engine's processor runs on it.
     audio: Option<AudioOutput>,
@@ -143,6 +152,8 @@ struct OpenProject {
     /// The round trip of the sound card the engine was last told, in
     /// frames.
     latency: Option<u32>,
+    /// While the sound card has an input.
+    input_report: Option<InputReport>,
     learning: Option<Learning>,
     /// Controls pressed while a connection was being learned, whose
     /// release is not for the patch either.
@@ -219,17 +230,25 @@ struct Saving {
 impl OpenProject {
     /// The scratch project as it was left, with its sound card and devices
     /// if `hardware`.
-    fn start(hardware: bool, scratch: PathBuf, disk: Disk, devices: Devices) -> OpenProject {
+    fn start(
+        hardware: bool,
+        audio_options: AudioOptions,
+        scratch: PathBuf,
+        disk: Disk,
+        devices: Devices,
+    ) -> OpenProject {
         let mut project = OpenProject {
             core: Core::new(DEFAULT_BPM),
             gear: Gear::default(),
             devices,
             hardware,
+            audio_options,
             engine: None,
             audio: None,
             sound_card: None,
             card_for: None,
             latency: None,
+            input_report: None,
             learning: None,
             held: Vec::new(),
             card_warnings: Vec::new(),
@@ -365,6 +384,7 @@ impl OpenProject {
     fn tick(&mut self) {
         self.poll();
         self.tell_latency();
+        self.report_input();
         if Instant::now() >= self.next_check {
             self.next_check = Instant::now() + AUTOSAVE_EVERY;
             let happened = self.devices.rescan();
@@ -390,8 +410,9 @@ impl OpenProject {
         self.save_step();
     }
 
-    /// Tells the engine the sound card's round trip, when it moves by a
-    /// millisecond or more, so loops line up with what was heard.
+    /// Tells the engine the sound card's round trip, plus the trim, when it
+    /// moves by a millisecond or more, so loops line up with what was
+    /// heard.
     fn tell_latency(&mut self) {
         let (Some(audio), Some(engine), Some(card)) =
             (&self.audio, self.engine.as_mut(), &self.sound_card)
@@ -402,7 +423,8 @@ impl OpenProject {
             return;
         };
         let rate = f64::from(card.sample_rate);
-        let frames = (round_trip.as_secs_f64() * rate).round() as u32;
+        let seconds = (round_trip.as_secs_f64() + self.audio_options.latency_trim).max(0.0);
+        let frames = (seconds * rate).round() as u32;
         let millisecond = (rate / 1000.0) as u32;
         if self
             .latency
@@ -416,11 +438,24 @@ impl OpenProject {
                     "audio in",
                     format!(
                         "{:.1} ms from output to input; loops are recorded that much later",
-                        round_trip.as_secs_f64() * 1000.0
+                        seconds * 1000.0
                     ),
                 );
             }
             self.latency = Some(frames);
+        }
+    }
+
+    /// Logs what the input's counts say, at most once a second.
+    fn report_input(&mut self) {
+        let (Some(audio), Some(report)) = (&self.audio, &mut self.input_report) else {
+            return;
+        };
+        let Some(stats) = audio.input_stats() else {
+            return;
+        };
+        for line in report.check(stats, Instant::now()) {
+            log(AUDIO_IN, line);
         }
     }
 
@@ -644,6 +679,7 @@ impl OpenProject {
         self.engine = None;
         self.sound_card = None;
         self.latency = None;
+        self.input_report = None;
     }
 
     /// Where what is open lives.
@@ -1484,7 +1520,7 @@ impl OpenProject {
             Err(error) => Err(error),
         };
         self.card_for = Some(card_for);
-        let device = match device {
+        let mut device = match device {
             Ok(device) => device,
             Err(error) => {
                 self.card_warnings
@@ -1492,6 +1528,9 @@ impl OpenProject {
                 return;
             }
         };
+        if let Some(frames) = self.audio_options.block_size {
+            device.set_block_size(frames);
+        }
         let input_device = input.as_ref().and_then(|wanted| {
             match InputDevice::find(wanted.device.as_deref(), &device) {
                 Ok(found) => Some(found),
@@ -1505,6 +1544,7 @@ impl OpenProject {
             name: device.name().into(),
             sample_rate: device.sample_rate(),
             channels: device.channels(),
+            block_size: self.audio_options.block_size,
             input: input_device.as_ref().map(|input| SoundInput {
                 name: input.name().into(),
                 channels: input.channels(),
@@ -1526,13 +1566,11 @@ impl OpenProject {
                 if let Some(card_for) = &mut self.card_for {
                     card_for.input_found = card.input.is_some();
                 }
-                log(
-                    "sound card",
-                    format!(
-                        "{} ({} Hz, {} channels)",
-                        card.name, card.sample_rate, card.channels
-                    ),
-                );
+                log("sound card", api::describe_card(&card));
+                self.input_report = card
+                    .input
+                    .is_some()
+                    .then(|| InputReport::new(Instant::now()));
                 self.devices.set_engine(midi, card.sample_rate);
                 self.engine = Some(controller);
                 self.audio = Some(audio);
@@ -1902,7 +1940,13 @@ mod tests {
     fn scratch_with(data: &Path, fake: &Fake) -> OpenProject {
         let fake = fake.clone();
         let devices = Devices::new(move |_| Box::new(fake));
-        OpenProject::start(false, data.join("scratch"), Disk::start().unwrap(), devices)
+        OpenProject::start(
+            false,
+            AudioOptions::default(),
+            data.join("scratch"),
+            Disk::start().unwrap(),
+            devices,
+        )
     }
 
     fn device(name: &str) -> DeviceId {

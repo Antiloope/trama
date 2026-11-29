@@ -44,7 +44,7 @@ fn button(
 }
 
 /// C2 minor at `bpm`, with a pad grid, a gamepad and a synth, connected as
-/// `trama play` connects them.
+/// the example sequencer project connects them.
 fn core_at(bpm: f64, gamepad: bool) -> Core {
     let mut core = Core::new(bpm);
     for (device, kind) in [

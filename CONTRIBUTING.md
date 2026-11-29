@@ -18,7 +18,7 @@
 | `cargo run -- doctor`                       | list the audio outputs and inputs, MIDI ports and gamepads Trama finds |
 | `cargo run --release`                       | run the server, in this terminal           |
 | `cargo run -- status`                       | ask the running server what it has open    |
-| `cargo run --release -- play`               | play, with an optimized build              |
+| `cargo run -- load examples/sequencer`      | open the example sequencer in the running server |
 | `cargo test --workspace`                    | every test in every crate                  |
 | `cargo fmt --all`                           | format the code                            |
 | `cargo clippy --workspace --all-targets -- -D warnings` | lint                           |
@@ -38,8 +38,8 @@ From fastest to slowest:
    scales and note names, zones, row buttons and transforms, Launchpad
    bytes, gamepad events, the clock map, the cushion between the audio
    input and output, its round trip and the loop that steers its
-   resampler, the patch `trama play` builds and how it shares the grid,
-   the server's lock and how it lets go of a client that falls behind,
+   resampler, what the server's log says about the audio input, how a
+   command names a module's input, the server's lock and how it lets go of a client that falls behind,
    the text of points, `trama.yaml`, `gear.yaml` and WAV files read back
    as they were written, and the open project recording a loop, saving it
    and opening it again, with an engine the test runs itself. The open
@@ -53,7 +53,7 @@ From fastest to slowest:
 2. **The core as a black box** (`crates/trama-core/tests`): devices,
    modules and connections set up, inputs in, engine commands,
    notifications and the engine patch out. `step_sequencer.rs` connects the
-   sequencer as `trama play` does; `looper.rs` presses clips, scenes, stop
+   sequencer as the example sequencer project does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
    what connections accept, refuse and carry; `describe.rs` checks names,
    what each kind of device offers, the light back of a connection, the
@@ -75,20 +75,26 @@ From fastest to slowest:
    second server says where the first one is, a patch built with requests
    is saved and opens again, leaving unsaved changes is refused, the
    scratch project survives a restart, a broken project changes nothing,
-   and devices join a project, missing, and are saved in its
-   `gear.yaml`.
+   devices join a project, missing, and are saved in its `gear.yaml`, and
+   the monitor example, turned up, is saved elsewhere and stays as it was.
+   `crates/trama/tests/examples.rs` opens both examples, checks that they
+   read back as they are written and do not save themselves, and plays
+   them offline: the sequencer shares the grid with the looper and plays
+   its synth, and monitoring starts muted, plays each input on both sides
+   once turned up, and is muted again on the way out.
 5. **Real-time safety** (`crates/trama-engine/tests/realtime.rs`): the
    processor runs under `assert_no_alloc`, which aborts the test if the
    audio path allocates, with step players, gains and loopers recording,
    playing, being swapped and having their clips copied out. `clocks_apart.rs` does the same for the input's
    resampler and the cushion.
 6. **End to end, without hardware**: `cargo run -p trama-io --example
-   fake_gear` creates a pretend Launchpad and synth on virtual MIDI ports
-   (Linux and macOS). Point `trama play` at them (`--pads "Fake LPX" --synth
-   "Fake Synth" --no-gamepad`) and it presses pads, plays, stops, and
-   reports the notes the synth got and how steady the MIDI clock was.
-7. **With the gear**: `trama doctor`, then `trama play` with the real
-   devices.
+   fake_gear` creates a pretend Launchpad on virtual MIDI ports (Linux and
+   macOS). Run the server, open the example sequencer (`cargo run -- load
+   examples/sequencer`), whose grid it passes for, and it listens to the
+   synth's virtual port, presses pads, plays, stops, and reports the notes
+   the synth got and how steady the MIDI clock was.
+7. **With the gear**: `trama doctor`, then the server with the examples
+   and the real devices (`trama replace synth "My Synth"`).
 
 CI (`.github/workflows/ci.yml`) runs formatting, clippy and tests 1 to 5 on
 Linux and macOS for every push, and checks licenses. Tests 6 and 7 need a

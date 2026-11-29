@@ -1,0 +1,21 @@
+version: 1
+autosave: false
+modules:
+  clock:
+    kind: clock
+    bpm: 120.0
+  in-1:
+    kind: gain
+    level_db: 0.0
+    muted: true
+  in-2:
+    kind: gain
+    level_db: 0.0
+    muted: true
+connections:
+- audio-in.1 -> in-1.in
+- audio-in.2 -> in-2.in
+- in-1.out -> audio-out.1
+- in-1.out -> audio-out.2
+- in-2.out -> audio-out.1
+- in-2.out -> audio-out.2

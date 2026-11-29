@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A pretend Launchpad X and synth, to try Trama end to end without any
-//! hardware (Linux and macOS).
+//! A pretend Launchpad X and synth, to play the example sequencer project
+//! end to end without any hardware (Linux and macOS).
 //!
 //! 1. Start it:
 //!
 //!    cargo run -p trama-io --example fake_gear
 //!
-//! 2. In another terminal, start Trama pointing at it:
+//! 2. In another terminal, start the server, and in a third open the
+//!    example, whose grid the pretend Launchpad's ports pass for:
 //!
-//!    cargo run -- play --pads "Fake LPX" --synth "Fake Synth" --no-gamepad
+//!    cargo run --release
+//!    cargo run -- load examples/sequencer
 //!
-//! It presses four pads, starts the sequencer, lets it run for a few
-//! seconds, stops it, and reports what the synth received and how steady the
-//! MIDI clock was. Quit Trama with Ctrl+C and it also checks that the
+//! It listens to the virtual port the example's synth plays, presses four
+//! pads, starts the sequencer, lets it run for a few seconds, stops it, and
+//! reports what the synth received and how steady the MIDI clock was. Close
+//! the example (`cargo run -- unload --discard`) and it also checks that the
 //! Launchpad was put back in its normal mode.
 
 #[cfg(unix)]
@@ -34,7 +37,7 @@ mod fake {
     use std::time::{Duration, Instant};
 
     use midir::os::unix::{VirtualInput, VirtualOutput};
-    use midir::{MidiInput, MidiOutput};
+    use midir::{MidiInput, MidiInputConnection, MidiOutput};
     use trama_io::midi::launchpad_x::{LIVE_MODE, PROGRAMMER_MODE};
     use trama_protocol::MidiMessage;
 
@@ -44,6 +47,8 @@ mod fake {
     const EXPECTED_PITCHES: [u8; 4] = [36, 41, 36, 39];
     /// The button beside the bottom row: play and stop.
     const PLAY: u8 = 19;
+    /// The virtual port the example's synth is on, which Trama creates.
+    const SYNTH_PORT: &str = "trama synth";
     const PLAY_FOR: Duration = Duration::from_secs(4);
     const BPM: f64 = 120.0;
 
@@ -56,21 +61,18 @@ mod fake {
             },
             (),
         )?;
-        let (synth_tx, synth) = mpsc::channel::<(Instant, Vec<u8>)>();
-        let _synth_port = MidiInput::new("fake-gear")?.create_virtual(
-            "Fake Synth",
-            move |_, bytes, _| {
-                let _ = synth_tx.send((Instant::now(), bytes.to_vec()));
-            },
-            (),
-        )?;
         let mut pads = MidiOutput::new("fake-gear")?.create_virtual("Fake LPX MIDI")?;
 
-        println!("Fake Launchpad and synth ready. Start Trama with:");
-        println!("  cargo run -- play --pads \"Fake LPX\" --synth \"Fake Synth\" --no-gamepad");
+        println!("Fake Launchpad ready. With the server running, open the example:");
+        println!("  cargo run -- load examples/sequencer");
         wait_for(&lights, &PROGRAMMER_MODE, Duration::from_secs(120))
             .ok_or("Trama never put the Launchpad in programmer mode")?;
         println!("Trama connected and switched the Launchpad to programmer mode.");
+        let (synth_tx, synth) = mpsc::channel::<(Instant, Vec<u8>)>();
+        let _synth_port = listen_to_synth(move |bytes| {
+            let _ = synth_tx.send((Instant::now(), bytes.to_vec()));
+        })?;
+        println!("Listening to Trama's port \"{SYNTH_PORT}\".");
         thread::sleep(Duration::from_millis(500));
 
         let mut press = |bytes: [u8; 3]| -> Result<(), Box<dyn Error>> {
@@ -97,13 +99,39 @@ mod fake {
             .collect();
         report(&received, lit);
 
-        println!("\nNow quit Trama with Ctrl+C...");
+        println!("\nNow close the example: cargo run -- unload --discard");
         if wait_for(&lights, &LIVE_MODE, Duration::from_secs(120)).is_some() {
             println!("ok: Trama put the Launchpad back in its normal mode.");
         } else {
             println!("FAIL: the Launchpad was never put back in its normal mode.");
         }
         Ok(())
+    }
+
+    /// Connects to the synth port Trama creates for the example, waiting a
+    /// few seconds for it to appear.
+    fn listen_to_synth(
+        mut received: impl FnMut(&[u8]) + Send + 'static,
+    ) -> Result<MidiInputConnection<()>, Box<dyn Error>> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let input = MidiInput::new("fake-gear")?;
+            let port = input.ports().into_iter().find(|port| {
+                input
+                    .port_name(port)
+                    .is_ok_and(|name| name.to_lowercase().contains(SYNTH_PORT))
+            });
+            if let Some(port) = port {
+                let connection = input
+                    .connect(&port, "fake-synth", move |_, bytes, _| received(bytes), ())
+                    .map_err(|error| error.to_string())?;
+                return Ok(connection);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("Trama never created the port \"{SYNTH_PORT}\"").into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn report(received: &[(Instant, MidiMessage)], lit: usize) {

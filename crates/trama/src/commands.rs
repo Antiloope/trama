@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The commands that open, save and build the project, and choose its
-//! devices, in the running server. Each is a request of the API; this side reads the command line,
-//! makes folders absolute, asks what to do with unsaved changes, and prints
-//! the answer.
+//! The commands that open, save and build the project, choose its devices
+//! and play its modules' inputs, in the running server. Each is a request
+//! of the API; this side reads the command line, makes folders absolute,
+//! asks what to do with unsaved changes, and prints the answer.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use trama::api::{
-    AddRequest, ConnectRequest, DisconnectRequest, LEARN_TIME, LearnRequest, LoadRequest,
-    RemoveRequest, ReplaceRequest, SaveRequest, UnloadRequest, UseRequest, describe_devices,
-    describe_ports,
+    Action, AddRequest, Cell, ConnectRequest, ControlRequest, DisconnectRequest, LEARN_TIME,
+    LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest, SaveRequest, UnloadRequest,
+    UseRequest, describe_devices, describe_ports,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, Timing};
 use trama::project::gear::{AUDIO_IN, AUDIO_OUT, DeviceEntry, GridEntry, SynthEntry, SystemDevice};
+use trama_core::music::parse_note;
 
 /// What to do with unsaved changes when leaving what is open, or opening
 /// it again with another sound card.
@@ -56,8 +57,9 @@ pub enum AddModule {
         /// Scale degrees, one per row of its grid.
         #[arg(long)]
         rows: Option<u8>,
-        /// The MIDI note of the bottom row (36 is C2).
-        #[arg(long)]
+        /// The note of the bottom row: a name such as C2 or F#1, or a MIDI
+        /// number.
+        #[arg(long, value_parser = parse_root)]
         root: Option<u8>,
         /// major, minor, dorian, phrygian, pentatonic-minor or chromatic.
         #[arg(long)]
@@ -452,6 +454,66 @@ pub fn connections(client: &Client) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Presses and releases `target`, as a button would.
+pub fn press(client: &Client, target: &str) -> anyhow::Result<()> {
+    let (module, input, cell) = control_target(target)?;
+    for action in [Action::Press { velocity: 1.0 }, Action::Release] {
+        client.control(&ControlRequest {
+            module: module.clone(),
+            input: input.clone(),
+            cell,
+            action,
+        })?;
+    }
+    println!("pressed {target}");
+    Ok(())
+}
+
+/// Gives `target` a value in its own range, as a knob would.
+pub fn set(client: &Client, target: &str, value: f32) -> anyhow::Result<()> {
+    if !value.is_finite() {
+        bail!("{value} is not a value an input takes");
+    }
+    let (module, input, cell) = control_target(target)?;
+    client.control(&ControlRequest {
+        module,
+        input,
+        cell,
+        action: Action::Move { value },
+    })?;
+    println!("set {target} to {value}");
+    Ok(())
+}
+
+/// The module, the input and the cell `target` names: `module.input`, or
+/// `module.input:row,column` for a cell of an input shaped like a grid.
+/// The server says whether the module has that input and the cell fits.
+fn control_target(target: &str) -> anyhow::Result<(String, String, Option<Cell>)> {
+    let written = || {
+        anyhow!(
+            "{target:?}: a module's input is written module.input, such as clock.play, and a \
+             cell of a grid module.input:row,column, such as sequencer.grid:3,1"
+        )
+    };
+    let (module, rest) = target.split_once('.').ok_or_else(written)?;
+    let (input, cell) = match rest.split_once(':') {
+        None => (rest, None),
+        Some((input, cell)) => {
+            let (row, column) = cell.split_once(',').ok_or_else(written)?;
+            let number = |n: &str| n.trim().parse::<u8>().ok().filter(|n| *n >= 1);
+            let cell = Cell {
+                row: number(row).ok_or_else(written)?,
+                column: number(column).ok_or_else(written)?,
+            };
+            (input, Some(cell))
+        }
+    };
+    if module.is_empty() || input.is_empty() {
+        return Err(written());
+    }
+    Ok((module.into(), input.into(), cell))
+}
+
 /// Runs `request`, which leaves what is open, discarding its changes if it
 /// is told to. When the server refuses because of unsaved changes, asks
 /// what to do with them. Returns whether it left.
@@ -508,6 +570,10 @@ fn leave(
     }
 }
 
+fn parse_root(text: &str) -> Result<u8, String> {
+    parse_note(text).ok_or_else(|| format!("\"{text}\" is not a note such as C2, F#1 or 36"))
+}
+
 fn curve_name(curve: CurveName) -> String {
     match curve {
         CurveName::Linear => "linear",
@@ -527,4 +593,35 @@ fn prompt(question: &str) -> anyhow::Result<String> {
 /// `folder` from where this command runs: the server runs elsewhere.
 fn absolute(folder: &Path) -> anyhow::Result<PathBuf> {
     std::path::absolute(folder).with_context(|| format!("finding {}", folder.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_are_written_module_dot_input_with_a_cell_from_one() {
+        assert_eq!(
+            control_target("clock.play").unwrap(),
+            ("clock".into(), "play".into(), None)
+        );
+        assert_eq!(
+            control_target("sequencer.grid:3,1").unwrap(),
+            (
+                "sequencer".into(),
+                "grid".into(),
+                Some(Cell { row: 3, column: 1 })
+            )
+        );
+        for bad in [
+            "clock",
+            ".play",
+            "clock.",
+            "seq.grid:0,1",
+            "seq.grid:1",
+            "seq.grid:a,b",
+        ] {
+            assert!(control_target(bad).is_err(), "{bad}");
+        }
+    }
 }

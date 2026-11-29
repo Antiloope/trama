@@ -14,12 +14,15 @@
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
 //! - the sound card's audio threads, which run the engine's processor;
+//!   [`AudioOptions`] say how this computer runs them, whatever project
+//!   is open;
 //! - the devices' adapters: a grid's input and lights, the gamepads, the
 //!   synths' MIDI output.
 //!
 //! Only one server runs on a user data folder at a time: it holds the
 //! folder's lock (see [`crate::user_data`]).
 
+mod audio_in;
 mod devices;
 mod disk;
 mod http;
@@ -47,6 +50,19 @@ pub struct ServerConfig {
     /// project uses. Without them nothing plays and every device is
     /// missing, but everything else works.
     pub hardware: bool,
+    pub audio: AudioOptions,
+}
+
+/// How this computer runs the sound card, whatever project is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AudioOptions {
+    /// Frames per block, instead of the system's choice. Smaller blocks
+    /// shorten the delay between input and output and cost more CPU.
+    pub block_size: Option<u32>,
+    /// Seconds added to the round trip Trama measures between output and
+    /// input, which loops are recorded that much later by: negative when
+    /// loops sound late, positive when early.
+    pub latency_trim: f64,
 }
 
 /// A running server. Dropping it stops it, as [`Server::stop`] does.
@@ -115,11 +131,11 @@ impl Server {
 
         let disk = Disk::start().map_err(io_error("starting the disk's thread"))?;
         let (to_project, inbox) = crossbeam_channel::unbounded();
-        let hardware = config.hardware;
+        let (hardware, audio) = (config.hardware, config.audio);
         let scratch = config.user_data.scratch_project();
         let project = thread::Builder::new()
             .name("project".into())
-            .spawn(move || project::run(hardware, scratch, disk, &inbox))
+            .spawn(move || project::run(hardware, audio, scratch, disk, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let api = http::start(listeners, port, to_project.clone(), api_stopping)

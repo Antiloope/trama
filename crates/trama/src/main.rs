@@ -4,12 +4,11 @@
 //!
 //! This is the only crate that knows every other one. Without a command it
 //! runs the server ([`trama::server`]); `status` and the commands that
-//! build, save and open the project ([`commands`]) are clients of it;
-//! `doctor` and `play` work on their own.
+//! build, save, open and play the project ([`commands`]) are clients of
+//! it; `doctor` works on its own.
 
 mod commands;
 mod doctor;
-mod play;
 
 use std::path::PathBuf;
 
@@ -17,7 +16,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use trama::api::{self, DEFAULT_PORT};
 use trama::client::Client;
-use trama::server::{Server, ServerConfig};
+use trama::server::{AudioOptions, Server, ServerConfig};
 use trama::user_data::UserData;
 
 #[derive(Parser)]
@@ -37,6 +36,25 @@ struct Cli {
     /// whatever it is.
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
+
+    /// Frames per audio block, instead of the system's choice. Smaller
+    /// blocks shorten the delay between input and output and cost more
+    /// CPU.
+    #[arg(long, value_name = "FRAMES", value_parser = clap::value_parser!(u32).range(16..=8192))]
+    block_size: Option<u32>,
+
+    /// Milliseconds to add to the round trip between the sound card's
+    /// output and input, which Trama measures and records loops that much
+    /// later by, so they line up with what was heard. Negative if loops
+    /// sound late, positive if early.
+    #[arg(
+        long,
+        value_name = "MS",
+        default_value_t = 0.0,
+        allow_negative_numbers = true,
+        value_parser = parse_milliseconds
+    )]
+    latency_trim: f64,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -134,20 +152,32 @@ enum Command {
     },
     /// Every connection, as it is typed.
     Connections,
+    /// Press and release a module's input, as a button would, such as
+    /// `trama press clock.play`. An input shaped like a grid takes a cell,
+    /// counted from 1 from the bottom-left: `sequencer.grid:3,1`.
+    Press { input: String },
+    /// Give a module's input a value, as a knob would, in the input's own
+    /// range: decibels for a gain's `level`, BPM for a clock's `tempo`.
+    Set {
+        input: String,
+        #[arg(allow_negative_numbers = true)]
+        value: f32,
+    },
     /// List the audio outputs and inputs, MIDI ports and gamepads Trama can
     /// see. It needs no server.
     Doctor,
-    /// Play the step sequencer: a MIDI synth driven by a Launchpad X and
-    /// gamepads, in time with the sound card, whose inputs can play through
-    /// Trama to its outputs. It needs no server, and does not start while
-    /// one runs.
-    Play(play::PlayArgs),
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        None => serve(cli.port),
+        None => serve(
+            cli.port,
+            AudioOptions {
+                block_size: cli.block_size,
+                latency_trim: cli.latency_trim / 1000.0,
+            },
+        ),
         Some(Command::Status) => status(),
         Some(Command::Load { folder, leaving }) => commands::load(&client()?, &folder, &leaving),
         Some(Command::Unload { leaving }) => commands::unload(&client()?, &leaving),
@@ -191,16 +221,25 @@ fn main() -> anyhow::Result<()> {
             no_lights,
         }) => commands::disconnect(&client()?, &from, &to, no_lights),
         Some(Command::Connections) => commands::connections(&client()?),
+        Some(Command::Press { input }) => commands::press(&client()?, &input),
+        Some(Command::Set { input, value }) => commands::set(&client()?, &input, value),
         Some(Command::Doctor) => doctor::run(),
-        Some(Command::Play(args)) => play::run(args),
     }
 }
 
-fn serve(port: u16) -> anyhow::Result<()> {
+fn parse_milliseconds(text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|ms| ms.is_finite())
+        .ok_or_else(|| format!("\"{text}\" is not a number of milliseconds, such as -2.5"))
+}
+
+fn serve(port: u16, audio: AudioOptions) -> anyhow::Result<()> {
     let server = Server::start(ServerConfig {
         port,
         user_data: UserData::find()?,
         hardware: true,
+        audio,
     })?;
     let status = server.status()?;
     print!("{}", api::describe(&status, server.port()));
