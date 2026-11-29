@@ -111,6 +111,10 @@ pub struct SoundCard {
     pub name: String,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Frames per block, when the server asks for a size instead of the
+    /// system's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_size: Option<u32>,
     /// The input, when the project uses one and it is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<SoundInput>,
@@ -441,6 +445,18 @@ impl Project {
     }
 }
 
+/// The sound card's output, in a line: `My Card (48000 Hz, 2 channels)`.
+pub fn describe_card(card: &SoundCard) -> String {
+    let blocks = card
+        .block_size
+        .map(|frames| format!(", blocks of {frames} frames"))
+        .unwrap_or_default();
+    format!(
+        "{} ({} Hz, {} channels{blocks})",
+        card.name, card.sample_rate, card.channels
+    )
+}
+
 /// What `trama status` prints for the server at `port`.
 pub fn describe(status: &Status, port: u16) -> String {
     let mut text = String::new();
@@ -450,13 +466,7 @@ pub fn describe(status: &Status, port: u16) -> String {
     line("address", &format!("http://localhost:{port}"));
     line("project", &status.project.describe());
     match &status.sound_card {
-        Some(card) => line(
-            "sound card",
-            &format!(
-                "{} ({} Hz, {} channels)",
-                card.name, card.sample_rate, card.channels
-            ),
-        ),
+        Some(card) => line("sound card", &describe_card(card)),
         None => line("sound card", "none"),
     }
     if let Some(input) = status

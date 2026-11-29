@@ -1,0 +1,85 @@
+version: 1
+autosave: false
+modules:
+  clock:
+    kind: clock
+    bpm: 120.0
+  sequencer:
+    kind: step-sequencer
+    steps: 8
+    rows: 4
+    root: 36
+    scale: minor
+    rate: 16
+    channel: 1
+    octave: 0
+  looper:
+    kind: looper
+    tracks: 8
+    scenes: 4
+    channels: 2
+    timing: synced
+    seconds: 300
+    playing_press: stop
+connections:
+- sequencer.notes -> synth.midi
+- clock.clock -> synth.midi
+- pads.pads:1-4,1-8 -> sequencer.grid
+- sequencer.grid -> pads.pads:1-4,1-8
+- pads.pads:5-8,1-8 -> looper.clips
+- looper.clips -> pads.pads:5-8,1-8
+- pads.row_buttons:5-8 -> looper.scenes
+- looper.scenes -> pads.row_buttons:5-8
+- pads.row_button:1 -> clock.play
+- clock.play -> pads.row_button:1
+- pads.row_button:2 -> looper.delete
+- looper.delete -> pads.row_button:2
+- pads.row_button:3 -> sequencer.clear
+- sequencer.clear -> pads.row_button:3
+- pads.up -> sequencer.octave_up
+- sequencer.octave_up -> pads.up
+- pads.down -> sequencer.octave_down
+- sequencer.octave_down -> pads.down
+- pads.left -> clock.tempo_down
+- clock.tempo_down -> pads.left
+- pads.right -> clock.tempo_up
+- clock.tempo_up -> pads.right
+- gamepad.south -> clock.play
+- gamepad.dpad_up -> sequencer.octave_up
+- gamepad.dpad_down -> sequencer.octave_down
+- gamepad.dpad_left -> clock.tempo_down
+- gamepad.dpad_right -> clock.tempo_up
+- gamepad.left_stick_y -> sequencer.pitch_bend
+- gamepad.right_trigger -> sequencer.modulation
+- audio-in.1 -> looper.in_1_left
+- looper.out_1_left -> audio-out.1
+- audio-in.2 -> looper.in_1_right
+- looper.out_1_right -> audio-out.2
+- audio-in.1 -> looper.in_2_left
+- looper.out_2_left -> audio-out.1
+- audio-in.2 -> looper.in_2_right
+- looper.out_2_right -> audio-out.2
+- audio-in.1 -> looper.in_3_left
+- looper.out_3_left -> audio-out.1
+- audio-in.2 -> looper.in_3_right
+- looper.out_3_right -> audio-out.2
+- audio-in.1 -> looper.in_4_left
+- looper.out_4_left -> audio-out.1
+- audio-in.2 -> looper.in_4_right
+- looper.out_4_right -> audio-out.2
+- audio-in.1 -> looper.in_5_left
+- looper.out_5_left -> audio-out.1
+- audio-in.2 -> looper.in_5_right
+- looper.out_5_right -> audio-out.2
+- audio-in.1 -> looper.in_6_left
+- looper.out_6_left -> audio-out.1
+- audio-in.2 -> looper.in_6_right
+- looper.out_6_right -> audio-out.2
+- audio-in.1 -> looper.in_7_left
+- looper.out_7_left -> audio-out.1
+- audio-in.2 -> looper.in_7_right
+- looper.out_7_right -> audio-out.2
+- audio-in.1 -> looper.in_8_left
+- looper.out_8_left -> audio-out.1
+- audio-in.2 -> looper.in_8_right
+- looper.out_8_right -> audio-out.2

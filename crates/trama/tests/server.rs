@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -17,7 +18,7 @@ use trama::api::{
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, ModuleEntry, SequencerEntry};
 use trama::project::gear::{DeviceEntry, GridEntry, SynthEntry, SystemDevice};
-use trama::server::{Server, ServerConfig, StartError};
+use trama::server::{AudioOptions, Server, ServerConfig, StartError};
 use trama::user_data::{Running, UserData};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
@@ -46,6 +47,7 @@ fn start_on(data: &UserData) -> Server {
         port: 0,
         user_data: data.clone(),
         hardware: false,
+        audio: AudioOptions::default(),
     })
     .unwrap()
 }
@@ -302,6 +304,7 @@ fn a_second_server_says_where_the_first_one_is() {
         port: 0,
         user_data: running.data.clone(),
         hardware: false,
+        audio: AudioOptions::default(),
     });
     let port = running.server.port();
     match second {
@@ -316,6 +319,7 @@ fn a_second_server_says_where_the_first_one_is() {
         port: 0,
         user_data: data,
         hardware: false,
+        audio: AudioOptions::default(),
     });
     assert!(again.is_ok());
 }
@@ -328,6 +332,7 @@ fn a_port_in_use_is_reported() {
         port: running.server.port(),
         user_data: UserData::at(folder.path().join("trama")),
         hardware: false,
+        audio: AudioOptions::default(),
     });
     assert!(matches!(other, Err(StartError::PortTaken(port)) if port == running.server.port()));
 }
@@ -584,6 +589,48 @@ fn leaving_unsaved_changes_needs_a_word() {
     let status = client.status().unwrap();
     assert_eq!(status.modules, vec![module("clock", "clock")]);
     assert!(!status.project.autosave);
+}
+
+#[test]
+fn an_example_turned_up_is_saved_elsewhere_and_stays_as_it_was() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let example =
+        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/monitor"))
+            .unwrap();
+    let written = std::fs::read_to_string(example.join("trama.yaml")).unwrap();
+    client
+        .load(&LoadRequest {
+            folder: example.display().to_string(),
+            discard: false,
+        })
+        .unwrap();
+    let level = ControlRequest {
+        action: Action::Move { value: -6.0 },
+        ..press("in-1", "level")
+    };
+    for request in [press("in-1", "mute"), level] {
+        client.control(&request).unwrap();
+    }
+    let status = client.status().unwrap();
+    assert!(status.project.unsaved && !status.project.autosave);
+
+    let copy = running.data.scratch_project().with_file_name("my-monitor");
+    client
+        .save(&SaveRequest {
+            folder: Some(copy.display().to_string()),
+        })
+        .unwrap();
+    let saved = std::fs::read_to_string(copy.join("trama.yaml")).unwrap();
+    assert!(
+        saved.contains("  in-1:\n    kind: gain\n    level_db: -6.0\n    muted: false\n"),
+        "{saved}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(example.join("trama.yaml")).unwrap(),
+        written,
+        "the example is as it was"
+    );
 }
 
 #[test]

@@ -1,0 +1,12 @@
+version: 1
+devices:
+  audio-in:
+    kind: audio-input
+  pads:
+    kind: grid
+    model: launchpad-x
+  synth:
+    kind: midi-synth
+    virtual: trama synth
+  gamepad:
+    kind: gamepad

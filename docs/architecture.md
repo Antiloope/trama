@@ -10,12 +10,12 @@ threads and crates. The reasons behind the main choices are in
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
 do one job (a clock, a step sequencer, a gain, a looper), and connections
-between them. `trama play` builds one in code: an 8-step sequencer and a
-looper that share a grid controller, gamepads that add pitch bend and
-modulation, and a synth with a MIDI input that plays the notes and follows
-Trama's MIDI clock. Whatever reaches the sound card's inputs, a synth's
-audio or a microphone, can play through Trama to its outputs, and the
-looper records it into loops.
+between them. The example sequencer project in `examples/` is one: an
+8-step sequencer and a looper that share a grid controller, a gamepad that
+adds pitch bend and modulation, and a synth with a MIDI input that plays
+the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
+inputs, a synth's audio or a microphone, can play through Trama to its
+outputs, and the looper records it into loops.
 
 The `trama` server holds one project open and owns it; commands in other
 terminals are its clients, and see, change, save and open it through its
@@ -415,8 +415,8 @@ A sound played along with what the speakers play reaches the engine
 later: the time the output takes to be heard, the time the input takes to
 arrive, and the cushion between them. The sound card adapter adds up what
 the system reports for each and what waits in the cushion, smoothed over a
-second or so, and `trama play` hands that round trip to the engine
-(`SetLatency`), plus `--latency-trim`. A looper starts and ends every
+second or so, and the server hands that round trip to the engine
+(`SetLatency`), plus its `--latency-trim`. A looper starts and ends every
 recording that much later than the bar, so the loop holds what was played
 on the beat.
 
@@ -437,7 +437,9 @@ until then. When the input runs out (an **underrun**) the missing frames
 are silent, the cushion grows by a block, up to four, and the output
 waits for it to fill again. Input that finds the ring full, or that piles
 up beyond the cushion while the output was not reading, is dropped (an
-**overrun**). `trama play` reports both, at most once a second.
+**overrun**). The server's log reports both, at most once a second, and an
+input that has only ever been silent for three seconds, which on macOS
+usually means the terminal may not use the microphone.
 
 With PipeWire, input and output always share a clock: cpal puts both
 streams in one group, and PipeWire runs them in the same cycle whatever
@@ -538,7 +540,7 @@ come out within a fraction of a millisecond of where they belong.
   └──────────▲──────────────────┬────────────┘
              │  lock-free queues: fixed size, never block
   ┌──────────┴──────────────────▼────────────┐
-  │ core thread (the program's main thread)  │  patch, modules  
+  │ project thread                           │  core: patch, modules
   └──────────▲──────────────────┬────────────┘
              │  channels
   ┌──────────┴──────────────────▼────────────┐
@@ -548,8 +550,7 @@ come out within a fraction of a millisecond of where they belong.
   └──────────────────────────────────────────┘
 ```
 
-These are `trama play`'s threads. The server runs the core on a thread
-of its own, beside its API's and the disk's (see "The server").
+The server also runs its API's thread and the disk's (see "The server").
 
 The engine has two halves: the **controller**, on the core's thread, sends
 `EngineCommand`s and prepared patches and reads `EngineEvent`s; the
@@ -642,14 +643,12 @@ The main outside libraries:
 ## The program
 
 `trama` without a command runs the server (below), and the commands that
-see, build, save and open its project and choose its devices (`status`,
-`add`, `remove`, `ports`, `connect`, `disconnect`, `connections`, `save`,
-`load`, `unload`, `autosave`, `devices`, `use`, `replace`) are clients of
-it. `trama doctor` lists the audio outputs and inputs, with
-their channels, and the MIDI ports and gamepads it finds. `trama play` runs
-the step sequencer and the looper, and monitors the sound card's inputs;
-everything it needs comes from its command-line options, and it runs on
-its own, without the server.
+see, build, save, open and play its project and choose its devices
+(`status`, `add`, `remove`, `ports`, `connect`, `disconnect`,
+`connections`, `press`, `set`, `save`, `load`, `unload`, `autosave`,
+`devices`, `use`, `replace`) are clients of it. `trama doctor` lists the
+audio outputs and inputs, with their channels, and the MIDI ports and
+gamepads it finds; it needs no server.
 
 ### The server
 
@@ -660,7 +659,10 @@ project, as it was left, whose folder is `scratch/` in the user data folder
 `~/Library/Application Support/trama` on macOS), laid out like a project's.
 The server opens the sound card and the devices the open project uses
 (see "Projects"). Without a sound card it runs all the same, and its
-status warns that nothing plays.
+status warns that nothing plays. Two options of the server say how this
+computer runs the sound card, whatever project is open: `--block-size`
+asks for blocks of that many frames instead of the system's choice, and
+`--latency-trim` adds milliseconds to the round trip (see "Latency").
 
 ```
   ┌──────────────────────────────────────────┐
@@ -683,11 +685,12 @@ status warns that nothing plays.
          commands, browsers, any program on this computer
 ```
 
-The project thread runs the core as `trama play` runs it on its main
-thread, and takes requests as messages between the devices' inputs: a
-status, a control for a module, a change to the patch, a device, a save, a
-project to open, a new client to tell about changes. The devices' adapters
-run on threads of their own, as in `trama play`, and send their presses to
+The project thread runs the core: it waits for a press or a request, up to
+1 ms while a sound card plays, handles it, then reads whatever the engine reported and how the
+audio input is doing. Requests come as messages between the devices'
+inputs: a status, a control for a module, a change to the patch, a device,
+a save, a project to open, a new client to tell about changes. The
+devices' adapters run on threads of their own and send their presses to
 it. It hands the files to write to the disk
 thread, so it never waits for the disk. The API thread
 turns each request into one of those messages and waits for the answer,
@@ -698,7 +701,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | Request              | What it does                                                    |
 |----------------------|-----------------------------------------------------------------|
 | `GET /api/status`    | the status, as JSON: what is open, the sound card, the modules, what they show, warnings |
-| `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`); 204, or 400 with the reason |
+| `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`); 204, or 400 with the reason. `trama press` sends a press and its release, `trama set` a value |
 | `POST /api/add`      | add a module, as a project file describes one (`{"name": "seq", "module": {"kind": "step-sequencer", "steps": 16}}`) |
 | `POST /api/remove`   | remove a module, or a device of the project; answers the connections that went with it |
 | `POST /api/connect`  | connect two points, with `map`, `curve` and `lights`; answers the connections made |
@@ -740,8 +743,8 @@ site's. A control must be JSON, which a form on another site cannot post
 without the browser asking the server first.
 
 **One server at a time.** The server holds `server.lock` in the user data
-folder locked, with its port written in it. A second server, or `trama
-play`, finds it locked and says where the running server is; commands read
+folder locked, with its port written in it. A second server finds it
+locked and says where the running server is; commands read
 the port from it, so they find a server on any port. The system releases
 the lock when the server ends, even if it crashes, and a lock nobody holds
 means no server.
@@ -898,58 +901,36 @@ scripts. A project that saves itself is saved on the way out. `trama save
 project, and leaves the old folder as it was last saved; it creates a
 missing folder and refuses one with another project's `trama.yaml`.
 
-### `trama play`
+### The examples
 
-`trama play` builds its patch in code:
+Two projects in `examples/` show what a patch can be, and the tests open
+them. Both have `autosave: false`, so playing them never writes into the
+repository; `trama save <folder>` keeps a copy, which `trama autosave on`
+lets save itself.
 
-- the module `sequencer`, with the root, scale, rate and channel of the
-  command line, on the main clock at `--bpm`, with a row for each row of
-  the grid the looper leaves it;
-- the loopers, with a scene for each of the grid's top `--looper-rows`
-  rows (4 unless it says otherwise): `looper` on the main clock, and
-  `free-looper` for the right `--free-columns` columns. Each track records
-  the input channels `--loop` names, mono or stereo, and plays to its
-  output channels;
-- the device `synth` gets the sequencer's notes and the main clock;
-- the device `pads`, a grid: its top rows to the loopers' clips and back,
-  and the buttons beside them to the scenes of both loopers; the rows
-  below to the sequencer's grid and back. The buttons beside the
-  sequencer's rows go, from the bottom, to the clock's `play`, the
-  loopers' `delete` and the sequencer's `clear`, as many as there are
-  rows. Up and down go to the octave, left and right to the tempo, each lit
-  by what it does;
-- every gamepad, a device of its own (`gamepad-1`, `gamepad-2`, …),
-  connected when it appears: `south` to `play`, the D-pad like the grid's
-  arrows, the left stick to `pitch_bend`, the right trigger to
+`examples/sequencer`:
+
+- the module `sequencer`, 8 steps of C2 minor in sixteenth notes on MIDI
+  channel 1, with a row for each of the grid's bottom four rows, on the
+  main clock;
+- the module `looper`, on the main clock: 8 stereo tracks of 4 scenes,
+  each recording `audio-in.1` and `audio-in.2` and playing to `audio-out.1`
+  and `audio-out.2`;
+- the device `synth`, on the virtual port `trama synth`, gets the
+  sequencer's notes and the main clock;
+- the device `pads`, a grid: its top four rows to the looper's clips and
+  back, and the buttons beside them to its scenes; the bottom four rows to
+  the sequencer's grid and back. The buttons beside the sequencer's rows
+  go, from the bottom, to the clock's `play`, the looper's `delete` and the
+  sequencer's `clear`. Up and down go to the octave, left and right to the
+  tempo, each lit by what it does;
+- the device `gamepad`, any gamepad: `south` to `play`, the D-pad like the
+  grid's arrows, the left stick to `pitch_bend`, the right trigger to
   `modulation`;
-- for `--connect IN:OUT`, a gain called `monitor-OUT` for each output
-  channel, which every input channel cabled to it goes through. The gains
-  start muted, because a microphone next to speakers howls, unless
-  `--monitor <dB>` gives their level. Without `--connect`, nothing is
-  connected.
+- `audio-in`, the system's default input.
 
-Starting:
-
-1. pick the sound card first, because the engine needs its sample rate,
-   and the input, if `--audio-in` names one;
-2. build the engine and split it into controller, processor and MIDI queue;
-   build the core with the sequencer and monitoring;
-3. start the adapters: the synth outputs (with the MIDI queue), the
-   Launchpad (switched to programmer mode) and the gamepads, connecting
-   each device that is there; hand the controller the engine patch;
-4. start the audio streams, which moves the processor to the audio thread;
-5. run the core on the main thread: wait up to 1 ms for an input, handle
-   it, then read whatever the engine reported and how the audio input is
-   doing, and hand the engine the round trip when it moves by a
-   millisecond or more.
-
-Stopping (Ctrl+C):
-
-1. the core stops the main clock, and with it the looper on it, stops the
-   free looper's tracks, centers the pitch bend, sends "all notes off",
-   mutes the gains and turns every light off;
-2. the engine gets 100 ms to process the stop, release the last note and
-   fade monitoring out;
-3. the audio streams close;
-4. the notification channels close, so each adapter finishes: the Launchpad
-   goes back to its normal mode and the synth outputs send what is left.
+`examples/monitor`: the gains `in-1` and `in-2` take `audio-in.1` and
+`audio-in.2`, and each plays to `audio-out.1` and `audio-out.2`, as a small
+desk centres a mono channel. They start muted, because a microphone next
+to speakers howls: `trama press in-1.mute` turns one up, and `trama set
+in-1.level -6` sets its level.

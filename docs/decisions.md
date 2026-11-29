@@ -62,8 +62,9 @@ a grid, the button beside a row, a gamepad's `south` button) and sends
 `Input`s in those terms. The protocol, the core and the engine never name a
 model, so a connection works with every device of its kind, and supporting
 a new model means writing its adapter and nothing else. Defaults never assume
-a particular device: with no options, `trama play` creates a virtual MIDI
-port for the synth and uses a grid controller only if one is connected.
+a particular device: a project uses only the devices its `gear.yaml` names,
+and the example sequencer plays its synth on a virtual MIDI port Trama
+creates, so it needs no synth in particular.
 
 The core knows each device's kind (a grid, a gamepad, a MIDI synth) and
 what that kind has, so it refuses a connection to something a device
@@ -96,9 +97,9 @@ definitions: kinds must match, an input that takes one connection takes
 one, audio never goes round in a circle. A patch that cannot work is
 refused when it is made, with the reason, instead of doing nothing later.
 
-`trama play` builds its patch in code, with the connections a grid, the
-gamepads and a synth need. It shares one grid between the sequencer and
-the loopers, the line between them set by `--looper-rows`.
+The example sequencer project is such a patch: one grid shared between a
+sequencer and a looper, four rows each, with the connections the grid, a
+gamepad and a synth need, all in its `trama.yaml`.
 
 ## A module has a core half and an engine half
 
@@ -192,9 +193,18 @@ moment before: the output's latency, the input's, and the cushion between
 them. A loop recorded from the bar as it arrives would sound late by all of
 that. The sound card adapter adds up what the system reports for each part
 and what waits in the cushion, and a looper starts and ends every recording
-that much later than the bar. `trama play` takes milliseconds off or adds
-them with `--latency-trim`, for latency the system does not report, such as
-an interface's converters.
+that much later than the bar. The server's `--latency-trim` takes
+milliseconds off or adds them, for latency the system does not report, such
+as an interface's converters.
+
+## The block size and the latency trim belong to the computer
+
+A project names its sound card in `gear.yaml`, so it opens on another
+computer and says what is missing. How that card runs best, the block size
+this computer keeps up with and the latency its converters add, belongs to
+the computer and not to the song, and a project carried elsewhere would
+bring settings that cut out there. So `--block-size` and `--latency-trim`
+are options of the server, for whatever project it opens.
 
 ## Names are fixed-size
 
@@ -230,9 +240,7 @@ and the line between them is the text and the API.
 ## Every gamepad is a device
 
 Each gamepad is a device of its own, so two players can have different
-jobs. `trama play` names them `gamepad-1`, `gamepad-2` and so on, and
-connects every gamepad the same way when it appears. A project names its
-gamepads in `gear.yaml`, and each takes a gamepad that is there, the first
+jobs. A project names its gamepads in `gear.yaml`, and each takes a gamepad that is there, the first
 whose name matches, in the order they came: two gamepads of one model say
 nothing that tells them apart.
 
@@ -305,13 +313,12 @@ slide past the reads. Monitoring also feels the block size itself:
 
 ## Inputs stay closed and monitoring starts muted
 
-`trama play` opens an input only when `--audio-in` names one, and the
-server only when the project lists `audio-in`. Opening a
-microphone shows that it is in use on Linux desktops and asks for
-permission on macOS, which no one should meet just to run the sequencer.
-When an input is open, its monitoring gains start muted unless `--monitor`
-gives them a level, because a microphone next to speakers howls, and
-nothing is connected until `--connect` says so.
+The server opens an input only when the project lists `audio-in`. Opening
+a microphone shows that it is in use on Linux desktops and asks for
+permission on macOS, which no one should meet in a project that does not
+use one. Nothing is connected to an input until the patch says so, and the
+example monitor project's gains start muted, because a microphone next to
+speakers howls.
 
 ## A server owns the open project
 
@@ -459,14 +466,28 @@ this computer, and refuses any `Origin` other than its own pages. Controls
 must be JSON, which a page of another site cannot post without the
 browser asking first, and the server never says yes.
 
+## Commands press and turn what a control would
+
+The page and a connected control reach a module's inputs through the same
+request, `POST /api/control`. `trama press` and `trama set` send it too, so
+a project plays from a terminal with no controller and no page: the
+example monitor project is turned up with them.
+
+## The examples do not save themselves
+
+The example projects live in the repository with autosave off, so playing
+one never changes the files git tracks, and `fake_gear` finds the
+sequencer's pattern empty every time. `trama save <folder>` keeps a copy,
+which `trama autosave on` lets save itself.
+
 ## One server at a time, found through a lock
 
 Two servers would fight over the sound card, the controllers and the
 scratch project. The server holds a lock file in the user data folder,
 locked by the system, so a crash releases it and a stale file never
 blocks the next start. The file also holds the port, so commands find
-the server on any port without being told, and a second server or `trama
-play` can say where the first one is.
+the server on any port without being told, and a second server can say
+where the first one is.
 
 ## cpal's native PipeWire backend on Linux
 
