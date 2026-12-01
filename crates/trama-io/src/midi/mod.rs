@@ -3,6 +3,7 @@
 //! MIDI: finding ports, plus one module per kind of MIDI device.
 
 pub mod clock_map;
+pub mod controller;
 pub mod grid;
 pub mod launchpad_x;
 pub mod synth;
@@ -63,9 +64,13 @@ fn not_found(kind: &str, pattern: &str, available: Vec<String>) -> Error {
 }
 
 /// Connects to the input port called `pattern`, or else the first whose
-/// name contains it (ignoring case). `on_message` runs on a thread of the MIDI library for
-/// every message that arrives.
-pub(crate) fn connect_input<F>(pattern: &str, on_message: F) -> Result<MidiInputConnection<()>>
+/// name contains it (ignoring case). `on_message` runs on a thread of the
+/// MIDI library for every packet that arrives, which may hold several
+/// messages. Returns the connection and the port's full name.
+pub(crate) fn connect_input<F>(
+    pattern: &str,
+    on_message: F,
+) -> Result<(MidiInputConnection<()>, String)>
 where
     F: FnMut(&[u8]) + Send + 'static,
 {
@@ -76,15 +81,17 @@ where
         .filter_map(|p| input.port_name(p).ok())
         .collect();
     let index = find(&names, pattern).ok_or_else(|| not_found("input", pattern, names.clone()))?;
+    let name = names[index].clone();
     let mut on_message = on_message;
-    input
+    let connection = input
         .connect(
             &ports[index],
             "trama-in",
             move |_, bytes, _| on_message(bytes),
             (),
         )
-        .map_err(|e| Error::context(&format!("connecting to \"{}\"", names[index]), e))
+        .map_err(|e| Error::context(&format!("connecting to \"{name}\""), e))?;
+    Ok((connection, name))
 }
 
 /// Connects to the output port called `pattern`, or else the first whose

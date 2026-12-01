@@ -44,6 +44,10 @@ pub enum Shape {
     One,
     /// A grid of cells, each pressed or lit like a pad.
     Grid { rows: u8, columns: u8 },
+    /// A key for each MIDI note: one row of 128 cells, each the note of
+    /// its column. Keys reach the cell of their own note, wherever the
+    /// range of keys connected to it starts.
+    Keyboard,
 }
 
 /// An input or an output, as a module's definition declares it.
@@ -84,6 +88,13 @@ impl Port {
     pub(crate) const fn grid(self, rows: u8, columns: u8) -> Port {
         Port {
             shape: Shape::Grid { rows, columns },
+            ..self
+        }
+    }
+
+    pub(crate) const fn keyboard(self) -> Port {
+        Port {
+            shape: Shape::Keyboard,
             ..self
         }
     }
@@ -154,7 +165,8 @@ pub(crate) trait Module {
     /// Its settings and what was played into it, to add it again as it is.
     fn describe(&self) -> ModuleState;
 
-    /// Something reached input `input`, at `cell` if the input is a grid.
+    /// Something reached input `input`, at `cell` if the input is a grid
+    /// or a keyboard.
     fn receive(&mut self, input: &str, cell: Option<Cell>, action: Action, out: &mut Effects);
 
     /// An event of its own engine half, or of the clock it follows.

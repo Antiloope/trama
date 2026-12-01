@@ -48,8 +48,13 @@ const TOP_BUTTONS: [Control; 8] = [
     Control::named("capture"),
 ];
 
+/// The control one message from the Launchpad is about, and what it did.
 pub fn parse(bytes: &[u8]) -> Option<(Control, Action)> {
-    match MidiMessage::parse(bytes)? {
+    MidiMessage::parse(bytes).and_then(translate)
+}
+
+fn translate(message: MidiMessage) -> Option<(Control, Action)> {
+    match message {
         MidiMessage::NoteOn { note, velocity, .. } => Some((
             pad(note)?,
             Action::Press {
@@ -155,8 +160,8 @@ impl LaunchpadX {
         F: FnMut(Input) + Send + 'static,
     {
         let (output, port_name) = super::connect_output(port)?;
-        let input = super::connect_input(port, move |bytes| {
-            if let Some((control, action)) = parse(bytes) {
+        let (input, _) = super::connect_input(port, move |bytes| {
+            for (control, action) in MidiMessage::parse_all(bytes).filter_map(translate) {
                 on_input(Input {
                     device,
                     control,
@@ -237,6 +242,21 @@ mod tests {
             parse(&[0x90, 0x2D, 0x64]),
             Some((Control::Pad { row: 3, column: 4 }, Action::Press { .. }))
         ));
+    }
+
+    #[test]
+    fn two_pads_pressed_at_once_are_both_read() {
+        let both: Vec<_> = MidiMessage::parse_all(&[0x90, 11, 100, 0x90, 12, 100])
+            .filter_map(translate)
+            .map(|(control, _)| control)
+            .collect();
+        assert_eq!(
+            both,
+            [
+                Control::Pad { row: 0, column: 0 },
+                Control::Pad { row: 0, column: 1 }
+            ]
+        );
     }
 
     #[test]

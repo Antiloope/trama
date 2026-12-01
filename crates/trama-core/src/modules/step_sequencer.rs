@@ -376,7 +376,7 @@ impl Module for StepSequencer {
 }
 
 /// A velocity between 0.0 and 1.0 as MIDI's 1 to 127 (0 would mean "off").
-fn midi_velocity(velocity: f32) -> u8 {
+pub(crate) fn midi_velocity(velocity: f32) -> u8 {
     (velocity.clamp(0.0, 1.0) * 127.0).round().max(1.0) as u8
 }
 

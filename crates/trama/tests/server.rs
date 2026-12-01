@@ -146,6 +146,7 @@ fn press(module: &str, input: &str) -> ControlRequest {
         module: module.into(),
         input: input.into(),
         cell: None,
+        note: None,
         action: Action::Press { velocity: 1.0 },
     }
 }

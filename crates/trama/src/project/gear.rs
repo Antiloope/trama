@@ -7,7 +7,8 @@
 //!
 //! A device is recognised by part of the name the system gives it, its
 //! MIDI port's or its own, ignoring case. A grid also names its model,
-//! which says which adapter talks to it.
+//! which says which adapter talks to it; a MIDI controller of any model
+//! needs none.
 
 use std::fmt;
 
@@ -37,6 +38,7 @@ pub struct Gear(Vec<(String, DeviceEntry)>);
 pub enum DeviceEntry {
     Grid(GridEntry),
     MidiSynth(SynthEntry),
+    MidiController(ControllerEntry),
     Gamepad(SystemDevice),
     AudioOutput(SystemDevice),
     AudioInput(SystemDevice),
@@ -66,6 +68,15 @@ pub struct SynthEntry {
     pub virtual_port: Option<String>,
 }
 
+/// A MIDI controller of any model, by the MIDI port it sends on. It names
+/// one: any port would take in other programs' ports, and Trama's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControllerEntry {
+    /// Part of the name of its MIDI input port.
+    pub port: String,
+}
+
 /// A gamepad or a side of the sound card, by part of the name the system
 /// gives it. Without one, any gamepad, or the system's default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +92,7 @@ impl DeviceEntry {
         match self {
             DeviceEntry::Grid(_) => "grid",
             DeviceEntry::MidiSynth(_) => "midi-synth",
+            DeviceEntry::MidiController(_) => "midi-controller",
             DeviceEntry::Gamepad(_) => "gamepad",
             DeviceEntry::AudioOutput(_) => "audio-output",
             DeviceEntry::AudioInput(_) => "audio-input",
@@ -93,6 +105,7 @@ impl DeviceEntry {
         match self {
             DeviceEntry::Grid(_) => Some(DeviceKind::Grid),
             DeviceEntry::MidiSynth(_) => Some(DeviceKind::MidiSynth),
+            DeviceEntry::MidiController(_) => Some(DeviceKind::MidiController),
             DeviceEntry::Gamepad(_) => Some(DeviceKind::Gamepad),
             DeviceEntry::AudioOutput(_) | DeviceEntry::AudioInput(_) => None,
         }
@@ -116,16 +129,17 @@ impl DeviceEntry {
                     .unwrap_or_else(|| self.grid_model().map_or("", GridModel::port)),
             ),
             DeviceEntry::MidiSynth(synth) => synth.port.as_deref(),
+            DeviceEntry::MidiController(controller) => Some(&controller.port),
             DeviceEntry::Gamepad(device)
             | DeviceEntry::AudioOutput(device)
             | DeviceEntry::AudioInput(device) => device.device.as_deref(),
         }
     }
 
-    /// The same device, recognised by `name`, part of what the system
+    /// The same device, recognised by `found`, part of what the system
     /// calls the one to use in its place.
-    pub fn found_as(&self, name: &str) -> DeviceEntry {
-        let name = Some(name.to_string());
+    pub fn found_as(&self, found: &str) -> DeviceEntry {
+        let name = Some(found.to_string());
         match self {
             DeviceEntry::Grid(grid) => DeviceEntry::Grid(GridEntry {
                 model: grid.model.clone(),
@@ -135,6 +149,9 @@ impl DeviceEntry {
                 port: name,
                 virtual_port: None,
             }),
+            DeviceEntry::MidiController(_) => {
+                DeviceEntry::MidiController(ControllerEntry { port: found.into() })
+            }
             DeviceEntry::Gamepad(_) => DeviceEntry::Gamepad(SystemDevice { device: name }),
             DeviceEntry::AudioOutput(_) => DeviceEntry::AudioOutput(SystemDevice { device: name }),
             DeviceEntry::AudioInput(_) => DeviceEntry::AudioInput(SystemDevice { device: name }),
@@ -181,6 +198,9 @@ impl DeviceEntry {
             {
                 Err("a midi-synth has a port or a virtual port, one of the two".into())
             }
+            DeviceEntry::MidiController(controller) if controller.port.is_empty() => {
+                Err("a midi-controller has a port: part of the name of its MIDI port".into())
+            }
             _ => Ok(()),
         }
     }
@@ -201,6 +221,7 @@ impl fmt::Display for DeviceEntry {
             DeviceEntry::MidiSynth(synth) => {
                 write!(f, "port {:?}", synth.port.as_deref().unwrap_or_default())
             }
+            DeviceEntry::MidiController(controller) => write!(f, "port {:?}", controller.port),
             DeviceEntry::Gamepad(SystemDevice { device: None }) => f.write_str("any gamepad"),
             DeviceEntry::AudioOutput(SystemDevice { device: None })
             | DeviceEntry::AudioInput(SystemDevice { device: None }) => {
@@ -381,6 +402,9 @@ devices:
   soft:
     kind: midi-synth
     virtual: trama synth
+  keys:
+    kind: midi-controller
+    port: My Keys
   joy:
     kind: gamepad
 ";
@@ -392,7 +416,7 @@ devices:
         let names: Vec<_> = gear.devices().map(|(id, _)| id.to_string()).collect();
         assert_eq!(
             names,
-            ["pads", "mono", "soft", "joy"],
+            ["pads", "mono", "soft", "keys", "joy"],
             "the sound card aside"
         );
         assert_eq!(
@@ -406,6 +430,14 @@ devices:
         assert_eq!(
             gear.get("pads").and_then(DeviceEntry::looks_for),
             Some(GridModel::LaunchpadX.port())
+        );
+        assert_eq!(
+            gear.get("keys").and_then(DeviceEntry::looks_for),
+            Some("My Keys")
+        );
+        assert_eq!(
+            gear.get("keys").and_then(DeviceEntry::kind),
+            Some(DeviceKind::MidiController)
         );
         assert_eq!(Gear::default().to_yaml(), None);
     }
@@ -425,6 +457,10 @@ devices:
                 "device mono: a midi-synth has a port or a virtual port",
             ),
             (
+                "  keys:\n    kind: midi-controller\n    port: \"\"\n",
+                "device keys: a midi-controller has a port",
+            ),
+            (
                 "  card:\n    kind: audio-output\n",
                 "device card: an audio-output is called audio-out",
             ),
@@ -438,6 +474,10 @@ devices:
             assert!(error.starts_with(reason), "{error}");
         }
         assert!(read("  joy:\n    kind: gamepad\n    colour: red\n").is_err());
+        assert!(
+            read("  keys:\n    kind: midi-controller\n").is_err(),
+            "a controller names its port"
+        );
         assert!(read("  a:\n    kind: gamepad\n  a:\n    kind: gamepad\n").is_err());
         let newer = Gear::from_yaml("version: 2\n").unwrap_err();
         assert!(newer.contains("newer Trama"), "{newer}");
@@ -448,6 +488,8 @@ devices:
         let mut gear = Gear::from_yaml(SKETCH).unwrap();
         let synth = gear.get("soft").unwrap().found_as("Other Synth");
         assert_eq!(synth.to_string(), "port \"Other Synth\"");
+        let keys = gear.get("keys").unwrap().found_as("Other Keys");
+        assert_eq!(keys.to_string(), "port \"Other Keys\"");
         gear.set("soft", synth).unwrap();
         assert_eq!(gear.entries()[4].0, "soft");
         assert!(
@@ -459,6 +501,6 @@ devices:
         );
         assert!(gear.remove("soft"));
         assert!(!gear.remove("soft"));
-        assert_eq!(gear.devices().count(), 3);
+        assert_eq!(gear.devices().count(), 4);
     }
 }

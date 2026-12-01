@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, select};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
-use trama_core::{Connection, Core, Direction, Output, Point, PortKind, RowButtons, Shape, Zone};
+use trama_core::{
+    Connection, Core, Direction, Keys, Output, Point, PortKind, RowButtons, Shape, Zone,
+};
 use trama_engine::{ClipAudio, ClipChanged, Engine, EngineConfig, EngineController};
 use trama_io::audio::{AudioOutput, InputDevice, OutputDevice};
 use trama_protocol::{
@@ -71,8 +73,9 @@ const AUTOSAVE_EVERY: Duration = Duration::from_secs(1);
 /// How long a save waits for the engine to copy clips out.
 const COPY_TIME: Duration = Duration::from_secs(10);
 
-/// How far a stick or a trigger moves from rest to be learned, so a
-/// gamepad lying on the table is not.
+/// How far a stick, a trigger or a pitch bend wheel moves from rest to be
+/// learned, so a gamepad lying on the table is not. A knob has no rest and
+/// sends nothing unless it is turned, so it is learned as it moves.
 const LEARN_MOVE: f32 = 0.5;
 
 /// What the API asks of the project.
@@ -824,6 +827,7 @@ impl OpenProject {
             module,
             input,
             cell,
+            note,
             action,
         } = request;
         let id = module_id(module)?;
@@ -837,14 +841,19 @@ impl OpenProject {
                 p.name == input && p.direction == Direction::Input && p.kind == PortKind::Control
             })
             .ok_or_else(|| format!("module {id} has no control input \"{input}\""))?;
-        let cell = match (port.shape, cell) {
-            (Shape::One, None) => None,
-            (Shape::One, Some(_)) => {
+        let cell = match (port.shape, cell, note) {
+            (Shape::One, None, None) => None,
+            (Shape::One, Some(_), _) => {
                 return Err(format!(
                     "input \"{input}\" of {id} is one control: it takes no cell"
                 ));
             }
-            (Shape::Grid { rows, columns }, Some(cell))
+            (Shape::One, None, Some(_)) => {
+                return Err(format!(
+                    "input \"{input}\" of {id} is one control: it takes no note"
+                ));
+            }
+            (Shape::Grid { rows, columns }, Some(cell), None)
                 if (1..=rows).contains(&cell.row) && (1..=columns).contains(&cell.column) =>
             {
                 Some(Cell {
@@ -852,10 +861,19 @@ impl OpenProject {
                     column: cell.column - 1,
                 })
             }
-            (Shape::Grid { rows, columns }, _) => {
+            (Shape::Grid { rows, columns }, _, _) => {
                 return Err(format!(
                     "input \"{input}\" of {id} is a grid of {rows} rows and {columns} columns: \
                      it takes a cell inside it, counted from 1"
+                ));
+            }
+            (Shape::Keyboard, None, Some(note)) if *note <= 127 => Some(Cell {
+                row: 0,
+                column: *note,
+            }),
+            (Shape::Keyboard, _, _) => {
+                return Err(format!(
+                    "input \"{input}\" of {id} is a keyboard: it takes a MIDI note, 0 to 127"
                 ));
             }
         };
@@ -1321,8 +1339,11 @@ impl OpenProject {
         match self.learnable(&request) {
             Ok((to, shape)) => {
                 let what = match shape {
-                    Shape::One => "move a control".to_string(),
-                    Shape::Grid { .. } => "press two pads at opposite corners".to_string(),
+                    Shape::One => "move a control",
+                    Shape::Grid { .. } => {
+                        "press two pads at opposite corners, or the first and last keys"
+                    }
+                    Shape::Keyboard => "press a key",
                 };
                 log("learning", format!("{what} to connect it to {to}"));
                 self.learning = Some(Learning {
@@ -1392,7 +1413,9 @@ impl OpenProject {
                 self.held.push((input.device, input.control));
                 true
             }
-            Action::Move { value } => value.abs() >= LEARN_MOVE,
+            Action::Move { value } => {
+                matches!(input.control, Control::Knob { .. }) || value.abs() >= LEARN_MOVE
+            }
             Action::Release => false,
         };
         let Some(learning) = self.learning.as_mut() else {
@@ -1403,6 +1426,13 @@ impl OpenProject {
         }
         let from = match learning.shape {
             Shape::One => Point::control(input.device, input.control),
+            Shape::Keyboard => match input.control {
+                Control::Key { channel, .. } => Point::Keys {
+                    device: input.device,
+                    keys: Keys::all(channel),
+                },
+                _ => return,
+            },
             Shape::Grid { .. } => {
                 let corner = (input.device, input.control);
                 match learning.corner.and_then(|first| span(first, corner)) {
@@ -1410,7 +1440,7 @@ impl OpenProject {
                     None => {
                         if matches!(
                             input.control,
-                            Control::Pad { .. } | Control::RowButton { .. }
+                            Control::Pad { .. } | Control::RowButton { .. } | Control::Key { .. }
                         ) {
                             learning.corner = Some(corner);
                             log("learning", "now the one at the opposite corner");
@@ -1613,9 +1643,10 @@ impl OpenProject {
                     name: p.name.into(),
                     kind: kind_name(p.kind).into(),
                     grid: match p.shape {
-                        Shape::One => None,
                         Shape::Grid { rows, columns } => Some((rows, columns)),
+                        Shape::One | Shape::Keyboard => None,
                     },
+                    keyboard: p.shape == Shape::Keyboard,
                     several: p.several,
                 })
                 .collect()
@@ -1765,8 +1796,8 @@ fn with_transform(
     }
 }
 
-/// The zone of pads, or the buttons beside rows, between two opposite
-/// corners of one device.
+/// The zone of pads, the buttons beside rows, or the range of keys between
+/// two opposite corners of one device.
 fn span(
     (device, first): (DeviceId, Control),
     (other, second): (DeviceId, Control),
@@ -1799,6 +1830,20 @@ fn span(
                 },
             })
         }
+        (
+            Control::Key { channel, note },
+            Control::Key {
+                channel: other_channel,
+                note: other_note,
+            },
+        ) if channel == other_channel => Some(Point::Keys {
+            device,
+            keys: Keys {
+                channel,
+                first: note.min(other_note),
+                last: note.max(other_note),
+            },
+        }),
         _ => None,
     }
 }
@@ -1817,15 +1862,16 @@ mod tests {
     use trama_io::midi::grid::GridModel;
     use trama_io::midi::synth::SynthPort;
     use trama_io::midi::{MidiPorts, port_matches};
-    use trama_protocol::{EnginePatch, Light, MidiOut};
+    use trama_protocol::{Channel, EnginePatch, Light, MidiOut};
 
     use super::super::devices::AudioDevices;
     use super::*;
-    use crate::project::file::{GainEntry, LooperEntry, SequencerEntry, Timing};
-    use crate::project::gear::{DeviceEntry, GridEntry};
+    use crate::project::file::{GainEntry, KeyboardEntry, LooperEntry, SequencerEntry, Timing};
+    use crate::project::gear::{ControllerEntry, DeviceEntry, GridEntry, SynthEntry};
 
-    /// Stands in for the hardware: MIDI ports a test plugs in and out, and
-    /// grids whose lights it reads.
+    /// Stands in for the hardware: MIDI ports a test plugs in and out, each
+    /// with an input and an output side, grids whose lights it reads, and
+    /// the MIDI controllers it listens to.
     #[derive(Clone, Default)]
     struct Fake(Rc<RefCell<FakeGear>>);
 
@@ -1834,6 +1880,8 @@ mod tests {
         ports: Vec<String>,
         /// The grids open, with the port each is on and what it was lit.
         grids: Vec<(DeviceId, String, Receiver<Notification>)>,
+        /// The controllers open, with the port each listens to.
+        controllers: Vec<(DeviceId, String)>,
     }
 
     impl Fake {
@@ -1896,6 +1944,22 @@ mod tests {
             self.0.borrow_mut().grids.retain(|(id, _, _)| *id != device);
         }
 
+        fn open_controller(&mut self, device: DeviceId, port: &str) -> Result<String, String> {
+            let mut gear = self.0.borrow_mut();
+            if !gear.ports.iter().any(|p| p == port) {
+                return Err("no such port".into());
+            }
+            gear.controllers.push((device, port.into()));
+            Ok(port.into())
+        }
+
+        fn close_controller(&mut self, device: DeviceId) {
+            self.0
+                .borrow_mut()
+                .controllers
+                .retain(|(id, _)| *id != device);
+        }
+
         fn open_synth(&mut self, _: DeviceId, port: &SynthPort) -> Result<String, String> {
             match port {
                 SynthPort::Named(name) | SynthPort::Virtual(name) => Ok(name.clone()),
@@ -1916,6 +1980,7 @@ mod tests {
             module: "clock".into(),
             input: "tempo".into(),
             cell: None,
+            note: None,
             action: api::Action::Move { value },
         }
     }
@@ -1925,6 +1990,7 @@ mod tests {
             module: module.into(),
             input: input.into(),
             cell: cell.map(|(row, column)| api::Cell { row, column }),
+            note: None,
             action: api::Action::Press { velocity: 1.0 },
         }
     }
@@ -2459,5 +2525,238 @@ mod tests {
             learned(&mut answer),
             Some(Err(bad("nothing moved in 30 seconds")))
         );
+    }
+
+    /// What a MIDI controller called `keys` did, as its adapter says it.
+    fn on_keys(control: Control, action: Action) -> DeviceEvent {
+        DeviceEvent::Input(Input {
+            device: device("keys"),
+            control,
+            action,
+        })
+    }
+
+    fn use_device(project: &mut OpenProject, name: &str, device: DeviceEntry) {
+        project
+            .use_device(&UseRequest {
+                name: name.into(),
+                device,
+                discard: false,
+            })
+            .unwrap();
+    }
+
+    fn connected(project: &OpenProject, name: &str) -> Option<String> {
+        project.devices.info(device(name)).unwrap().connected
+    }
+
+    #[test]
+    fn a_midi_controller_listens_to_an_input_a_synth_may_share() {
+        let data = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.plug("Synth Keys");
+        fake.plug("trama synth");
+        let mut project = scratch_with(data.path(), &fake);
+        let controller =
+            |port: &str| DeviceEntry::MidiController(ControllerEntry { port: port.into() });
+        let synth = |port: &str| {
+            DeviceEntry::MidiSynth(SynthEntry {
+                port: Some(port.into()),
+                virtual_port: None,
+            })
+        };
+        use_device(
+            &mut project,
+            "soft",
+            DeviceEntry::MidiSynth(SynthEntry {
+                port: None,
+                virtual_port: Some("trama synth".into()),
+            }),
+        );
+        use_device(&mut project, "keys", controller("Synth Keys"));
+        use_device(&mut project, "mono", synth("Synth Keys"));
+        use_device(&mut project, "ghost", controller("synth"));
+        assert_eq!(connected(&project, "keys").as_deref(), Some("Synth Keys"));
+        assert_eq!(
+            connected(&project, "mono").as_deref(),
+            Some("Synth Keys"),
+            "its output is free"
+        );
+        assert_eq!(
+            connected(&project, "ghost"),
+            None,
+            "Trama's own port is not a controller, and the other is taken"
+        );
+        let others = project.devices.others();
+        assert!(
+            !others.iter().any(|o| o.kind == "midi-controller"),
+            "{others:?}"
+        );
+
+        // Its keys play a keyboard, which plays the synth.
+        project
+            .add(&AddRequest {
+                name: "kb".into(),
+                module: ModuleEntry::Keyboard(KeyboardEntry { channel: 2 }),
+            })
+            .unwrap();
+        for (from, to) in [("keys.keys:1", "kb.keys"), ("kb.notes", "mono.midi")] {
+            project
+                .connect(&ConnectRequest {
+                    from: from.into(),
+                    to: to.into(),
+                    map: None,
+                    curve: None,
+                    lights: true,
+                })
+                .unwrap();
+        }
+        let key = Control::Key {
+            channel: Channel::ONE,
+            note: 60,
+        };
+        let out = project.core.handle_input(&Input {
+            device: device("keys"),
+            control: key,
+            action: PRESS,
+        });
+        assert!(
+            out.iter().any(|o| matches!(
+                o,
+                Output::Notify(Notification::Midi {
+                    message: trama_protocol::MidiMessage::NoteOn { note: 60, .. },
+                    ..
+                })
+            )),
+            "{out:?}"
+        );
+
+        // Unplugged, it is missing; plugged in again, it listens again.
+        fake.unplug("Synth Keys");
+        project.next_check = Instant::now();
+        project.tick();
+        assert_eq!(connected(&project, "keys"), None);
+        fake.plug("Synth Keys");
+        project.next_check = Instant::now();
+        project.tick();
+        assert_eq!(connected(&project, "keys").as_deref(), Some("Synth Keys"));
+        assert_eq!(fake.0.borrow().controllers.len(), 1);
+    }
+
+    #[test]
+    fn learning_takes_a_knob_as_it_turns_and_keys_by_their_ends() {
+        let data = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.plug("My Keys");
+        let mut project = scratch_with(data.path(), &fake);
+        use_device(
+            &mut project,
+            "keys",
+            DeviceEntry::MidiController(ControllerEntry {
+                port: "My Keys".into(),
+            }),
+        );
+        for (name, module) in [
+            ("kb", ModuleEntry::Keyboard(KeyboardEntry::default())),
+            (
+                "loops",
+                ModuleEntry::Looper(LooperEntry {
+                    scenes: 4,
+                    seconds: 1,
+                    ..LooperEntry::default()
+                }),
+            ),
+        ] {
+            project
+                .add(&AddRequest {
+                    name: name.into(),
+                    module,
+                })
+                .unwrap();
+        }
+        let learn = |project: &mut OpenProject, to: &str| {
+            let (reply, answer) = oneshot::channel();
+            let request = LearnRequest {
+                to: to.into(),
+                map: (to == "clock.tempo").then(|| "0..1:60..180".into()),
+                curve: None,
+                lights: true,
+            };
+            project.learn(request, reply);
+            answer
+        };
+        let learned = |answer: &mut oneshot::Receiver<Result<Connections, Refusal>>| {
+            answer
+                .try_recv()
+                .ok()
+                .map(|made| made.map(|m| m.connections))
+        };
+        let channel = Channel::from_number(2).unwrap();
+        let key = |note| Control::Key { channel, note };
+        let knob = Control::Knob {
+            channel,
+            number: 74,
+        };
+
+        // A knob near the bottom, barely turned.
+        let mut answer = learn(&mut project, "clock.tempo");
+        project.device_event(on_keys(knob, Action::Move { value: 0.1 }));
+        assert_eq!(
+            learned(&mut answer),
+            Some(Ok(vec![
+                "keys.knob:2,74 -> clock.tempo, map 0..1:60..180".to_string()
+            ]))
+        );
+
+        // A keyboard: one key, for every key of its channel.
+        let mut answer = learn(&mut project, "kb.keys");
+        project.device_event(on_keys(knob, Action::Move { value: 0.2 }));
+        assert_eq!(learned(&mut answer), None, "a knob is not a key");
+        project.device_event(on_keys(key(64), PRESS));
+        assert_eq!(
+            learned(&mut answer),
+            Some(Ok(vec!["keys.keys:2 -> kb.keys".to_string()]))
+        );
+
+        // A column: the first and last keys.
+        let mut answer = learn(&mut project, "loops.scenes");
+        project.device_event(on_keys(key(39), PRESS));
+        assert_eq!(learned(&mut answer), None);
+        project.device_event(on_keys(key(36), PRESS));
+        assert_eq!(
+            learned(&mut answer),
+            Some(Ok(vec!["keys.keys:2,36-39 -> loops.scenes".to_string()]))
+        );
+    }
+
+    #[test]
+    fn a_keyboard_input_is_pressed_by_its_note() {
+        let data = tempfile::tempdir().unwrap();
+        let mut project = scratch(data.path());
+        project
+            .add(&AddRequest {
+                name: "kb".into(),
+                module: ModuleEntry::Keyboard(KeyboardEntry::default()),
+            })
+            .unwrap();
+        let key = |cell: Option<api::Cell>, note: Option<u8>| ControlRequest {
+            module: "kb".into(),
+            input: "keys".into(),
+            cell,
+            note,
+            action: api::Action::Press { velocity: 1.0 },
+        };
+        assert!(project.command(&key(None, Some(60))).is_ok());
+        for wrong in [
+            key(None, Some(128)),
+            key(None, None),
+            key(Some(api::Cell { row: 1, column: 1 }), None),
+        ] {
+            let error = project.command(&wrong).unwrap_err();
+            assert!(error.contains("a keyboard"), "{error}");
+        }
+        let mut tempo = tempo(90.0);
+        tempo.note = Some(60);
+        assert!(project.command(&tempo).is_err());
     }
 }

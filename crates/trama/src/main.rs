@@ -117,11 +117,12 @@ enum Command {
     },
     /// A module's inputs and outputs.
     Ports { module: String },
-    /// Connect a control, a zone of pads or an output to an input, such as
-    /// `trama connect controller.pads:1-4,1-8 seq.grid`. Controls also get
-    /// the input's light back.
+    /// Connect a control, a zone of pads, a range of keys or an output to an
+    /// input, such as `trama connect controller.pads:1-4,1-8 seq.grid`.
+    /// Controls with lights also get the input's light back.
     Connect {
-        /// What produces: a control, a zone of pads, an output.
+        /// What produces: a control, a zone of pads, a range of keys, an
+        /// output.
         #[arg(required_unless_present = "learn")]
         from: Option<String>,
         /// What receives.
@@ -129,7 +130,9 @@ enum Command {
         to: Option<String>,
         /// Wait for a control of a device of the project to move, and
         /// connect it to this input. For an input shaped like a grid, press
-        /// two pads, or two buttons beside rows, at opposite corners.
+        /// two pads, or two buttons beside rows, at opposite corners, or the
+        /// first and last of a range of keys; for one shaped like a
+        /// keyboard, a key, which connects every key of its channel.
         #[arg(long, value_name = "INPUT", conflicts_with_all = ["from", "to"])]
         learn: Option<String>,
         /// The range the control sends and the range the input takes:
@@ -154,7 +157,8 @@ enum Command {
     Connections,
     /// Press and release a module's input, as a button would, such as
     /// `trama press clock.play`. An input shaped like a grid takes a cell,
-    /// counted from 1 from the bottom-left: `sequencer.grid:3,1`.
+    /// counted from 1 from the bottom-left: `sequencer.grid:3,1`; one shaped
+    /// like a keyboard takes a MIDI note, 0 to 127: `kb.keys:60`.
     Press { input: String },
     /// Give a module's input a value, as a knob would, in the input's own
     /// range: decibels for a gain's `level`, BPM for a clock's `tempo`.

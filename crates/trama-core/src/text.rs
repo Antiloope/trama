@@ -10,20 +10,25 @@
 //! | `controller.pads:1-4,1-8`    | a zone: the pads of rows 1 to 4, columns 1 to 8 |
 //! | `controller.row_button:5`    | the button beside row 5                     |
 //! | `controller.row_buttons:5-8` | the buttons beside rows 5 to 8              |
+//! | `keys.key:1,60`              | key 60 on MIDI channel 1                    |
+//! | `keys.keys:1,36-59`          | keys 36 to 59 on channel 1; `keys.keys:1` is every key |
+//! | `keys.knob:1,74`             | control change 74 on channel 1              |
+//! | `keys.bend:1`                | the pitch bend wheel on channel 1           |
 //! | `synth.midi`                 | a device's MIDI input                       |
 //! | `audio-in.1`, `audio-out.2`  | channels of the sound card                  |
 //! | `seq.grid`                   | an input or an output of a module           |
 //!
 //! People count from 1, so rows, columns and channels do here, from the
-//! bottom-left; a [`Point`] counts from 0. A connection is written
-//! `from -> to`, and the map of a transform `0..1:60..180`. None of it is
-//! special to a shell, so it is typed without quotes.
+//! bottom-left; a [`Point`] counts from 0. Notes and control numbers are
+//! MIDI's own, 0 to 127, as every manual prints them. A connection is
+//! written `from -> to`, and the map of a transform `0..1:60..180`. None of
+//! it is special to a shell, so it is typed without quotes.
 
 use std::fmt;
 
-use trama_protocol::{Control, DeviceId, ModuleId, Name};
+use trama_protocol::{Channel, Control, DeviceId, ModuleId, Name};
 
-use crate::patch::{Curve, Point, RowButtons, Transform, Zone};
+use crate::patch::{Curve, Keys, Point, RowButtons, Transform, Zone};
 
 /// Names that are neither devices nor modules: they are the sound card's
 /// channels.
@@ -71,7 +76,7 @@ pub(crate) enum Parsed<'a> {
 }
 
 const POINT: &str = "a point is a name, a dot and what it names, such as seq.grid, \
-                     controller.south, controller.pad:1,1 or audio-out.1";
+                     controller.south, controller.pad:1,1, keys.key:1,60 or audio-out.1";
 
 /// Reads the text of a point.
 pub(crate) fn parse(text: &str) -> Result<Parsed<'_>, TextError> {
@@ -149,13 +154,80 @@ pub(crate) fn parse(text: &str) -> Result<Parsed<'_>, TextError> {
                 rows: RowButtons { row, count },
             }
         }
+        "key" => {
+            let (channel, note) = channel_and_number(place).ok_or_else(|| {
+                syntax("a key is its MIDI channel, from 1, and its note, 0 to 127: key:1,60")
+            })?;
+            Point::control(device, Control::Key { channel, note })
+        }
+        "knob" => {
+            let (channel, number) = channel_and_number(place).ok_or_else(|| {
+                syntax(
+                    "a knob is its MIDI channel, from 1, and its control number, 0 to 127: \
+                     knob:1,74",
+                )
+            })?;
+            Point::control(device, Control::Knob { channel, number })
+        }
+        "bend" => {
+            let channel = midi_channel(place)
+                .ok_or_else(|| syntax("a pitch bend wheel is its MIDI channel, from 1: bend:1"))?;
+            Point::control(device, Control::Bend { channel })
+        }
+        "keys" => Point::Keys {
+            device,
+            keys: keys(place).ok_or_else(|| {
+                syntax(
+                    "keys are their MIDI channel, from 1, and their notes, 0 to 127: keys:1 for \
+                     every key, keys:1,36-59 for some",
+                )
+            })?,
+        },
         _ => {
             return Err(syntax(
-                "what follows a name and a colon is pad, pads, row_button or row_buttons",
+                "what follows a name and a colon is pad, pads, row_button, row_buttons, key, \
+                 keys, knob or bend",
             ));
         }
     };
     Ok(Parsed::Point(point))
+}
+
+/// A MIDI channel, from 1 to 16.
+fn midi_channel(text: &str) -> Option<Channel> {
+    Channel::from_number(text.parse().ok()?)
+}
+
+/// A MIDI note or control number, 0 to 127.
+fn midi_number(text: &str) -> Option<u8> {
+    text.parse().ok().filter(|n| *n <= 127)
+}
+
+/// `1,60`: a channel and a note or control number.
+fn channel_and_number(text: &str) -> Option<(Channel, u8)> {
+    let (channel, number) = text.split_once(',')?;
+    Some((midi_channel(channel)?, midi_number(number)?))
+}
+
+/// `1`, `1,60` or `1,36-59`: a channel, and every key, one, or a range.
+fn keys(text: &str) -> Option<Keys> {
+    let Some((channel, notes)) = text.split_once(',') else {
+        return Some(Keys::all(midi_channel(text)?));
+    };
+    let channel = midi_channel(channel)?;
+    let (first, last) = match notes.split_once('-') {
+        Some((first, last)) => (midi_number(first)?, midi_number(last)?),
+        None => {
+            let note = midi_number(notes)?;
+            (note, note)
+        }
+    };
+    let keys = Keys {
+        channel,
+        first,
+        last,
+    };
+    keys.count().map(|_| keys)
 }
 
 /// A number counted from 1, as the 0-based number it is.
@@ -228,6 +300,11 @@ impl fmt::Display for ControlText {
                 write!(f, "pad:{},{}", u16::from(row) + 1, u16::from(column) + 1)
             }
             Control::RowButton { row } => write!(f, "row_button:{}", u16::from(row) + 1),
+            Control::Key { channel, note } => write!(f, "key:{},{note}", channel.number()),
+            Control::Knob { channel, number } => {
+                write!(f, "knob:{},{number}", channel.number())
+            }
+            Control::Bend { channel } => write!(f, "bend:{}", channel.number()),
             Control::Named(name) => write!(f, "{name}"),
         }
     }
@@ -272,11 +349,40 @@ mod tests {
             "controller.row_button:5",
             "controller.row_buttons:5-8",
             "controller.row_buttons:1",
+            "keys.key:1,60",
+            "keys.key:16,0",
+            "keys.knob:2,74",
+            "keys.bend:1",
+            "keys.keys:1",
+            "keys.keys:3,60",
+            "keys.keys:1,36-59",
             "audio-in.1",
             "audio-out.12",
         ] {
             assert_eq!(point(text).to_string(), text);
         }
+    }
+
+    #[test]
+    fn midi_numbers_are_midi_s_own_and_channels_count_from_one() {
+        let keys = DeviceId::new("keys").unwrap();
+        let channel = Channel::from_number(2).unwrap();
+        assert_eq!(
+            point("keys.key:2,60"),
+            Point::control(keys, Control::Key { channel, note: 60 })
+        );
+        assert_eq!(
+            point("keys.knob:2,0"),
+            Point::control(keys, Control::Knob { channel, number: 0 })
+        );
+        assert_eq!(
+            point("keys.keys:2,0-127"),
+            Point::Keys {
+                device: keys,
+                keys: Keys::all(channel)
+            }
+        );
+        assert_eq!(point("keys.keys:2,0-127").to_string(), "keys.keys:2");
     }
 
     #[test]
@@ -321,6 +427,14 @@ mod tests {
             "controller.pad:1",
             "controller.pads:4-1,1",
             "controller.knob:1",
+            "keys.key:0,60",
+            "keys.key:17,60",
+            "keys.key:1,128",
+            "keys.key:1",
+            "keys.bend:1,1",
+            "keys.keys:1,60-36",
+            "keys.keys:1,60-128",
+            "keys.keys:0",
         ] {
             assert!(
                 matches!(parse(text), Err(TextError::Syntax { .. })),

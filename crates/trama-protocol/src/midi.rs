@@ -164,6 +164,58 @@ impl MidiMessage {
             _ => None,
         }
     }
+
+    /// Reads every message in `bytes`, which may hold several one after
+    /// the other, as a CoreMIDI packet does, and may leave out a status
+    /// byte that repeats (running status). What [`MidiMessage::parse`]
+    /// does not use is skipped, system exclusive messages included.
+    pub fn parse_all(bytes: &[u8]) -> impl Iterator<Item = MidiMessage> + '_ {
+        let mut rest = bytes;
+        let mut running = None;
+        std::iter::from_fn(move || {
+            loop {
+                let (&first, after) = rest.split_first()?;
+                let status = if first >= 0x80 {
+                    rest = after;
+                    // Real-time messages may come between any two others
+                    // and leave the running status as it was.
+                    if first < 0xF8 {
+                        running = (first < 0xF0).then_some(first);
+                    }
+                    first
+                } else if let Some(status) = running {
+                    status
+                } else {
+                    rest = after;
+                    continue;
+                };
+                if status == 0xF0 {
+                    let end = rest.iter().position(|&b| b >= 0x80).unwrap_or(rest.len());
+                    rest = &rest[end..];
+                    continue;
+                }
+                let length = data_length(status);
+                let data = rest.iter().take(length).take_while(|&&b| b < 0x80).count();
+                let mut message = [status, 0, 0];
+                message[1..=data].copy_from_slice(&rest[..data]);
+                rest = &rest[data..];
+                if data == length {
+                    if let Some(message) = MidiMessage::parse(&message[..=data]) {
+                        return Some(message);
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// How many data bytes follow `status`.
+fn data_length(status: u8) -> usize {
+    match status {
+        0xC0..=0xDF | 0xF1 | 0xF3 => 1,
+        0x80..=0xEF | 0xF2 => 2,
+        _ => 0,
+    }
 }
 
 /// The bytes of one MIDI message (1 to 3), without allocating.
@@ -283,6 +335,51 @@ mod tests {
                 velocity: 0
             })
         );
+    }
+
+    #[test]
+    fn parse_all_reads_every_message_of_a_packet() {
+        let note = |note, velocity| MidiMessage::NoteOn {
+            channel: CH1,
+            note,
+            velocity,
+        };
+        let all = |bytes: &[u8]| MidiMessage::parse_all(bytes).collect::<Vec<_>>();
+        assert_eq!(
+            all(&[0x90, 60, 100, 0xB0, 74, 3]),
+            [
+                note(60, 100),
+                MidiMessage::ControlChange {
+                    channel: CH1,
+                    controller: 74,
+                    value: 3
+                }
+            ]
+        );
+        assert_eq!(
+            all(&[0x90, 60, 100, 64, 90, 60, 0]),
+            [
+                note(60, 100),
+                note(64, 90),
+                MidiMessage::NoteOff {
+                    channel: CH1,
+                    note: 60,
+                    velocity: 0
+                }
+            ],
+            "running status"
+        );
+        assert_eq!(
+            all(&[0x90, 60, 0xF8, 0x90, 62, 1]),
+            [MidiMessage::Clock, note(62, 1)],
+            "a message cut short is dropped, and real-time bytes are read"
+        );
+        assert_eq!(
+            all(&[0xF0, 0x7E, 0x00, 0x7F, 0xF7, 0x90, 61, 2]),
+            [note(61, 2)],
+            "system exclusive is skipped"
+        );
+        assert_eq!(all(&[60, 100, 0xA0, 60, 10]), [], "nothing Trama uses");
     }
 
     #[test]
