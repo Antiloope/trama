@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama::api::{
-    Action, AddRequest, CHANGES_PATH, Cell, Change, ConnectRequest, ControlRequest, DeviceInfo,
-    DisconnectRequest, Event, LoadRequest, ModuleInfo, Note, Project, RemoveRequest,
-    ReplaceRequest, STATUS_PATH, SavePresetRequest, SaveRequest, Status, UnloadRequest,
-    UsePresetRequest, UseRequest,
+    Action, AddRequest, CHANGES_PATH, Cell, Change, ChopRequest, ConnectRequest, ControlRequest,
+    DeviceInfo, DisconnectRequest, Event, ImportRequest, LoadRequest, ModuleInfo, Note, PadSample,
+    Project, RemoveRequest, ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest,
+    SavePresetRequest, SaveRequest, Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use trama::client::{Client, Unsaved};
-use trama::project::file::{GainEntry, ModuleEntry, SequencerEntry};
+use trama::project::file::{GainEntry, ModuleEntry, SamplerEntry, SequencerEntry};
 use trama::project::gear::{DeviceEntry, GridEntry, SynthEntry, SystemDevice};
 use trama::server::{AudioOptions, Server, ServerConfig, StartError};
 use trama::user_data::{Running, UserData};
@@ -1032,4 +1032,99 @@ fn presets_are_saved_listed_and_given_to_modules() {
             .to_string()
             .contains("no preset")
     );
+}
+
+#[test]
+fn samples_are_imported_and_put_on_pads_through_the_api() {
+    let running = start();
+    let port = running.server.port();
+    let client = Client::at(port);
+    let drive = running._folder.path().join("drive");
+    std::fs::create_dir_all(drive.join("kicks")).unwrap();
+    std::fs::write(drive.join("notes.txt"), "not audio").unwrap();
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(drive.join("kicks/808.wav"), spec).unwrap();
+    for i in 0..9600 {
+        writer.write_sample((i % 200) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut socket = watch(port);
+    snapshot(&mut socket);
+
+    let relative = ImportRequest {
+        paths: vec!["drive".into()],
+    };
+    assert!(client.import(&relative).is_err());
+    let reply = client
+        .import(&ImportRequest {
+            paths: vec![drive.display().to_string()],
+        })
+        .unwrap();
+    assert_eq!(reply.samples.len(), 1);
+    assert!(reply.skipped.is_empty(), "{:?}", reply.skipped);
+    let file = "drive/kicks/808.wav";
+    assert_eq!(reply.samples[0].file, file);
+    assert_eq!(reply.samples[0].frames, 4800);
+    wait_for(&mut socket, |e| {
+        matches!(e, Event::Change(Change::SampleAdded(_)))
+    });
+    assert_eq!(client.samples().unwrap().samples, reply.samples);
+
+    client
+        .add(&AddRequest {
+            name: "drums".into(),
+            module: ModuleEntry::Sampler(SamplerEntry::default()),
+        })
+        .unwrap();
+    client
+        .sample(&SampleRequest {
+            module: "drums".into(),
+            pad: Some(2),
+            file: Some(file.into()),
+            start: None,
+            end: None,
+        })
+        .unwrap();
+    let held = Change::Pad {
+        module: "drums".into(),
+        pad: 2,
+        sample: Some(PadSample {
+            file: file.into(),
+            start: 0,
+            end: None,
+        }),
+    };
+    wait_for(&mut socket, |e| *e == Event::Change(held.clone()));
+    client
+        .chop(&ChopRequest {
+            module: "drums".into(),
+            file: file.into(),
+            slices: Some(2),
+            first: Some(3),
+        })
+        .unwrap();
+    let status = snapshot(&mut watch(port));
+    let pads: Vec<&Change> = status
+        .state
+        .iter()
+        .filter(|c| matches!(c, Change::Pad { .. }))
+        .collect();
+    assert_eq!(pads.len(), 3);
+    assert_eq!(*pads[0], held);
+
+    let error = client
+        .resample(&ResampleRequest {
+            looper: "loops".into(),
+            scene: 1,
+            track: 1,
+            sampler: "drums".into(),
+            pad: Some(1),
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("no looper"), "{error}");
 }

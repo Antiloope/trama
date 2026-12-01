@@ -14,6 +14,7 @@
 //!   writes the user's presets itself;
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
+//! - the reader's, which import samples and decode those samplers play;
 //! - the sound card's audio threads, which run the engine's processor;
 //!   [`AudioOptions`] say how this computer runs them, whatever project
 //!   is open;
@@ -28,6 +29,7 @@ mod devices;
 mod disk;
 mod http;
 mod project;
+mod reader;
 
 use std::fmt;
 use std::fs;
@@ -43,6 +45,7 @@ use crate::presets::Presets;
 use crate::user_data::{LockError, Running, ServerLock, UserData};
 use disk::Disk;
 use project::ToProject;
+use reader::Reader;
 
 pub struct ServerConfig {
     /// 0 picks any free port.
@@ -132,12 +135,13 @@ impl Server {
             .map_err(io_error("writing the port into the lock file"))?;
 
         let disk = Disk::start().map_err(io_error("starting the disk's thread"))?;
+        let reader = Reader::start().map_err(io_error("starting the threads that read samples"))?;
         let (to_project, inbox) = crossbeam_channel::unbounded();
         let (hardware, audio) = (config.hardware, config.audio);
         let scratch = config.user_data.scratch_project();
         let project = thread::Builder::new()
             .name("project".into())
-            .spawn(move || project::run(hardware, audio, scratch, disk, &inbox))
+            .spawn(move || project::run(hardware, audio, scratch, disk, reader, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let presets = Presets::new(config.user_data.presets());

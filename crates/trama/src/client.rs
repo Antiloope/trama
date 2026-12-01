@@ -12,11 +12,13 @@ use serde::de::DeserializeOwned;
 use ureq::Agent;
 
 use crate::api::{
-    ADD_PATH, AUTOSAVE_PATH, AddRequest, AutosaveRequest, CONNECT_PATH, CONNECTIONS_PATH,
-    CONTROL_PATH, ConnectRequest, Connections, ControlRequest, DEVICES_PATH, DISCONNECT_PATH,
-    Devices, DisconnectRequest, ErrorReply, LEARN_PATH, LOAD_PATH, LearnRequest, LoadRequest,
-    PORTS_PATH, PRESETS_PATH, Ports, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH,
-    RemoveRequest, ReplaceRequest, SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH, SavePresetRequest,
+    ADD_PATH, AUTOSAVE_PATH, AddRequest, AutosaveRequest, CHOP_PATH, CONNECT_PATH,
+    CONNECTIONS_PATH, CONTROL_PATH, ChopRequest, ConnectRequest, Connections, ControlRequest,
+    DEVICES_PATH, DISCONNECT_PATH, Devices, DisconnectRequest, ErrorReply, IMPORT_PATH,
+    ImportReply, ImportRequest, LEARN_PATH, LOAD_PATH, LearnRequest, LoadRequest, PORTS_PATH,
+    PRESETS_PATH, Ports, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH, RESAMPLE_PATH,
+    RemoveRequest, ReplaceRequest, ResampleReply, ResampleRequest, SAMPLE_PATH, SAMPLES_PATH,
+    SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH, SampleList, SampleRequest, SavePresetRequest,
     SaveRequest, Status, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH, UnloadRequest, UsePresetRequest,
     UseRequest,
 };
@@ -26,6 +28,10 @@ use crate::user_data::{Running, UserData};
 /// every loop to be copied out of the engine and written, and learning a
 /// connection for a control to move.
 const TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long a client waits for an import, which copies whole folders, a
+/// drive's included.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The running server, as a client sees it.
 pub struct Client {
@@ -166,6 +172,40 @@ impl Client {
 
     pub fn use_preset(&self, request: &UsePresetRequest) -> anyhow::Result<()> {
         self.post(USE_PRESET_PATH, request)
+    }
+
+    /// Copies files and folders into the samples of what is open, and
+    /// answers what was imported and what was left out.
+    pub fn import(&self, request: &ImportRequest) -> anyhow::Result<ImportReply> {
+        let mut response = self
+            .agent
+            .post(self.url(IMPORT_PATH))
+            .config()
+            .timeout_global(Some(IMPORT_TIMEOUT))
+            .build()
+            .send_json(request)
+            .with_context(|| self.unreachable())?;
+        if !response.status().is_success() {
+            return Err(refusal(&mut response));
+        }
+        Ok(response.body_mut().read_json()?)
+    }
+
+    pub fn samples(&self) -> anyhow::Result<SampleList> {
+        self.get(SAMPLES_PATH)
+    }
+
+    pub fn sample(&self, request: &SampleRequest) -> anyhow::Result<()> {
+        self.post(SAMPLE_PATH, request)
+    }
+
+    pub fn chop(&self, request: &ChopRequest) -> anyhow::Result<()> {
+        self.post(CHOP_PATH, request)
+    }
+
+    /// Makes a looper's clip a sample on a pad, and answers its name.
+    pub fn resample(&self, request: &ResampleRequest) -> anyhow::Result<ResampleReply> {
+        self.ask(RESAMPLE_PATH, request)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A project is a folder: `trama.yaml` ([`file`](mod@file)), `gear.yaml`
-//! ([`gear`]) when it uses devices, and in `loops/` a WAV file for each clip
-//! a looper recorded.
+//! ([`gear`]) when it uses devices, in `loops/` a WAV file for each clip
+//! a looper recorded, and in `samples/` the files its samplers play
+//! ([`crate::samples`]).
 //!
 //! Every file is written whole to a temporary file next to it and then
 //! renamed, so a crash or a power cut leaves the old one or the new one,
@@ -11,15 +12,18 @@
 pub mod file;
 pub mod gear;
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use file::{ModuleEntry, ProjectFile};
+use file::{ModuleEntry, ProjectFile, SamplerEntry};
 use gear::Gear;
 use trama_core::Core;
 use trama_engine::ClipAudio;
 use trama_protocol::ModuleId;
+
+use crate::samples::{self, SampleInfo};
 
 /// The file of a project, in its folder.
 pub const FILE: &str = "trama.yaml";
@@ -64,13 +68,17 @@ pub struct Opened {
     /// The recordings of its clips, for the engine. Each names its
     /// looper's node in `core`.
     pub clips: Vec<(ClipKey, ClipAudio)>,
+    /// The samples in its folder, by name.
+    pub samples: BTreeMap<String, SampleInfo>,
     /// What could not be read and was left out.
     pub warnings: Vec<String>,
 }
 
-/// Reads the project in `folder`, and every clip its loopers recorded. A
-/// clip whose file is missing or unreadable is left out, with a warning;
-/// anything else wrong refuses the whole project.
+/// Reads the project in `folder`, every clip its loopers recorded, and
+/// what its samples are. A clip whose file is missing or unreadable is
+/// left out, with a warning, and so is a sample of a pad whose file is not
+/// among them or is shorter than the pad's region; anything else wrong
+/// refuses the whole project.
 pub fn open(folder: &Path) -> Result<Opened, String> {
     let path = file_path(folder);
     let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
@@ -82,8 +90,13 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
     let mut project =
         ProjectFile::from_yaml(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
     let gear = read_gear(folder)?;
-    let mut warnings = Vec::new();
+    let (samples, mut warnings) = samples::scan(folder);
     let mut audio = Vec::new();
+    for (name, entry) in &mut project.modules.0 {
+        if let ModuleEntry::Sampler(sampler) = entry {
+            leave_out_missing(name, sampler, &samples, &mut warnings);
+        }
+    }
     for (name, entry) in &mut project.modules.0 {
         let ModuleEntry::Looper(looper) = entry else {
             continue;
@@ -145,8 +158,50 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
         gear,
         autosave: project.autosave,
         clips,
+        samples,
         warnings,
     })
+}
+
+/// Empties the pads of `sampler`, called `name`, whose file is not among
+/// `samples` or ends before their region, saying so in `warnings`.
+fn leave_out_missing(
+    name: &str,
+    sampler: &mut SamplerEntry,
+    samples: &BTreeMap<String, SampleInfo>,
+    warnings: &mut Vec<String>,
+) {
+    let fits = |file: &str, start: u64, end: Option<u64>| match samples.get(file) {
+        None => Err(format!(
+            "{SAMPLES}/{file} is missing",
+            SAMPLES = samples::SAMPLES
+        )),
+        Some(info) if start >= info.frames || end.is_some_and(|end| end > info.frames) => {
+            Err(format!(
+                "{SAMPLES}/{file} is shorter than its part",
+                SAMPLES = samples::SAMPLES
+            ))
+        }
+        Some(_) => Ok(()),
+    };
+    sampler
+        .pads
+        .retain(|pad| match fits(&pad.file, pad.start, pad.end) {
+            Ok(()) => true,
+            Err(reason) => {
+                warnings.push(format!(
+                    "pad {} of {name}: {reason}; the pad is left empty",
+                    pad.pad
+                ));
+                false
+            }
+        });
+    if let Some(sample) = &sampler.sample {
+        if let Err(reason) = fits(&sample.file, sample.start, sample.end) {
+            warnings.push(format!("{name}: {reason}; it plays nothing"));
+            sampler.sample = None;
+        }
+    }
 }
 
 /// The devices of the project in `folder`: none without a `gear.yaml`.

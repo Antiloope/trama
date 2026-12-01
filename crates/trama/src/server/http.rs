@@ -33,10 +33,11 @@ use serde::Serialize;
 use super::project::{Refusal, Reply, ToProject};
 use super::{StartError, log};
 use crate::api::{
-    self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CONNECT_PATH, CONNECTIONS_PATH, CONTROL_PATH,
-    DEVICES_PATH, DISCONNECT_PATH, ErrorReply, LEARN_PATH, LOAD_PATH, PORTS_PATH, PRESETS_PATH,
-    PresetInfo, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH, SAVE_PATH, SAVE_PRESET_PATH,
-    STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
+    self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
+    CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
+    PORTS_PATH, PRESETS_PATH, PresetInfo, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH,
+    RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH,
+    UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
 use crate::presets::{Preset, Presets};
 
@@ -136,6 +137,11 @@ async fn serve(
         .route(&format!("{PRESETS_PATH}/{{name}}"), get(preset))
         .route(SAVE_PRESET_PATH, post(save_preset))
         .route(USE_PRESET_PATH, post(use_preset))
+        .route(IMPORT_PATH, post(import))
+        .route(SAMPLES_PATH, get(samples))
+        .route(SAMPLE_PATH, post(sample))
+        .route(CHOP_PATH, post(chop))
+        .route(RESAMPLE_PATH, post(resample))
         .route(CHANGES_PATH, get(changes))
         .layer(middleware::from_fn_with_state(
             api.clone(),
@@ -507,6 +513,41 @@ async fn use_preset(
         Some(Err(refusal)) => refused(refusal),
         None => stopping(),
     }
+}
+
+async fn import(
+    State(api): State<Api>,
+    body: Result<Json<api::ImportRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Import).await
+}
+
+async fn samples(State(api): State<Api>) -> Response {
+    match api.ask(ToProject::Samples).await {
+        Some(list) => Json(list).into_response(),
+        None => stopping(),
+    }
+}
+
+async fn sample(
+    State(api): State<Api>,
+    body: Result<Json<api::SampleRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Sample).await
+}
+
+async fn chop(
+    State(api): State<Api>,
+    body: Result<Json<api::ChopRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Chop).await
+}
+
+async fn resample(
+    State(api): State<Api>,
+    body: Result<Json<api::ResampleRequest>, JsonRejection>,
+) -> Response {
+    answered(&api, body, ToProject::Resample).await
 }
 
 async fn changes(State(api): State<Api>, upgrade: WebSocketUpgrade) -> Response {

@@ -12,5 +12,6 @@ pub mod api;
 pub mod client;
 pub mod presets;
 pub mod project;
+pub mod samples;
 pub mod server;
 pub mod user_data;

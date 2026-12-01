@@ -30,6 +30,12 @@
 //! and hands back; to load one, a patch is prepared with it in its looper's
 //! memory.
 //!
+//! A sampler's samples come from outside, apart from the patch: the
+//! controller hands the processor a table of [`Pad`]s, in the same queue as
+//! the patches, and gets the table it replaces back. It keeps every
+//! [`Sample`] it handed over until the processor holds it no more, so the
+//! audio thread never frees one, even when a voice playing it ends.
+//!
 //! The engine knows nothing about sound cards or devices: it is just "audio
 //! in, audio out", and MIDI for devices it knows only by name. That is what
 //! lets tests run it offline.
@@ -40,9 +46,11 @@ mod graph;
 mod looper;
 mod patch;
 mod processor;
+mod sampler;
 mod synth;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use clips::ClipCopy;
 pub use clips::{ClipAudio, ClipChanged};
@@ -51,6 +59,8 @@ use looper::{LooperShape, touched};
 use patch::PreparedPatch;
 pub use processor::EngineProcessor;
 use rtrb::{Consumer, Producer, RingBuffer};
+use sampler::PadTable;
+pub use sampler::{Pad, Sample};
 use trama_protocol::{EngineCommand, EngineEvent, EnginePatch, MidiOut, NodeId};
 
 /// MIDI clock pulses per quarter note, fixed by the MIDI standard.
@@ -84,19 +94,30 @@ pub struct Engine {
 const INBOX_QUEUE: usize = 1024;
 const EVENT_QUEUE: usize = 1024;
 const MIDI_QUEUE: usize = 8192;
-/// How many patches can be on their way to the processor or back. The
-/// controller never sends more, so the processor always has room to hand
-/// the old patch back.
+/// How many patches and tables of pads can be on their way to the
+/// processor or back. The controller never sends more, so the processor
+/// always has room to hand back what they replace.
 const PATCHES_IN_FLIGHT: usize = 8;
 /// How many clips can be on their way to be copied, or back. The
 /// controller keeps the rest waiting.
 const COPIES_IN_FLIGHT: usize = 16;
 
-/// What crosses to the processor, in the order it was sent. A patch is a
-/// pointer, so this stays small and fixed-size.
+/// What crosses to the processor, in the order it was sent. A patch and
+/// pads are pointers, so this stays small and fixed-size.
 pub(crate) enum ToProcessor {
     Command(EngineCommand),
     Patch(Box<PreparedPatch>),
+    /// The pads of the sampler `node` of the running patch.
+    Pads {
+        node: NodeId,
+        pads: Box<PadTable>,
+    },
+}
+
+/// What the processor hands back to be freed on the controller's thread.
+pub(crate) enum Retired {
+    Patch(Box<PreparedPatch>),
+    Pads(Box<PadTable>),
 }
 
 impl Engine {
@@ -116,6 +137,7 @@ impl Engine {
                 patches_in_flight: 0,
                 events: event_rx,
                 loopers: Vec::new(),
+                samples: Vec::new(),
                 copies: copies_tx,
                 copied: copied_rx,
                 copies_in_flight: 0,
@@ -133,14 +155,17 @@ impl Engine {
 pub struct EngineController {
     sample_rate: u32,
     inbox: Producer<ToProcessor>,
-    retired: Consumer<Box<PreparedPatch>>,
-    /// Patches sent whose predecessors have not come back yet.
+    retired: Consumer<Retired>,
+    /// Patches and pads sent whose predecessors have not come back yet.
     patches_in_flight: usize,
     events: Consumer<EngineEvent>,
     /// The loopers of the last patch sent. The processor swaps patches in
     /// the order they are sent, so the next patch replaces that one, and
     /// its loopers take over that one's memory instead of allocating.
     loopers: Vec<(NodeId, LooperShape)>,
+    /// Every sample handed to the processor that it may still hold. One
+    /// that nothing else holds is freed here.
+    samples: Vec<Arc<Sample>>,
     copies: Producer<Box<ClipCopy>>,
     copied: Consumer<Box<ClipCopy>>,
     /// Copies sent that have not come back yet.
@@ -159,6 +184,11 @@ struct CopyRequest {
 }
 
 impl EngineController {
+    /// The sample rate it runs at, which samples handed to it must have.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
     /// Queues `command` for the processor. It takes effect at the start of
     /// the next block, after everything sent before it. Gives the command
     /// back if the queue is full.
@@ -202,6 +232,36 @@ impl EngineController {
         let refused = prepared.graph.preload(clips, self.sample_rate);
         self.send_patch(prepared)?;
         Ok(refused)
+    }
+
+    /// Gives the sampler `node` the pads `pads`, by pad from 0, in place of
+    /// those it has, after everything sent before; a sampler that the
+    /// patch running then lacks ignores them. What its voices play rings
+    /// on. Each sample must be at the engine's sample rate.
+    pub fn set_pads(&mut self, node: NodeId, pads: Vec<Option<Pad>>) -> Result<(), EngineError> {
+        self.free_retired_patches();
+        if let Some(pad) = pads
+            .iter()
+            .position(|pad| pad.as_ref().is_some_and(|pad| !pad.is_valid()))
+        {
+            return Err(EngineError::InvalidPad { node, pad });
+        }
+        if self.patches_in_flight >= PATCHES_IN_FLIGHT {
+            return Err(EngineError::QueueFull);
+        }
+        for pad in pads.iter().flatten() {
+            if !self.samples.iter().any(|s| Arc::ptr_eq(s, &pad.sample)) {
+                self.samples.push(Arc::clone(&pad.sample));
+            }
+        }
+        let pads = Box::new(pads);
+        match self.inbox.push(ToProcessor::Pads { node, pads }) {
+            Ok(()) => {
+                self.patches_in_flight += 1;
+                Ok(())
+            }
+            Err(rtrb::PushError::Full(_)) => Err(EngineError::QueueFull),
+        }
     }
 
     fn send_patch(&mut self, prepared: Box<PreparedPatch>) -> Result<(), EngineError> {
@@ -309,9 +369,15 @@ impl EngineController {
     }
 
     fn free_retired_patches(&mut self) {
-        while let Ok(patch) = self.retired.pop() {
-            drop(patch);
+        while let Ok(retired) = self.retired.pop() {
+            match retired {
+                Retired::Patch(patch) => drop(patch),
+                Retired::Pads(pads) => drop(pads),
+            }
             self.patches_in_flight -= 1;
         }
+        // Only this thread hands samples over, so one that only this
+        // thread holds stays that way.
+        self.samples.retain(|sample| Arc::strong_count(sample) > 1);
     }
 }

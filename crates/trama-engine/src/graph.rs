@@ -5,8 +5,8 @@
 //! [`prepare`] checks a [`GraphDescription`] and works out, off the audio
 //! thread, everything running it needs: the order of the nodes, a buffer for
 //! every output jack, the buffers every input jack sums, the memory of each
-//! looper and the voices of each synth. Running a prepared graph never
-//! allocates, locks or blocks.
+//! looper and the voices of each synth and sampler. Running a prepared
+//! graph never allocates, locks or blocks.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -21,6 +21,7 @@ use crate::EngineError;
 use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
 use crate::patch::Outbox;
+use crate::sampler::{PadTable, Sampler};
 use crate::synth::Synth;
 
 /// The most frames a graph runs at once. Longer blocks run in pieces.
@@ -58,6 +59,7 @@ enum Process {
     Gain(GainState),
     Looper(Box<Looper>),
     Synth(Box<Synth>),
+    Sampler(Box<Sampler>),
 }
 
 struct GainState {
@@ -132,7 +134,8 @@ impl PreparedGraph {
     /// starts where it was in `old` and glides to its own level over `ramp`
     /// frames, so swapping graphs does not click; every looper that `old`
     /// also has takes over its memory, loops and all; every synth that
-    /// `old` also has plays on with its voices.
+    /// `old` also has plays on with its voices, and every sampler with its
+    /// samples and voices.
     pub(crate) fn continue_from(&mut self, old: &mut PreparedGraph, ramp: u32) {
         for node in &mut self.nodes {
             match &mut node.process {
@@ -153,6 +156,11 @@ impl PreparedGraph {
                         synth.continue_from(previous);
                     }
                 }
+                Process::Sampler(sampler) => {
+                    if let Some(previous) = old.sampler_mut(node.id) {
+                        sampler.continue_from(previous);
+                    }
+                }
                 _ => {}
             }
         }
@@ -162,9 +170,14 @@ impl PreparedGraph {
     /// `at`. Returns false if the node had no room left for it; a node
     /// that does not take notes, or is not there, ignores it.
     pub(crate) fn play(&mut self, id: NodeId, at: u64, message: MidiMessage) -> bool {
-        match self.synth_mut(id) {
-            Some(synth) => synth.queue(at, message),
-            None => true,
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok();
+        let Some(found) = found else {
+            return true;
+        };
+        match &mut self.nodes[self.by_id[found].1].process {
+            Process::Synth(synth) => synth.queue(at, message),
+            Process::Sampler(sampler) => sampler.queue(at, message),
+            _ => true,
         }
     }
 
@@ -172,7 +185,10 @@ impl PreparedGraph {
     pub(crate) fn takes_notes(&self, id: NodeId) -> bool {
         let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok();
         found.is_some_and(|found| {
-            matches!(self.nodes[self.by_id[found].1].process, Process::Synth(_))
+            matches!(
+                self.nodes[self.by_id[found].1].process,
+                Process::Synth(_) | Process::Sampler(_)
+            )
         })
     }
 
@@ -180,6 +196,31 @@ impl PreparedGraph {
     pub(crate) fn set_synth(&mut self, id: NodeId, param: SynthParam, value: f32) {
         if let Some(synth) = self.synth_mut(id) {
             synth.set(param, value);
+        }
+    }
+
+    /// Sets the level of the sampler `id`. Ignored if there is no such
+    /// sampler.
+    pub(crate) fn set_sampler_level(&mut self, id: NodeId, level: f32) {
+        if let Some(sampler) = self.sampler_mut(id) {
+            sampler.set_level(level);
+        }
+    }
+
+    /// Gives the sampler `id` the pads of `pads`, and gives back through
+    /// `pads` those it had. Leaves `pads` as it is if there is no such
+    /// sampler.
+    pub(crate) fn swap_pads(&mut self, id: NodeId, pads: &mut Box<PadTable>) {
+        if let Some(sampler) = self.sampler_mut(id) {
+            sampler.swap_pads(pads);
+        }
+    }
+
+    fn sampler_mut(&mut self, id: NodeId) -> Option<&mut Sampler> {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        match &mut self.nodes[self.by_id[found].1].process {
+            Process::Sampler(sampler) => Some(sampler),
+            _ => None,
         }
     }
 
@@ -347,6 +388,11 @@ impl PreparedGraph {
                     let out = &mut buffers[node.first_output * MAX_FRAMES..][..len];
                     synth.run(out, moment.piece_start);
                 }
+                Process::Sampler(sampler) => {
+                    let jacks = &mut buffers[node.first_output * MAX_FRAMES..][..2 * MAX_FRAMES];
+                    let (left, right) = jacks.split_at_mut(MAX_FRAMES);
+                    sampler.run(&mut left[..len], &mut right[..len], moment.piece_start);
+                }
                 &mut Process::AudioOutput { channel } if channel < output_channels => {
                     let start = offset * output_channels + channel;
                     let samples = output
@@ -423,6 +469,9 @@ pub(crate) fn prepare(
             }
             NodeKind::Synth(settings) if !settings.is_valid() => {
                 return Err(EngineError::InvalidSynth(node.id));
+            }
+            NodeKind::Sampler(settings) if !settings.is_valid() => {
+                return Err(EngineError::InvalidSampler(node.id));
             }
             NodeKind::Looper {
                 tracks,
@@ -523,6 +572,9 @@ pub(crate) fn prepare(
                 }
                 NodeKind::Synth(settings) => {
                     Process::Synth(Box::new(Synth::new(settings, sample_rate)))
+                }
+                NodeKind::Sampler(settings) => {
+                    Process::Sampler(Box::new(Sampler::new(settings, sample_rate)))
                 }
             },
             inputs: first_jack..input_jacks.len(),

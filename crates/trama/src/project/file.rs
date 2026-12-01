@@ -18,12 +18,14 @@ use trama_core::modules::keyboard::KeyboardSettings;
 use trama_core::modules::looper::{
     LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
 };
+use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
 use trama_core::music::Scale;
 use trama_core::text::{map, parse_map, split_connection};
 use trama_core::{Connection, Core, Curve, MAIN_CLOCK, ModuleState, Transform};
 use trama_protocol::{
-    Channel, FilterMode, MAX_VOICES, ModuleId, SynthParam, SynthSettings, Waveform,
+    Channel, FilterMode, MAX_VOICES, ModuleId, SamplerMode, SamplerPlay, SamplerSettings,
+    SynthParam, SynthSettings, Waveform,
 };
 
 use super::gear::Gear;
@@ -64,6 +66,7 @@ pub enum ModuleEntry {
     Looper(LooperEntry),
     Keyboard(KeyboardEntry),
     Synth(SynthModuleEntry),
+    Sampler(SamplerEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -250,6 +253,168 @@ impl SynthModuleEntry {
     }
 }
 
+/// A sampler: its settings, and what its pads hold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SamplerEntry {
+    pub rows: u8,
+    pub columns: u8,
+    /// The MIDI note of pad 1; in melodic mode, the note that plays the
+    /// sample as it was recorded.
+    pub root: u8,
+    pub mode: Mode,
+    pub play: Play,
+    /// 1 to 16.
+    pub voices: u8,
+    /// Decibels.
+    pub level: f32,
+    /// In pads mode, the pads that hold a sample.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<PadEntry>,
+    /// In melodic mode, the sample every note plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<SampleEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    Pads,
+    Melodic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Play {
+    OneShot,
+    Held,
+}
+
+/// A pad and the sample it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PadEntry {
+    /// From 1, at the bottom-left, along each row, then up.
+    pub pad: u8,
+    /// A path inside `samples/`.
+    pub file: String,
+    /// The first frame it plays, at the file's own sample rate.
+    #[serde(default, skip_serializing_if = "is_zero_frame")]
+    pub start: u64,
+    /// The frame it stops before; without it, the file's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u64>,
+}
+
+/// The sample a melodic sampler plays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampleEntry {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "is_zero_frame")]
+    pub start: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u64>,
+}
+
+fn is_zero_frame(frame: &u64) -> bool {
+    *frame == 0
+}
+
+impl Default for SamplerEntry {
+    fn default() -> SamplerEntry {
+        SamplerEntry::from(&SamplerState::from(SamplerSettings::default()))
+    }
+}
+
+impl From<&SamplerState> for SamplerEntry {
+    fn from(state: &SamplerState) -> SamplerEntry {
+        let settings = state.settings;
+        let melodic = settings.mode == SamplerMode::Melodic;
+        let mut entry = SamplerEntry {
+            rows: settings.rows,
+            columns: settings.columns,
+            root: settings.root,
+            mode: if melodic { Mode::Melodic } else { Mode::Pads },
+            play: match settings.play {
+                SamplerPlay::OneShot => Play::OneShot,
+                SamplerPlay::Held => Play::Held,
+            },
+            voices: settings.voices,
+            level: settings.level,
+            pads: Vec::new(),
+            sample: None,
+        };
+        for PadSample { pad, region } in &state.pads {
+            let Region { file, start, end } = region.clone();
+            if melodic {
+                entry.sample = Some(SampleEntry { file, start, end });
+            } else {
+                entry.pads.push(PadEntry {
+                    pad: pad + 1,
+                    file,
+                    start,
+                    end,
+                });
+            }
+        }
+        entry
+    }
+}
+
+impl SamplerEntry {
+    /// The sampler it describes, or what is wrong with it.
+    pub fn state(&self) -> Result<SamplerState, String> {
+        let settings = SamplerSettings {
+            rows: self.rows,
+            columns: self.columns,
+            root: self.root,
+            mode: match self.mode {
+                Mode::Pads => SamplerMode::Pads,
+                Mode::Melodic => SamplerMode::Melodic,
+            },
+            play: match self.play {
+                Play::OneShot => SamplerPlay::OneShot,
+                Play::Held => SamplerPlay::Held,
+            },
+            voices: self.voices,
+            level: self.level,
+        };
+        if let Some(problem) = settings.problem() {
+            return Err(problem.into());
+        }
+        let mut pads = Vec::new();
+        match (settings.mode, &self.sample) {
+            (SamplerMode::Pads, Some(_)) => {
+                return Err("a sampler of pads holds its samples in pads, not sample".into());
+            }
+            (SamplerMode::Melodic, _) if !self.pads.is_empty() => {
+                return Err("a melodic sampler holds one sample, not pads".into());
+            }
+            (SamplerMode::Melodic, Some(sample)) => pads.push(PadSample {
+                pad: 0,
+                region: Region {
+                    file: sample.file.clone(),
+                    start: sample.start,
+                    end: sample.end,
+                },
+            }),
+            _ => {}
+        }
+        for entry in &self.pads {
+            pads.push(PadSample {
+                pad: entry.pad.checked_sub(1).ok_or("pads count from 1")?,
+                region: Region {
+                    file: entry.file.clone(),
+                    start: entry.start,
+                    end: entry.end,
+                },
+            });
+        }
+        Ok(SamplerState { settings, pads })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LooperEntry {
@@ -399,6 +564,7 @@ impl From<&ModuleState> for ModuleEntry {
                 channel: settings.channel.number(),
             }),
             ModuleState::Synth(settings) => ModuleEntry::Synth(settings.into()),
+            ModuleState::Sampler(state) => ModuleEntry::Sampler(state.into()),
         }
     }
 }
@@ -413,6 +579,7 @@ impl ModuleEntry {
             ModuleEntry::Looper(_) => "looper",
             ModuleEntry::Keyboard(_) => "keyboard",
             ModuleEntry::Synth(_) => "synth",
+            ModuleEntry::Sampler(_) => "sampler",
         }
     }
 
@@ -498,6 +665,7 @@ impl ModuleEntry {
                     .ok_or("the MIDI channel is 1 to 16")?,
             }),
             ModuleEntry::Synth(entry) => ModuleState::Synth(entry.settings()?),
+            ModuleEntry::Sampler(entry) => ModuleState::Sampler(entry.state()?),
         })
     }
 }

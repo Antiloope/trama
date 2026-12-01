@@ -124,6 +124,15 @@ pub enum EngineCommand {
         param: SynthParam,
         value: f32,
     },
+    /// Set the level of the sampler `node` of the running graph to
+    /// `level`, in decibels, kept within
+    /// [`SAMPLER_LEVELS`](crate::SAMPLER_LEVELS). It glides there like a
+    /// gain. Ignored when the graph has no such sampler or `level` is not
+    /// a number.
+    SetSamplerLevel {
+        node: NodeId,
+        level: f32,
+    },
     /// Play `message` on the node `node` of the running graph, which takes
     /// notes, at the start of the next block: a note on or off, the pitch
     /// bend wheel, the modulation wheel (control change 1), the sustain

@@ -23,6 +23,13 @@
 //!   keeps a module's settings as one of the user's, and
 //!   `/api/use-preset` ([`UsePresetRequest`]) gives a preset to a module
 //!   that plays.
+//! - Samples: `POST /api/import` ([`ImportRequest`]) copies files and
+//!   folders into the samples of what is open, and answers an
+//!   [`ImportReply`]; `GET /api/samples` answers a [`SampleList`]. `POST
+//!   /api/sample` ([`SampleRequest`]) puts a sample, or any part of one, on
+//!   a pad of a sampler; `/api/chop` ([`ChopRequest`]) spreads one over its
+//!   pads; `/api/resample` ([`ResampleRequest`]) makes a looper's clip a
+//!   sample on a pad, and answers a [`ResampleReply`].
 //! - The devices: `GET /api/devices` answers [`Devices`], those of the
 //!   project and the others there are; `POST /api/use` ([`UseRequest`])
 //!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
@@ -77,6 +84,11 @@ pub const PORTS_PATH: &str = "/api/ports";
 pub const PRESETS_PATH: &str = "/api/presets";
 pub const SAVE_PRESET_PATH: &str = "/api/save-preset";
 pub const USE_PRESET_PATH: &str = "/api/use-preset";
+pub const IMPORT_PATH: &str = "/api/import";
+pub const SAMPLES_PATH: &str = "/api/samples";
+pub const SAMPLE_PATH: &str = "/api/sample";
+pub const CHOP_PATH: &str = "/api/chop";
+pub const RESAMPLE_PATH: &str = "/api/resample";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
@@ -111,7 +123,8 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInfo {
     pub name: String,
-    /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard` or `synth`.
+    /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard`, `synth` or
+    /// `sampler`.
     pub kind: String,
 }
 
@@ -210,6 +223,26 @@ pub enum Change {
     DeviceRemoved {
         name: String,
     },
+    /// Pad `pad` of sampler `module`, from 1, now holds `sample`, or is
+    /// empty. In melodic mode, pad 1 holds the sample every note plays.
+    Pad {
+        module: String,
+        pad: u8,
+        sample: Option<PadSample>,
+    },
+    /// A sample joined the project's samples.
+    SampleAdded(SampleFile),
+}
+
+/// What a pad of a sampler plays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadSample {
+    /// A sample of the project, by its path inside `samples/`.
+    pub file: String,
+    /// The first frame it plays, at the file's own sample rate.
+    pub start: u64,
+    /// The frame it stops before, or `None` for the file's end.
+    pub end: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +518,96 @@ pub struct UsePresetRequest {
     pub module: String,
 }
 
+/// Copy files, and every audio file in folders, into the samples of what
+/// is open. Each path is absolute.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportReply {
+    /// The samples imported, and those that were there already.
+    pub samples: Vec<SampleFile>,
+    /// The audio files left out.
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub path: String,
+    pub reason: String,
+}
+
+/// A sample of the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleFile {
+    /// Its path inside `samples/`.
+    pub file: String,
+    pub frames: u64,
+    pub sample_rate: u32,
+    /// 1 or 2: of a file with more, the first two are played.
+    pub channels: u8,
+}
+
+/// The project's samples.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleList {
+    pub samples: Vec<SampleFile>,
+}
+
+/// Put `file`, from frame `start` to frame `end`, on pad `pad` of the
+/// sampler `module`, or empty the pad without a `file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleRequest {
+    pub module: String,
+    /// From 1; a melodic sampler takes none, or 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<u8>,
+    /// A sample of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// In frames at the file's own sample rate; from its start by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u64>,
+    /// The frame it stops before; the file's end by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u64>,
+}
+
+/// Spread the sample `file` over the pads of the sampler `module`, in
+/// equal slices, from pad `first`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChopRequest {
+    pub module: String,
+    pub file: String,
+    /// Every pad from `first` on by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slices: Option<u8>,
+    /// From 1, and 1 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u8>,
+}
+
+/// Copy clip `scene`, `track` (from 1) of the looper `looper` into the
+/// project's samples, and put it on pad `pad` of the sampler `sampler`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResampleRequest {
+    pub looper: String,
+    pub scene: u8,
+    pub track: u8,
+    pub sampler: String,
+    /// From 1; a melodic sampler takes none, or 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResampleReply {
+    /// The sample made, by its path inside `samples/`.
+    pub file: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorReply {
     pub error: String,
@@ -683,6 +806,30 @@ pub fn describe_presets(list: &PresetList) -> String {
             "{:<name_width$}  {:<kind_width$}  {whose}",
             preset.name, preset.kind
         );
+    }
+    text
+}
+
+/// What a sample is, in a line: `2.5 s, stereo, 44100 Hz`.
+pub fn describe_sample(sample: &SampleFile) -> String {
+    let seconds = sample.frames as f64 / f64::from(sample.sample_rate.max(1));
+    let channels = if sample.channels == 1 {
+        "mono"
+    } else {
+        "stereo"
+    };
+    format!("{seconds:.2} s, {channels}, {} Hz", sample.sample_rate)
+}
+
+/// What `trama samples` prints.
+pub fn describe_samples(list: &SampleList) -> String {
+    if list.samples.is_empty() {
+        return "The project has no samples: trama import adds some.\n".into();
+    }
+    let width = list.samples.iter().map(|s| s.file.len()).max().unwrap_or(0);
+    let mut text = String::new();
+    for sample in &list.samples {
+        let _ = writeln!(text, "{:<width$}  {}", sample.file, describe_sample(sample));
     }
     text
 }

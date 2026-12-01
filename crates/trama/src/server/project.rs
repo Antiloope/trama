@@ -19,6 +19,11 @@
 //! autosave that happens at most a second after a change, and without it
 //! when a client asks; the scratch project always saves itself.
 //!
+//! Its samples are files in its `samples/` folder, imported at once,
+//! whatever autosave says. The reader's threads ([`super::reader`]) import
+//! them and decode those the samplers' pads hold; each sampler of the
+//! engine gets its pads, decoded, whenever what they hold changes.
+//!
 //! Leaving what is open with changes that would be lost is refused until
 //! the request says to discard them. Leaving the scratch project empties
 //! it.
@@ -26,24 +31,28 @@
 //! A client that does not keep up is dropped rather than waited for, so
 //! no client ever slows the core down.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, select};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
+use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::{
-    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, Output, Point, PortKind, RowButtons,
-    Shape, Zone,
+    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, ModuleState, Output, Point, PortKind,
+    RowButtons, Shape, Zone,
 };
-use trama_engine::{ClipAudio, ClipChanged, Engine, EngineConfig, EngineController};
+use trama_engine::{
+    ClipAudio, ClipChanged, Engine, EngineConfig, EngineController, EngineError, Pad, Sample,
+};
 use trama_io::audio::{AudioOutput, InputDevice, OutputDevice};
 use trama_protocol::{
-    Action, Cell, Command, Control, DeviceId, EngineCommand, EngineEvent, Input, ModuleId,
-    Notification,
+    Action, Cell, Command, Control, DeviceId, EngineCommand, EngineEvent, Input, ModuleId, NodeId,
+    Notification, SamplerMode,
 };
 
 use super::AudioOptions;
@@ -51,15 +60,18 @@ use super::audio_in::InputReport;
 use super::devices::{DeviceEvent, Devices, Happened, Hardware, NoHardware, System};
 use super::disk::{Disk, Job, Report};
 use super::log;
+use super::reader::{self, Reader};
 use crate::api::{
-    self, AddRequest, AutosaveRequest, Change, ConnectRequest, Connections, ControlRequest,
-    DeviceInfo, DisconnectRequest, Event, LEARN_TIME, LearnRequest, LoadRequest, ModuleInfo,
-    PortInfo, Ports, Project, RemoveRequest, ReplaceRequest, SaveRequest, SoundCard, SoundInput,
-    Status, UnloadRequest, UsePresetRequest, UseRequest,
+    self, AddRequest, AutosaveRequest, Change, ChopRequest, ConnectRequest, Connections,
+    ControlRequest, DeviceInfo, DisconnectRequest, Event, ImportReply, ImportRequest, LEARN_TIME,
+    LearnRequest, LoadRequest, ModuleInfo, PortInfo, Ports, Project, RemoveRequest, ReplaceRequest,
+    ResampleReply, ResampleRequest, SampleFile, SampleList, SampleRequest, SaveRequest, Skipped,
+    SoundCard, SoundInput, Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use crate::project::file::{DEFAULT_BPM, ModuleEntry, ProjectFile, transform};
 use crate::project::gear::{AUDIO_IN, AUDIO_OUT, Gear, SystemDevice};
 use crate::project::{self, ClipKey, Opened};
+use crate::samples::{self, SAMPLES, SampleInfo};
 
 /// How often the engine's events are read while a sound card plays.
 const ENGINE_POLL: Duration = Duration::from_millis(1);
@@ -103,6 +115,11 @@ pub(super) enum ToProject {
     Preset(String, Reply<ModuleEntry>),
     /// Give the module of the request the preset's entry.
     UsePreset(UsePresetRequest, ModuleEntry, Reply<()>),
+    Import(ImportRequest, Reply<ImportReply>),
+    Samples(oneshot::Sender<SampleList>),
+    Sample(SampleRequest, Reply<()>),
+    Chop(ChopRequest, Reply<()>),
+    Resample(ResampleRequest, Reply<ResampleReply>),
     Quit,
 }
 
@@ -128,6 +145,7 @@ pub(super) fn run(
     audio: AudioOptions,
     scratch: PathBuf,
     disk: Disk,
+    reader: Reader,
     inbox: &Receiver<ToProject>,
 ) {
     let devices = Devices::new(|events| -> Box<dyn System> {
@@ -137,7 +155,7 @@ pub(super) fn run(
             Box::new(NoHardware)
         }
     });
-    let mut project = OpenProject::start(hardware, audio, scratch, disk, devices);
+    let mut project = OpenProject::start(hardware, audio, scratch, disk, reader, devices);
     project.serve(inbox);
     project.close();
 }
@@ -181,9 +199,44 @@ struct OpenProject {
     files: Files,
     disk: Disk,
     saving: Saving,
+    reader: Reader,
+    /// The samples the samplers' pads hold, decoded at the engine's sample
+    /// rate, or why one could not be.
+    decoded: HashMap<String, Result<Arc<Sample>, String>>,
+    /// The samples the reader is decoding.
+    decoding: BTreeSet<String>,
+    /// What each sampler of the engine was last given, so it gets its
+    /// pads again only when they change.
+    pads_given: HashMap<NodeId, Vec<Option<Given>>>,
+    /// Pads the engine had no room for yet.
+    pads_waiting: bool,
+    /// Counts the projects opened, so a sample decoded for one never
+    /// reaches another.
+    opening: u64,
+    /// Imports under way, by the number they were given.
+    imports: Vec<(u64, Reply<ImportReply>)>,
+    next_import: u64,
+    resamples: Vec<Resample>,
     /// What clients were last told about the project.
     told: Option<Project>,
     next_check: Instant,
+}
+
+/// What a pad was given: a sample, and the frames of it it plays at the
+/// engine's sample rate.
+type Given = (String, usize, usize);
+
+/// A looper's clip on its way to become a sample on a pad.
+struct Resample {
+    clip: ClipKey,
+    /// The sample it becomes.
+    file: String,
+    sampler: ModuleId,
+    /// From 0.
+    pad: u8,
+    /// The disk's mark after the file was handed to it, once it was.
+    mark: Option<u64>,
+    reply: Reply<ResampleReply>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +270,8 @@ struct Files {
     clips: BTreeSet<ClipKey>,
     /// The clips the engine recorded since, with their frames and bars.
     recorded: BTreeMap<ClipKey, (u64, u32)>,
+    /// The samples in the folder, by name.
+    samples: BTreeMap<String, SampleInfo>,
 }
 
 /// Writing what is open.
@@ -243,6 +298,7 @@ impl OpenProject {
         audio_options: AudioOptions,
         scratch: PathBuf,
         disk: Disk,
+        reader: Reader,
         devices: Devices,
     ) -> OpenProject {
         let mut project = OpenProject {
@@ -269,6 +325,15 @@ impl OpenProject {
             files: Files::default(),
             disk,
             saving: Saving::default(),
+            reader,
+            decoded: HashMap::new(),
+            decoding: BTreeSet::new(),
+            pads_given: HashMap::new(),
+            pads_waiting: false,
+            opening: 0,
+            imports: Vec::new(),
+            next_import: 0,
+            resamples: Vec::new(),
             told: None,
             next_check: Instant::now() + AUTOSAVE_EVERY,
         };
@@ -283,10 +348,14 @@ impl OpenProject {
     }
 
     /// The scratch project from its folder. One that cannot be read is
-    /// moved aside, and the scratch project starts empty.
+    /// moved aside, and the scratch project starts empty but for its
+    /// samples.
     fn scratch_as_left(&self) -> Opened {
         if !project::is_project(&self.scratch) {
-            return empty();
+            return Opened {
+                samples: samples::scan(&self.scratch).0,
+                ..empty()
+            };
         }
         match project::open(&self.scratch) {
             Ok(opened) => opened,
@@ -300,6 +369,7 @@ impl OpenProject {
                          and the scratch project starts empty",
                         aside.display()
                     )],
+                    samples: samples::scan(&self.scratch).0,
                     ..empty()
                 }
             }
@@ -388,15 +458,29 @@ impl OpenProject {
             ToProject::Replace(request, reply) => {
                 let _ = reply.send(self.replace(&request));
             }
+            ToProject::Import(request, reply) => self.import(&request, reply),
+            ToProject::Samples(reply) => {
+                let _ = reply.send(self.sample_list());
+            }
+            ToProject::Sample(request, reply) => {
+                let _ = reply.send(self.sample(&request));
+            }
+            ToProject::Chop(request, reply) => {
+                let _ = reply.send(self.chop(&request));
+            }
+            ToProject::Resample(request, reply) => self.resample(&request, reply),
             ToProject::Quit => {}
         }
     }
 
     /// What happens between requests: the engine's events and copies, the
-    /// disk's reports, devices that come and go, and saving what saves
-    /// itself.
+    /// disk's and the reader's reports, devices that come and go, and
+    /// saving what saves itself.
     fn tick(&mut self) {
         self.poll();
+        if self.pads_waiting {
+            self.give_pads();
+        }
         self.tell_latency();
         self.report_input();
         if Instant::now() >= self.next_check {
@@ -482,6 +566,9 @@ impl OpenProject {
         }
         while let Ok(report) = self.disk.reports.try_recv() {
             self.disk_report(report);
+        }
+        while let Ok(report) = self.reader.reports.try_recv() {
+            self.read(report);
         }
     }
 
@@ -623,6 +710,7 @@ impl OpenProject {
             return;
         };
         let key = (looper, track, scene);
+        self.resample_copied(key, copy.as_ref().ok());
         if !self.saving.copying.remove(&key) {
             return;
         }
@@ -646,6 +734,12 @@ impl OpenProject {
                 self.saving.failures.push(error);
             }
             Report::Done(mark) => {
+                if let Some(index) = self.resamples.iter().position(|r| r.mark == Some(mark)) {
+                    let resample = self.resamples.remove(index);
+                    let failures = std::mem::take(&mut self.saving.failures);
+                    self.resampled(resample, failures);
+                    return;
+                }
                 let Some(index) = self.saving.written.iter().position(|(m, _)| *m == mark) else {
                     return;
                 };
@@ -714,7 +808,11 @@ impl OpenProject {
     /// project, whether it is not empty.
     fn unsaved(&self) -> bool {
         match self.folder {
-            None => self.describe() != empty_scratch() || !self.gear.is_empty(),
+            None => {
+                self.describe() != empty_scratch()
+                    || !self.gear.is_empty()
+                    || !self.files.samples.is_empty()
+            }
             Some(_) => {
                 let listed = self.listed_clips();
                 self.describe() != self.files.saved
@@ -773,6 +871,7 @@ impl OpenProject {
                 .state()
                 .into_iter()
                 .filter_map(Change::from_notification)
+                .chain(self.pad_changes())
                 .collect(),
             warnings,
         }
@@ -977,6 +1076,7 @@ impl OpenProject {
             gear: saved_gear,
             autosave,
             clips,
+            samples,
             mut warnings,
         } = opened;
         let gear = gear.unwrap_or_else(|| saved_gear.clone());
@@ -1028,9 +1128,20 @@ impl OpenProject {
             saved_gear: saved_gear.to_yaml(),
             clips: on_disk,
             recorded: BTreeMap::new(),
+            samples,
         };
+        self.opening += 1;
+        self.decoded.clear();
+        self.decoding.clear();
+        self.pads_given.clear();
+        for resample in self.resamples.drain(..) {
+            let _ = resample.reply.send(Err(bad(
+                "another project opened before the clip was copied",
+            )));
+        }
         let out = self.core.start();
         self.dispatch(out);
+        self.give_pads();
         if let Some(folder) = &self.folder {
             log("project", format!("opened {}", folder.display()));
         }
@@ -1081,6 +1192,12 @@ impl OpenProject {
             self.disk.send(Job::Copy {
                 from: project::clip_path(&from, key),
                 to: project::clip_path(&folder, key),
+            });
+        }
+        for name in self.files.samples.keys() {
+            self.disk.send(Job::Copy {
+                from: samples::path(&from, name),
+                to: samples::path(&folder, name),
             });
         }
         if self.folder.is_none() {
@@ -1134,7 +1251,8 @@ impl OpenProject {
     }
 
     /// Module `name`'s entry, as a preset keeps it: without the
-    /// recordings a looper holds, which belong to the project.
+    /// recordings a looper holds or the samples of a sampler, which belong
+    /// to the project.
     fn preset(&self, name: &str) -> Result<ModuleEntry, Refusal> {
         let id = module_id(name).map_err(Refusal::Bad)?;
         if id == MAIN_CLOCK {
@@ -1147,8 +1265,13 @@ impl OpenProject {
             .module_state(id)
             .ok_or_else(|| bad(format!("there is no module called {id}")))?;
         let mut entry = ModuleEntry::from(&state);
-        if let ModuleEntry::Looper(looper) = &mut entry {
-            looper.clips.clear();
+        match &mut entry {
+            ModuleEntry::Looper(looper) => looper.clips.clear(),
+            ModuleEntry::Sampler(sampler) => {
+                sampler.pads.clear();
+                sampler.sample = None;
+            }
+            _ => {}
         }
         Ok(entry)
     }
@@ -1712,6 +1835,7 @@ impl OpenProject {
     /// Sends the engine the new patch, if the core has one, then `outputs`.
     fn dispatch(&mut self, outputs: Vec<Output>) {
         let patch = self.core.take_engine_patch();
+        let patched = patch.is_some();
         if let (Some(patch), Some(engine)) = (patch, self.engine.as_mut()) {
             if let Err(error) = engine.set_patch(&patch) {
                 log("engine", error);
@@ -1734,6 +1858,445 @@ impl OpenProject {
                 },
             }
         }
+        // After the patch, which may have new samplers in it.
+        if patched {
+            self.give_pads();
+        }
+    }
+
+    /// Imports the files and folders of `request` into the samples of
+    /// what is open, on the reader's thread; `reply` gets the answer once
+    /// it is done.
+    fn import(&mut self, request: &ImportRequest, reply: Reply<ImportReply>) {
+        if request.paths.is_empty() {
+            let _ = reply.send(Err(bad("say which files or folders to import")));
+            return;
+        }
+        let paths: Result<Vec<PathBuf>, Refusal> =
+            request.paths.iter().map(|path| absolute(path)).collect();
+        let paths = match paths {
+            Ok(paths) => paths,
+            Err(refusal) => {
+                let _ = reply.send(Err(refusal));
+                return;
+            }
+        };
+        self.next_import += 1;
+        self.reader.import(reader::Import {
+            id: self.next_import,
+            paths,
+            folder: self.place().to_path_buf(),
+        });
+        self.imports.push((self.next_import, reply));
+    }
+
+    /// What the reader's threads did.
+    fn read(&mut self, report: reader::Report) {
+        match report {
+            reader::Report::Decoded {
+                name,
+                opening,
+                sample,
+            } => {
+                if opening != self.opening {
+                    return;
+                }
+                self.decoding.remove(&name);
+                if let Err(error) = &sample {
+                    let warning = format!(
+                        "{SAMPLES}/{name} could not be read ({error}), so the pads that hold it play nothing"
+                    );
+                    log("warning", &warning);
+                    self.warnings.push(warning);
+                }
+                self.decoded.insert(name, sample);
+                self.give_pads();
+            }
+            reader::Report::Imported {
+                id,
+                folder,
+                imported,
+            } => {
+                let here = folder == self.place();
+                let mut samples = Vec::new();
+                for (name, info) in imported.samples {
+                    let file = sample_file(&name, &info);
+                    if here && self.files.samples.insert(name.clone(), info).is_none() {
+                        log("sample", format!("{name} imported"));
+                        self.tell_watchers(Event::Change(Change::SampleAdded(file.clone())));
+                    }
+                    samples.push(file);
+                }
+                let skipped = imported
+                    .skipped
+                    .into_iter()
+                    .map(|(path, reason)| Skipped {
+                        path: path.display().to_string(),
+                        reason,
+                    })
+                    .collect();
+                if let Some(index) = self.imports.iter().position(|(i, _)| *i == id) {
+                    let (_, reply) = self.imports.remove(index);
+                    let _ = reply.send(Ok(ImportReply { samples, skipped }));
+                }
+            }
+        }
+    }
+
+    fn sample_list(&self) -> SampleList {
+        SampleList {
+            samples: self
+                .files
+                .samples
+                .iter()
+                .map(|(name, info)| sample_file(name, info))
+                .collect(),
+        }
+    }
+
+    /// The sampler `module`, and its pad `pad`, counted from 1, as the core
+    /// counts it, from 0.
+    fn sampler_pad(&self, module: &str, pad: Option<u8>) -> Result<(ModuleId, u8), Refusal> {
+        let (id, state) = self.sampler(module)?;
+        let pads = state.settings.pads();
+        match (state.settings.mode, pad) {
+            (SamplerMode::Melodic, None | Some(1)) => Ok((id, 0)),
+            (SamplerMode::Melodic, Some(_)) => Err(bad(format!(
+                "{id} is melodic: it holds one sample, on no pad in particular"
+            ))),
+            (SamplerMode::Pads, Some(pad)) if (1..=pads).contains(&usize::from(pad)) => {
+                Ok((id, pad - 1))
+            }
+            (SamplerMode::Pads, _) => Err(bad(format!(
+                "{id} has pads 1 to {pads}: say which, counting from the bottom-left"
+            ))),
+        }
+    }
+
+    fn sampler(&self, module: &str) -> Result<(ModuleId, SamplerState), Refusal> {
+        let id = module_id(module).map_err(Refusal::Bad)?;
+        match self.core.module_state(id) {
+            Some(ModuleState::Sampler(state)) => Ok((id, state)),
+            Some(_) => Err(bad(format!("{id} is no sampler"))),
+            None => Err(bad(format!("there is no module {id}"))),
+        }
+    }
+
+    /// Frames `start` to `end` of the sample `file`, if the project has
+    /// that sample and the part is in it.
+    fn region(&self, file: &str, start: u64, end: Option<u64>) -> Result<Region, Refusal> {
+        samples::check_name(file).map_err(bad)?;
+        let info = self.files.samples.get(file).ok_or_else(|| {
+            bad(format!(
+                "the project has no sample {file}: trama samples lists them, and trama import \
+                 brings others"
+            ))
+        })?;
+        let last = end.unwrap_or(info.frames);
+        if last > info.frames {
+            return Err(bad(format!("{file} is {} frames long", info.frames)));
+        }
+        if start >= last {
+            return Err(bad("a part of a sample starts before it ends"));
+        }
+        Ok(Region {
+            file: file.into(),
+            start,
+            end,
+        })
+    }
+
+    fn sample(&mut self, request: &SampleRequest) -> Result<(), Refusal> {
+        let (id, pad) = self.sampler_pad(&request.module, request.pad)?;
+        let region = match &request.file {
+            None if request.start.is_some() || request.end.is_some() => {
+                return Err(bad("an empty pad plays no part of anything"));
+            }
+            None => None,
+            Some(file) => Some(self.region(file, request.start.unwrap_or(0), request.end)?),
+        };
+        self.put_samples(id, vec![(pad, region)])
+    }
+
+    /// Spreads a sample over the pads of a sampler, in equal slices.
+    fn chop(&mut self, request: &ChopRequest) -> Result<(), Refusal> {
+        let (id, state) = self.sampler(&request.module)?;
+        if state.settings.mode == SamplerMode::Melodic {
+            return Err(bad(format!(
+                "{id} is melodic: it plays one sample, which has no slices"
+            )));
+        }
+        let pads = state.settings.pads();
+        let first = usize::from(request.first.unwrap_or(1));
+        if !(1..=pads).contains(&first) {
+            return Err(bad(format!("{id} has pads 1 to {pads}")));
+        }
+        let room = pads - first + 1;
+        let slices = request.slices.map_or(room, usize::from);
+        if !(1..=room).contains(&slices) {
+            return Err(bad(format!(
+                "from pad {first}, {id} has room for 1 to {room} slices"
+            )));
+        }
+        let whole = self.region(&request.file, 0, None)?;
+        let frames = self.files.samples[&whole.file].frames;
+        let count = slices as u64;
+        if frames < count {
+            return Err(bad(format!(
+                "{} is {frames} frames long: too short for {slices} slices",
+                whole.file
+            )));
+        }
+        let changes = (0..count)
+            .map(|slice| {
+                let pad = (first - 1) as u64 + slice;
+                let region = Region {
+                    file: whole.file.clone(),
+                    start: frames * slice / count,
+                    end: Some(frames * (slice + 1) / count),
+                };
+                (pad as u8, Some(region))
+            })
+            .collect();
+        self.put_samples(id, changes)
+    }
+
+    /// Puts samples on pads of the sampler `id`, as the core takes them, and
+    /// tells clients.
+    fn put_samples(
+        &mut self,
+        id: ModuleId,
+        changes: Vec<(u8, Option<Region>)>,
+    ) -> Result<(), Refusal> {
+        let out = self.core.set_samples(id, &changes).map_err(bad)?;
+        self.dispatch(out);
+        self.give_pads();
+        for (pad, region) in changes {
+            let what = region
+                .as_ref()
+                .map_or_else(|| "nothing".to_string(), describe_region);
+            log("sample", format!("{id} pad {} holds {what}", pad + 1));
+            self.tell_watchers(Event::Change(Change::Pad {
+                module: id.to_string(),
+                pad: pad + 1,
+                sample: region.map(pad_sample),
+            }));
+        }
+        Ok(())
+    }
+
+    /// What every pad of every sampler holds, as changes.
+    fn pad_changes(&self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for id in self.core.modules() {
+            if let Some(ModuleState::Sampler(state)) = self.core.module_state(id) {
+                for PadSample { pad, region } in state.pads {
+                    changes.push(Change::Pad {
+                        module: id.to_string(),
+                        pad: pad + 1,
+                        sample: Some(pad_sample(region)),
+                    });
+                }
+            }
+        }
+        changes
+    }
+
+    /// Gives each sampler of the engine what its pads hold, decoded, when
+    /// that changed, and asks the reader for the samples not decoded yet.
+    fn give_pads(&mut self) {
+        self.pads_waiting = false;
+        let place = self.place().to_path_buf();
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let rate = engine.sample_rate();
+        let mut used = BTreeSet::new();
+        let mut nodes = BTreeSet::new();
+        for id in self.core.modules() {
+            let (Some(ModuleState::Sampler(state)), Some(node)) =
+                (self.core.module_state(id), self.core.node(id))
+            else {
+                continue;
+            };
+            nodes.insert(node);
+            let count = match state.settings.mode {
+                SamplerMode::Pads => state.settings.pads(),
+                SamplerMode::Melodic => 1,
+            };
+            let mut pads = vec![None; count];
+            let mut given = vec![None; count];
+            for PadSample { pad, region } in &state.pads {
+                used.insert(region.file.clone());
+                let info = self.files.samples.get(&region.file);
+                match (self.decoded.get(&region.file), info) {
+                    (Some(Ok(sample)), Some(info)) => {
+                        let pad = usize::from(*pad);
+                        pads[pad] = engine_pad(sample, info, region, rate);
+                        given[pad] = pads[pad]
+                            .as_ref()
+                            .map(|p| (region.file.clone(), p.start, p.end));
+                    }
+                    (None, _) if self.decoding.insert(region.file.clone()) => {
+                        self.reader.decode(reader::Decode {
+                            name: region.file.clone(),
+                            path: samples::path(&place, &region.file),
+                            rate,
+                            opening: self.opening,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if self.pads_given.get(&node) == Some(&given) {
+                continue;
+            }
+            match engine.set_pads(node, pads) {
+                Ok(()) => {
+                    self.pads_given.insert(node, given);
+                }
+                Err(EngineError::QueueFull) => self.pads_waiting = true,
+                Err(error) => log("engine", error),
+            }
+        }
+        self.pads_given.retain(|node, _| nodes.contains(node));
+        self.decoded.retain(|name, _| used.contains(name));
+    }
+
+    /// Copies a looper's clip into the samples and puts it on a pad: from
+    /// its file when the file holds it, else from the engine.
+    fn resample(&mut self, request: &ResampleRequest, reply: Reply<ResampleReply>) {
+        match self.start_resample(request) {
+            Ok(resample) => self.resamples.push(Resample { reply, ..resample }),
+            Err(refusal) => {
+                let _ = reply.send(Err(refusal));
+            }
+        }
+    }
+
+    fn start_resample(&mut self, request: &ResampleRequest) -> Result<Resample, Refusal> {
+        let looper = module_id(&request.looper).map_err(Refusal::Bad)?;
+        let Some(ModuleState::Looper(state)) = self.core.module_state(looper) else {
+            return Err(bad(format!("there is no looper {looper}")));
+        };
+        let (scene, track) = (request.scene.checked_sub(1), request.track.checked_sub(1));
+        let (Some(scene), Some(track)) = (scene, track) else {
+            return Err(bad("scenes and tracks count from 1"));
+        };
+        if !state
+            .clips
+            .iter()
+            .any(|c| c.scene == scene && c.track == track)
+        {
+            return Err(bad(format!(
+                "clip {},{} of {looper} holds no recording",
+                request.scene, request.track
+            )));
+        }
+        let (sampler, pad) = self.sampler_pad(&request.sampler, request.pad)?;
+        let clip = (looper, track, scene);
+        let place = self.place().to_path_buf();
+        let base = format!("{looper}-scene-{}-track-{}", request.scene, request.track);
+        let file = (1..)
+            .map(|n| match n {
+                1 => format!("{base}.wav"),
+                n => format!("{base}-{n}.wav"),
+            })
+            .find(|name| {
+                !self.files.samples.contains_key(name) && !samples::path(&place, name).exists()
+            })
+            .unwrap_or_default();
+        // A placeholder: the request's reply takes its place.
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let mut resample = Resample {
+            clip,
+            file,
+            sampler,
+            pad,
+            mark: None,
+            reply,
+        };
+        let recorded = self.files.recorded.get(&clip).copied();
+        match recorded {
+            None if self.files.clips.contains(&clip) => {
+                self.disk.send(Job::Copy {
+                    from: project::clip_path(&place, clip),
+                    to: samples::path(&place, &resample.file),
+                });
+                resample.mark = Some(self.disk.mark());
+            }
+            Some((frames, bars)) if self.engine.is_some() => {
+                let node = self
+                    .core
+                    .node(looper)
+                    .ok_or_else(|| bad("the looper has no node"))?;
+                if let Some(engine) = self.engine.as_mut() {
+                    engine
+                        .copy_clip(node, track, scene, frames, bars)
+                        .map_err(bad)?;
+                }
+            }
+            _ => {
+                return Err(bad(format!(
+                    "clip {},{} of {looper} is in no file yet, and no sound card plays it",
+                    request.scene, request.track
+                )));
+            }
+        }
+        Ok(resample)
+    }
+
+    /// The engine copied out `clip`, or it changed first (`None`): the
+    /// resamples waiting for it hand it to the disk.
+    fn resample_copied(&mut self, clip: ClipKey, audio: Option<&ClipAudio>) {
+        let place = self.place().to_path_buf();
+        let mut index = 0;
+        while index < self.resamples.len() {
+            let resample = &self.resamples[index];
+            if resample.clip != clip || resample.mark.is_some() {
+                index += 1;
+                continue;
+            }
+            match audio {
+                Some(audio) => {
+                    self.disk.send(Job::Clip {
+                        path: samples::path(&place, &resample.file),
+                        audio: audio.clone(),
+                    });
+                    self.resamples[index].mark = Some(self.disk.mark());
+                    index += 1;
+                }
+                None => {
+                    let resample = self.resamples.remove(index);
+                    let _ = resample
+                        .reply
+                        .send(Err(bad("the clip changed before it was copied")));
+                }
+            }
+        }
+    }
+
+    /// The disk wrote a resampled clip, or failed to: it joins the samples
+    /// and goes on its pad.
+    fn resampled(&mut self, resample: Resample, failures: Vec<String>) {
+        let path = samples::path(self.place(), &resample.file);
+        let result = if failures.is_empty() {
+            samples::probe(&path).map_err(|error| bad(format!("{}: {error}", path.display())))
+        } else {
+            Err(bad(failures.join("; ")))
+        };
+        let result = result.and_then(|info| {
+            self.files.samples.insert(resample.file.clone(), info);
+            log("sample", format!("{} made from a clip", resample.file));
+            let file = sample_file(&resample.file, &info);
+            self.tell_watchers(Event::Change(Change::SampleAdded(file)));
+            let region = Region::whole(resample.file.clone());
+            self.put_samples(resample.sampler, vec![(resample.pad, Some(region))])?;
+            Ok(ResampleReply {
+                file: resample.file.clone(),
+            })
+        });
+        let _ = resample.reply.send(result);
     }
 
     fn tell_watchers(&mut self, event: Event) {
@@ -1749,6 +2312,47 @@ impl OpenProject {
     }
 }
 
+/// The pad that plays `region` of `sample`, decoded at `rate` Hz from a
+/// file at the rate `info` says, if the part is in it.
+fn engine_pad(sample: &Arc<Sample>, info: &SampleInfo, region: &Region, rate: u32) -> Option<Pad> {
+    let from = u128::from(info.sample_rate.max(1));
+    let at_rate = |frame: u64| ((u128::from(frame) * u128::from(rate) + from / 2) / from) as usize;
+    let frames = sample.frames();
+    let start = at_rate(region.start).min(frames);
+    let end = region.end.map_or(frames, at_rate).min(frames);
+    (start < end).then(|| Pad {
+        sample: Arc::clone(sample),
+        start,
+        end,
+    })
+}
+
+fn sample_file(name: &str, info: &SampleInfo) -> SampleFile {
+    SampleFile {
+        file: name.into(),
+        frames: info.frames,
+        sample_rate: info.sample_rate,
+        channels: info.channels,
+    }
+}
+
+fn pad_sample(region: Region) -> api::PadSample {
+    api::PadSample {
+        file: region.file,
+        start: region.start,
+        end: region.end,
+    }
+}
+
+/// `kick.wav`, or `break.flac 0..22050` for a part of a sample.
+fn describe_region(region: &Region) -> String {
+    match (region.start, region.end) {
+        (0, None) => region.file.clone(),
+        (start, None) => format!("{} {start}..", region.file),
+        (start, Some(end)) => format!("{} {start}..{end}", region.file),
+    }
+}
+
 /// An empty scratch project.
 fn empty() -> Opened {
     Opened {
@@ -1756,6 +2360,7 @@ fn empty() -> Opened {
         gear: Gear::default(),
         autosave: true,
         clips: Vec::new(),
+        samples: BTreeMap::new(),
         warnings: Vec::new(),
     }
 }
@@ -1917,7 +2522,9 @@ mod tests {
 
     use super::super::devices::AudioDevices;
     use super::*;
-    use crate::project::file::{GainEntry, KeyboardEntry, LooperEntry, SequencerEntry, Timing};
+    use crate::project::file::{
+        GainEntry, KeyboardEntry, LooperEntry, Mode, SamplerEntry, SequencerEntry, Timing,
+    };
     use crate::project::gear::{ControllerEntry, DeviceEntry, GridEntry, SynthEntry};
 
     /// Stands in for the hardware: MIDI ports a test plugs in and out, each
@@ -2062,6 +2669,7 @@ mod tests {
             AudioOptions::default(),
             data.join("scratch"),
             Disk::start().unwrap(),
+            Reader::start().unwrap(),
             devices,
         )
     }
@@ -2124,9 +2732,11 @@ mod tests {
             }
         }
 
-        /// Runs the engine for `frames`, between ticks of the project.
-        fn run(&mut self, frames: u64) {
+        /// Runs the engine for `frames`, between ticks of the project, and
+        /// returns what it played on the first channel.
+        fn run(&mut self, frames: u64) -> Vec<f32> {
             let end = self.position + frames;
+            let mut played = Vec::new();
             while self.position < end {
                 let input: Vec<f32> = (self.position..self.position + 512)
                     .map(|i| (i as f32 * 0.05).sin() * 0.5)
@@ -2134,9 +2744,11 @@ mod tests {
                 let mut output = vec![0.0; 512];
                 self.processor
                     .process(&input, 1, &mut output, 1, Instant::now());
+                played.extend_from_slice(&output);
                 self.position += 512;
                 self.project.tick();
             }
+            played
         }
 
         fn request<T>(
@@ -2809,5 +3421,356 @@ mod tests {
         let mut tempo = tempo(90.0);
         tempo.note = Some(60);
         assert!(project.command(&tempo).is_err());
+    }
+
+    /// A WAV file at `path`, of `frames` frames of a mono tone at `rate` Hz.
+    fn tone(path: &Path, rate: u32, frames: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..frames {
+            writer
+                .write_sample(((i as f32 * 0.05).sin() * 16_000.0) as i16)
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn add_sampler(rig: &mut Rig, entry: SamplerEntry) {
+        rig.request(|reply| {
+            ToProject::Add(
+                AddRequest {
+                    name: "drums".into(),
+                    module: ModuleEntry::Sampler(entry),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        rig.request(|reply| {
+            ToProject::Connect(
+                ConnectRequest {
+                    from: "drums.out_left".into(),
+                    to: "audio-out.1".into(),
+                    map: None,
+                    curve: None,
+                    lights: true,
+                },
+                reply,
+            )
+        })
+        .unwrap();
+    }
+
+    fn import(rig: &mut Rig, paths: &[&Path]) -> ImportReply {
+        let request = ImportRequest {
+            paths: paths.iter().map(|p| p.display().to_string()).collect(),
+        };
+        rig.request(|reply| ToProject::Import(request, reply))
+            .unwrap()
+    }
+
+    fn put(rig: &mut Rig, pad: Option<u8>, file: Option<&str>) -> Result<(), Refusal> {
+        let request = SampleRequest {
+            module: "drums".into(),
+            pad,
+            file: file.map(Into::into),
+            start: None,
+            end: None,
+        };
+        rig.request(|reply| ToProject::Sample(request, reply))
+    }
+
+    /// What the sampler `drums` holds, by pad from 1.
+    fn pads(project: &OpenProject) -> Vec<(u8, String, u64, Option<u64>)> {
+        let Some(ModuleState::Sampler(state)) =
+            project.core.module_state(ModuleId::new("drums").unwrap())
+        else {
+            return Vec::new();
+        };
+        state
+            .pads
+            .into_iter()
+            .map(|p| (p.pad + 1, p.region.file, p.region.start, p.region.end))
+            .collect()
+    }
+
+    /// Runs the engine until the reader has decoded what the pads hold
+    /// and the engine has it.
+    fn until_given(rig: &mut Rig) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rig.project.decoding.is_empty() || rig.project.pads_waiting {
+            assert!(
+                Instant::now() < deadline,
+                "the samples never reached the engine"
+            );
+            rig.run(512);
+            thread::sleep(Duration::from_millis(1));
+        }
+        rig.run(512);
+    }
+
+    #[test]
+    fn an_imported_sample_plays_from_a_pad_and_goes_with_the_project() {
+        let data = tempfile::tempdir().unwrap();
+        let source = data.path().join("drive/kick.wav");
+        // At another rate than the engine's, which plays it converted.
+        tone(&source, 44_100, 4410);
+        let mut rig = Rig::new(data.path());
+        let imported = import(&mut rig, &[&data.path().join("drive")]);
+        assert_eq!(imported.samples.len(), 1);
+        assert_eq!(imported.samples[0].file, "drive/kick.wav");
+        assert!(
+            rig.project.unsaved(),
+            "a scratch project with samples has changes"
+        );
+
+        add_sampler(&mut rig, SamplerEntry::default());
+        put(&mut rig, Some(1), Some("drive/kick.wav")).unwrap();
+        for (pad, file, why) in [
+            (Some(17), Some("drive/kick.wav"), "pads 1 to 16"),
+            (None, Some("drive/kick.wav"), "say which"),
+            (Some(1), Some("snare.wav"), "no sample"),
+        ] {
+            let Err(Refusal::Bad(reason)) = put(&mut rig, pad, file) else {
+                panic!("{pad:?} {file:?} was taken");
+            };
+            assert!(reason.contains(why), "{reason}");
+        }
+        until_given(&mut rig);
+        let press = press("drums", "pads", Some((1, 1)));
+        rig.request(|reply| ToProject::Control(press, reply))
+            .unwrap();
+        let played = rig.run(4096);
+        assert!(played.iter().any(|s| s.abs() > 0.1), "the pad sounds");
+
+        let song = data.path().join("song");
+        rig.request(|reply| {
+            ToProject::Save(
+                SaveRequest {
+                    folder: Some(song.display().to_string()),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        let song = fs::canonicalize(&song).unwrap();
+        assert!(song.join("samples/drive/kick.wav").is_file());
+        assert!(!data.path().join("scratch/samples").exists());
+        let text = fs::read_to_string(project::file_path(&song)).unwrap();
+        assert!(text.contains("file: drive/kick.wav"), "{text}");
+
+        // Opened again, the pad holds it; without its file, it is empty.
+        let opened = project::open(&song).unwrap();
+        assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+        rig.project.open(Some(song.clone()), opened, None);
+        assert_eq!(pads(&rig.project).len(), 1);
+        fs::remove_file(song.join("samples/drive/kick.wav")).unwrap();
+        let opened = project::open(&song).unwrap();
+        assert!(
+            opened.warnings[0].contains("pad 1 of drums"),
+            "{:?}",
+            opened.warnings
+        );
+        rig.project.open(Some(song), opened, None);
+        assert!(pads(&rig.project).is_empty());
+    }
+
+    #[test]
+    fn a_sample_is_chopped_over_the_pads_and_parts_are_checked() {
+        let data = tempfile::tempdir().unwrap();
+        tone(&data.path().join("break.wav"), 48_000, 1000);
+        let mut rig = Rig::new(data.path());
+        import(&mut rig, &[&data.path().join("break.wav")]);
+        add_sampler(&mut rig, SamplerEntry::default());
+        let chop = |slices, first| ChopRequest {
+            module: "drums".into(),
+            file: "break.wav".into(),
+            slices,
+            first,
+        };
+        rig.request(|reply| ToProject::Chop(chop(Some(4), Some(2)), reply))
+            .unwrap();
+        assert_eq!(
+            pads(&rig.project),
+            [
+                (2, "break.wav".into(), 0, Some(250)),
+                (3, "break.wav".into(), 250, Some(500)),
+                (4, "break.wav".into(), 500, Some(750)),
+                (5, "break.wav".into(), 750, Some(1000)),
+            ]
+        );
+        assert!(
+            rig.request(|reply| ToProject::Chop(chop(Some(16), Some(2)), reply))
+                .is_err()
+        );
+        let part = |start, end| SampleRequest {
+            module: "drums".into(),
+            pad: Some(1),
+            file: Some("break.wav".into()),
+            start,
+            end,
+        };
+        assert!(
+            rig.request(|reply| ToProject::Sample(part(Some(100), Some(1001)), reply))
+                .is_err()
+        );
+        assert!(
+            rig.request(|reply| ToProject::Sample(part(Some(500), Some(500)), reply))
+                .is_err()
+        );
+        rig.request(|reply| ToProject::Sample(part(Some(100), None), reply))
+            .unwrap();
+        assert_eq!(pads(&rig.project)[0], (1, "break.wav".into(), 100, None));
+        until_given(&mut rig);
+        let given = &rig.project.pads_given[&rig
+            .project
+            .core
+            .node(ModuleId::new("drums").unwrap())
+            .unwrap()];
+        assert_eq!(given[0], Some(("break.wav".to_string(), 100, 1000)));
+        assert_eq!(given[2], Some(("break.wav".to_string(), 250, 500)));
+        put(&mut rig, Some(1), None).unwrap();
+        assert_eq!(pads(&rig.project).len(), 4);
+    }
+
+    #[test]
+    fn a_melodic_sampler_holds_one_sample_and_a_preset_none() {
+        let data = tempfile::tempdir().unwrap();
+        tone(&data.path().join("vox.wav"), 48_000, 100);
+        let mut rig = Rig::new(data.path());
+        import(&mut rig, &[&data.path().join("vox.wav")]);
+        add_sampler(
+            &mut rig,
+            SamplerEntry {
+                mode: Mode::Melodic,
+                ..SamplerEntry::default()
+            },
+        );
+        assert!(put(&mut rig, Some(2), Some("vox.wav")).is_err());
+        put(&mut rig, None, Some("vox.wav")).unwrap();
+        let text = rig.project.describe();
+        assert!(text.contains("sample:\n      file: vox.wav"), "{text}");
+        let Ok(ModuleEntry::Sampler(preset)) = rig.project.preset("drums") else {
+            panic!("no preset");
+        };
+        assert!(preset.sample.is_none() && preset.pads.is_empty());
+    }
+
+    #[test]
+    fn a_looper_clip_becomes_a_sample_on_a_pad() {
+        let data = tempfile::tempdir().unwrap();
+        let mut rig = Rig::new(data.path());
+        rig.request(|reply| {
+            ToProject::Add(
+                AddRequest {
+                    name: "loops".into(),
+                    module: ModuleEntry::Looper(LooperEntry {
+                        tracks: 1,
+                        scenes: 1,
+                        channels: 1,
+                        timing: Timing::Free,
+                        seconds: 5,
+                        ..LooperEntry::default()
+                    }),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        rig.request(|reply| {
+            ToProject::Connect(
+                ConnectRequest {
+                    from: "audio-in.1".into(),
+                    to: "loops.in_1".into(),
+                    map: None,
+                    curve: None,
+                    lights: true,
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        add_sampler(&mut rig, SamplerEntry::default());
+        let resample = |pad| ResampleRequest {
+            looper: "loops".into(),
+            scene: 1,
+            track: 1,
+            sampler: "drums".into(),
+            pad: Some(pad),
+        };
+        assert!(
+            rig.request(|reply| ToProject::Resample(resample(1), reply))
+                .is_err(),
+            "an empty clip"
+        );
+        let clip = press("loops", "clips", Some((1, 1)));
+        rig.request(|reply| ToProject::Control(clip.clone(), reply))
+            .unwrap();
+        rig.run(24_000);
+        rig.request(|reply| ToProject::Control(clip.clone(), reply))
+            .unwrap();
+        rig.run(2048);
+
+        // From the engine, before the clip is saved.
+        let made = rig
+            .request(|reply| ToProject::Resample(resample(3), reply))
+            .unwrap();
+        assert_eq!(made.file, "loops-scene-1-track-1.wav");
+        let sample = samples::decode(&samples::path(rig.project.place(), &made.file)).unwrap();
+        assert!(sample.info.frames > 20_000, "{:?}", sample.info);
+        assert_eq!(pads(&rig.project)[0].0, 3);
+
+        // From its file, once it is saved.
+        let song = data.path().join("song");
+        rig.request(|reply| {
+            ToProject::Save(
+                SaveRequest {
+                    folder: Some(song.display().to_string()),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        let made = rig
+            .request(|reply| ToProject::Resample(resample(4), reply))
+            .unwrap();
+        assert_eq!(made.file, "loops-scene-1-track-1-2.wav");
+        let again = samples::decode(&samples::path(rig.project.place(), &made.file)).unwrap();
+        assert_eq!(again.samples, sample.samples);
+        assert_eq!(rig.project.sample_list().samples.len(), 2);
+    }
+
+    #[test]
+    fn leaving_a_scratch_project_with_samples_needs_a_word_and_empties_it() {
+        let data = tempfile::tempdir().unwrap();
+        tone(&data.path().join("kick.wav"), 48_000, 100);
+        let mut rig = Rig::new(data.path());
+        import(&mut rig, &[&data.path().join("kick.wav")]);
+        assert!(matches!(
+            rig.project.unload(&UnloadRequest { discard: false }),
+            Ok(())
+        ));
+        // `unload` of the scratch project does nothing; loading another
+        // project leaves it.
+        let song = data.path().join("song");
+        fs::create_dir_all(&song).unwrap();
+        project::write_text(&project::file_path(&song), "version: 1\n").unwrap();
+        let load = |discard| LoadRequest {
+            folder: song.display().to_string(),
+            discard,
+        };
+        assert!(matches!(
+            rig.project.load(&load(false)),
+            Err(Refusal::Unsaved(_))
+        ));
+        rig.project.load(&load(true)).unwrap();
+        assert!(!data.path().join("scratch/samples").exists());
+        assert!(rig.project.sample_list().samples.is_empty());
     }
 }
