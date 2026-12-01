@@ -9,13 +9,15 @@ threads and crates. The reasons behind the main choices are in
 
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
-do one job (a clock, a step sequencer, a gain, a looper, a keyboard), and connections
-between them. The example sequencer project in `examples/` is one: an
+do one job (a clock, a step sequencer, a gain, a looper, a keyboard, a
+synth), and connections between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
 the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
 inputs, a synth's audio or a microphone, can play through Trama to its
-outputs, and the looper records it into loops.
+outputs, and the looper records it into loops. Trama also has a synth of
+its own, a module like the others, which plays the notes sequencers and
+keyboards send it.
 
 The `trama` server holds one project open and owns it; commands in other
 terminals are its clients, and see, change, save and open it through its
@@ -48,6 +50,7 @@ Trama does three jobs, and each job is a layer:
         ▼                    │                    │
  ┌────────────────────────────────────────────────────────────┐
  │ ENGINE   clocks, step players, audio graph with loopers    │
+ │          and synths                                        │
  └────────────────────────────────────────────────────────────┘
         ▲ input block                │ output block
         │                            ▼
@@ -80,7 +83,7 @@ The message types live in `trama-protocol`.
 | `EngineEvent`   | what the engine reports back             | step 4 of `sequencer` started at sample 1 512 000 |
 | `Notification`  | what changed                             | light pad (3, 4) on `pads` blue             |
 | `MidiOut`       | MIDI that must land on an exact sample   | note on F2 for `synth` at sample 1 512 000  |
-| `EnginePatch`   | everything the engine runs               | the main clock, the step player of `sequencer`, input 1 → gain → outputs 1 and 2 |
+| `EnginePatch`   | everything the engine runs               | the main clock, the step player of `sequencer` playing the synth `bass`, `bass` → outputs 1 and 2 |
 
 `Input` is about devices ("this pad"). `Command` is about modules ("this
 cell of the sequencer's grid"). **Connections** are the bridge between the
@@ -166,8 +169,8 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds. What each control shows |
-| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings. What each control shows |
+| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
 The core is the single source of truth for the patch and for every
@@ -192,6 +195,16 @@ A control input or a light output can be shaped like a grid, rows ×
 columns, such as a sequencer's pattern. A control input can also be shaped
 like a keyboard: a key for each MIDI note, 0 to 127.
 
+A control input that takes values, such as a clock's `tempo` or a synth's
+`cutoff`, takes them in a unit of its own, and declares a **span**: what a
+control's whole travel covers when its connection has no map of its own,
+along a straight line or an exponential curve. A knob turns `tempo` from
+60 to 180 BPM, and `cutoff` from 20 Hz to 20 kHz, an octave for each equal
+turn. A knob, a fader and a trigger travel from 0.0 to 1.0; a pitch bend
+wheel and a stick's axis from -1.0 to 1.0, so a stick at rest is the
+middle of the span. What a command or the API sets is in the input's own
+unit and needs no span.
+
 A module has two halves. Its **core half** keeps its state and decides:
 it receives what reaches its inputs, says how its light outputs light a
 control when asked, and sends what it produces to its outputs by name. It
@@ -208,6 +221,7 @@ Trama's modules:
 | gain           | `in` (audio), `level` (dB), `mute`                    | `out` (audio); light of `mute`  | a gain node |
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
 | keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
+| synth          | `notes`; one control input per setting: `osc1`, `osc2`, `detune`, `mix`, `pulse_width`, `noise`, `filter`, `cutoff`, `resonance`, `filter_env`, `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release`, `attack`, `decay`, `sustain`, `release`, `lfo_rate`, `lfo_filter`, `vibrato`, `level` | `out` (audio) | a synth node |
 
 A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
 channel. Any number of sequencers can play at once, each on its own
@@ -218,6 +232,12 @@ setting, the moment they are pressed and released: nothing waits for the
 beat, so it has no engine half. `sustain`, held, sends the sustain pedal's
 control change. When it is removed or Trama stops, it releases every note
 it holds.
+
+A synth plays every note that reaches its `notes`, whatever its MIDI
+channel, with as many voices as its settings give it (1 to 16). Its other
+settings are its control inputs, each in its unit: a waveform or a filter
+mode is a choice, counted from 0, and a press moves it to the next; a
+cutoff is in Hz, a time in seconds, a level in decibels. See "The synth".
 
 A looper has settings too: tracks and scenes (1 to 16 each), the channels
 of every track (1, or 2 for stereo: `in_1_left`, `in_1_right`…), whether
@@ -240,6 +260,7 @@ A **connection** goes from what produces to what receives:
 | a control of a device, a zone of a grid's pads, the buttons beside some of its rows, or a range of a MIDI controller's keys | a control input of a module |
 | a light output of a module                 | a control, a zone of pads, or buttons beside rows |
 | a notes or clock output                    | a device's MIDI input                           |
+| a notes output                             | a module's notes input, such as a synth's       |
 | a channel of the sound card's input, or an audio output | an audio input, or a channel of the sound card's output |
 | a clock output                             | a clock input                                   |
 
@@ -256,13 +277,16 @@ A **connection** goes from what produces to what receives:
   on cell (0, 0), and no other grid, since keys are in a line.
 - A connection to a control input can **transform** moving values: from
   one range to another, along a straight line or an exponential curve. A
-  knob's 0.0 to 1.0 becomes 60 to 180 BPM; a stick's -1.0 to 1.0, turned
-  upside down, becomes 1.0 to -1.0.
+  knob's 0.0 to 1.0 becomes 40 to 80 BPM; a stick's -1.0 to 1.0, turned
+  upside down, becomes 1.0 to -1.0. Without a transform, the control's
+  travel covers the input's span.
 - A control may feed any number of inputs, but **only one connection
   lights it**, so a button shows exactly one thing. A device without
   lights, such as a gamepad or a MIDI controller, is never lit.
 - An input that takes one connection refuses a second, and audio that
   would go round in a circle is refused.
+- Disconnecting what plays a synth lets go of every note it plays, since
+  no note off would reach it any more.
 
 The core checks every connection when it is made and refuses those that
 cannot work, saying why.
@@ -320,7 +344,7 @@ special to a shell, so it is typed without quotes.
 When modules or connections change, the core describes everything the
 engine must run as an `EnginePatch`: the audio graph, the clocks with the
 devices that get their MIDI clock, and the step players with their
-pattern, channel and devices. Each clock and step player is named after
+pattern, channel, devices and the synth nodes they play. Each clock and step player is named after
 its module. The patch carries the modules' state, such as the patterns,
 so it is complete on its own.
 
@@ -330,10 +354,12 @@ Trama plays:
 
 - a clock in both patches keeps its place in the bar;
 - a step player in both keeps holding its note, if it still sends to the
-  same devices on the same channel; otherwise the note is released where
-  it was sent;
+  same devices and synths on the same channel; otherwise the note is
+  released where it was sent;
 - a device that stops getting a playing clock gets a stop;
-- a looper in both keeps its memory and its loops (see "Loops").
+- a looper in both keeps its memory and its loops (see "Loops");
+- a synth in both, by node id, keeps its voices, and every setting glides
+  from where it was to where it goes.
 
 ## The audio graph
 
@@ -343,15 +369,16 @@ them:
 
 - **nodes**: one channel of the sound card's input (`AudioInput`), one
   channel of its output (`AudioOutput`), a gain (`Gain`), a looper
-  (`Looper`), whose jacks are its tracks' channels;
+  (`Looper`), whose jacks are its tracks' channels, a synth (`Synth`), with
+  one output jack;
 - **cables**: from an output jack of a node to an input jack of another.
   Every cable carries one channel, so stereo is two cables. An output jack
   can feed any number of cables, cables that reach the same input jack are
   summed, and cables never form a loop.
 
 The core writes it from the audio connections: each gain module is a gain
-node, each looper a looper node, and each channel of the sound card in use
-an input or output node.
+node, each looper a looper node, each synth a synth node, and each channel
+of the sound card in use an input or output node.
 The description is plain data and knows nothing about who wrote it. The
 engine's controller checks it and **prepares** it off the audio thread:
 it works out the order to run the nodes in (every node after the ones it
@@ -455,6 +482,62 @@ second or so, and the server hands that round trip to the engine
 recording that much later than the bar, so the loop holds what was played
 on the beat.
 
+## The synth
+
+A synth module's engine half is a node of the audio graph, made of the
+building blocks in `trama-dsp`. Each voice mixes two oscillators (a sine,
+a triangle, a saw or a pulse) and white noise, sends them through a
+state-variable filter (low-pass, high-pass or band-pass, with resonance)
+whose cutoff an envelope of its own opens, and shapes them with a loudness
+envelope. One LFO for the whole synth moves every voice's cutoff, and its
+pitch as far as the modulation wheel says (vibrato). The pitch bend wheel
+bends ±2 semitones, and the sustain pedal holds the notes let go while it
+is down.
+
+- **Notes on their sample.** A step player plays its notes on the synths
+  its sequencer is connected to on the same sample as on devices: the
+  engine queues each note in the synth, which renders up to it, plays it,
+  and goes on. Notes played live, from a keyboard, and the wheels and
+  pedal, reach a synth as `EngineCommand::PlayMidi`, at the start of the
+  next block.
+- **Voices.** A synth has the voices its settings give it, made when it is
+  prepared. A note takes the voice that already plays it, else a silent
+  one, else the one let go longest ago, else the one pressed longest ago;
+  a voice taken from a note goes on from where it was, so it does not
+  click. `trama_dsp::Voices` decides, and knows nothing about sound.
+- **Settings glide.** `EngineCommand::SetSynth` changes a setting, and
+  every number glides to its new value over 10 ms, like a gain; a choice,
+  such as a waveform, changes at once.
+- **The same everywhere.** The building blocks compute with arithmetic
+  alone, and their own polynomials for sines and powers of two, so a synth
+  sounds the same, sample for sample, on every computer and at every block
+  size. Oscillators smooth their jumps and corners (PolyBLEP), so high
+  notes do not fold back out of tune.
+
+The engine's tests render the synth to WAV files in `target/renders/`, and
+compare two renders with recordings in `crates/trama-engine/tests/snapshots`
+(see CONTRIBUTING.md).
+
+### Presets
+
+A preset keeps a module's settings, and what was played into it, to use in
+another module or another project: a YAML file that starts with `version:
+1` and goes on as the module's entry in `trama.yaml`, without the
+recordings a looper holds. Trama has its own (`bass`, `lead` and `pad`,
+synths); the user's are in `presets/` in the user data folder, named like
+modules, and one of the user's comes before Trama's of the same name. The
+API reads and writes them on its own thread, so the project's never waits
+for them.
+
+A preset is copied into the module: the project keeps the settings, never
+the preset's name. A module is added from a preset with the preset's
+entry, which `POST /api/add` takes as any other; a synth, a gain and a
+keyboard also take one while they play (`POST /api/use-preset`): a synth
+glides to the new sound and keeps its notes, a gain glides to its level,
+and a keyboard lets go of its notes first. The other kinds change what they
+are, their grid or their memory, with their settings, so they take a
+preset only when they are added.
+
 ## Audio input
 
 cpal opens a sound card's input and output as two streams, each with a
@@ -536,8 +619,8 @@ them. A new tempo takes effect at the start of the next block, the pulse
 under way included, so a clock keeps its place in the bar.
 
 - **Everything on the beat is decided inside the engine**, in samples: the
-  MIDI clock, step starts, note ons and note offs, and when loops start,
-  stop and record.
+  MIDI clock, step starts, note ons and note offs, on devices and on
+  synths, and when loops start, stop and record.
 - **Engine commands take effect at the start of the next block.**
 - **MIDI to hardware**: the engine writes time-stamped MIDI into its own
   queue, each message naming the device it is for, and the synth outputs
@@ -546,7 +629,8 @@ under way included, so a clock keeps its place in the bar.
 - **Live controls** (pitch bend, the modulation wheel) and a keyboard's
   notes do not wait for the beat: the core addresses them to the devices
   the module's `notes` output is connected to, and the synth outputs send
-  them the moment they arrive.
+  them the moment they arrive; to a synth module, as an engine command
+  that plays at the start of the next block.
 
 ### From samples to MIDI
 
@@ -609,8 +693,10 @@ Everything that crosses to and from the audio thread (commands, events,
 MIDI, anchors) is small, fixed-size and copied, so the queues never need
 memory; that is why names are fixed-size. A patch crosses as a pointer to
 memory the controller allocated, and comes back the same way, and so does
-a clip being copied out. `crates/trama-engine/tests/realtime.rs` runs the processor under
-`assert_no_alloc`, which aborts the test if the audio path allocates.
+a clip being copied out. A synth's voices and the queue of notes it plays
+are made with its patch. `crates/trama-engine/tests/realtime.rs` runs the
+processor under `assert_no_alloc`, which aborts the test if the audio path
+allocates.
 
 ## Crates
 
@@ -622,11 +708,13 @@ trama/
 ├── Cargo.toml            the workspace: list of crates and shared settings
 ├── crates/
 │   ├── trama-protocol/   the messages every layer speaks
+│   ├── trama-dsp/        the building blocks of sound: oscillators, filters, envelopes, voices
 │   ├── trama-engine/     the real-time engine (no devices, no sound card)
 │   ├── trama-core/       the brain: the patch, modules, connections, scales
 │   ├── trama-io/         adapters: sound card in and out, Launchpad X, MIDI controllers, synths, gamepads
 │   └── trama/            the program and its server: wires everything together
 ├── docs/                 this document and the decision log
+├── examples/             example projects
 └── scripts/              repository checks
 ```
 
@@ -636,7 +724,7 @@ Who may depend on whom:
                 trama  (the program)
          ┌────────┼────────────┐
          ▼        ▼            ▼
-     trama-io  trama-core  trama-engine
+     trama-io  trama-core  trama-engine ──▶ trama-dsp
          │        │            │
          ▼        ▼            ▼
               trama-protocol
@@ -644,6 +732,8 @@ Who may depend on whom:
 
 - **Arrows only point down.** Nothing depends on the program, and
   `trama-protocol` depends on no other Trama crate.
+- **`trama-dsp` depends on nothing at all**: its blocks are plain
+  arithmetic, and know nothing about Trama's messages, modules or devices.
 - **`trama-core` knows nothing about devices or audio.** It knows devices
   only by name, and is plain logic: every method takes a message or a
   change and returns the messages to send.
@@ -672,16 +762,16 @@ The main outside libraries:
 | `axum`, `tokio`     | program        | the server's API: HTTP and a WebSocket        |
 | `serde`, `serde_json` | program      | the API's JSON                                |
 | `serde_yaml_ng`     | program        | project files                                 |
-| `hound`             | program        | loops as WAV files                            |
+| `hound`             | program; tests of dsp and engine | loops and presets' renders as WAV files; the engine's renders and snapshots |
 | `ureq`              | program        | commands talking to the server                |
 
 ## The program
 
 `trama` without a command runs the server (below), and the commands that
-see, build, save, open and play its project and choose its devices
-(`status`, `add`, `remove`, `ports`, `connect`, `disconnect`,
+see, build, save, open and play its project, choose its devices and keep
+presets (`status`, `add`, `remove`, `ports`, `connect`, `disconnect`,
 `connections`, `press`, `set`, `save`, `load`, `unload`, `autosave`,
-`devices`, `use`, `replace`) are clients of it. `trama doctor` lists the
+`devices`, `use`, `replace`, `presets`, `preset`) are clients of it. `trama doctor` lists the
 audio outputs and inputs, with their channels, and the MIDI ports and
 gamepads it finds; it needs no server.
 
@@ -743,7 +833,11 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/learn`    | wait up to 30 seconds for a control to move, and connect it `to` an input; answers the connections made |
 | `POST /api/disconnect` | disconnect, with the light back unless `lights` is false; answers the connections removed |
 | `GET /api/connections` | every connection                                              |
-| `GET /api/ports/<module>` | a module's inputs and outputs                              |
+| `GET /api/ports/<module>` | a module's inputs and outputs, with the span of each control input that takes values |
+| `GET /api/presets`   | every preset: the user's, and Trama's that none of the user's hides |
+| `GET /api/presets/<name>` | a preset, with the module it describes, as `POST /api/add` takes it |
+| `POST /api/save-preset` | keep a `module`'s settings as the user's `preset`         |
+| `POST /api/use-preset` | give a `preset` to a `module` of its kind while it plays  |
 | `POST /api/save`     | save, or with a `folder` save there and open that folder        |
 | `POST /api/load`     | open the project in a `folder`; 409 if what is open would lose changes, unless `discard` |
 | `POST /api/unload`   | go back to an empty scratch project; 409 like `load`            |
@@ -814,7 +908,7 @@ own and refuses a newer one, saying so. It lists the modules in the order
 they were added, each with its kind and settings and what the core keeps
 of it (`ModuleState`): the main clock's tempo, a sequencer's pattern and
 octave, a gain's level and mute, which clips of a looper hold a recording
-and the bars each lasts. What plays right now and where playheads are is
+and the bars each lasts, a synth's settings. What plays right now and where playheads are is
 not saved. Then the connections, written as "Writing points" says, a
 transform as a `cable` with its `map` and `curve`. A module's entry is also
 what `POST /api/add` takes.
@@ -947,7 +1041,7 @@ missing folder and refuses one with another project's `trama.yaml`.
 
 ### The examples
 
-Two projects in `examples/` show what a patch can be, and the tests open
+Three projects in `examples/` show what a patch can be, and the tests open
 them. Both have `autosave: false`, so playing them never writes into the
 repository; `trama save <folder>` keeps a copy, which `trama autosave on`
 lets save itself.
@@ -972,6 +1066,11 @@ lets save itself.
   grid's arrows, the left stick to `pitch_bend`, the right trigger to
   `modulation`;
 - `audio-in`, the system's default input.
+
+`examples/synth` needs no gear: the sequencer `bassline`, 16 steps of a
+bass line in C2 minor in sixteenth notes, plays the synth `bass`, made
+from the `bass` preset, which plays to `audio-out.1` and `audio-out.2`. It
+has no `gear.yaml`, so it plays through the system's default output.
 
 `examples/monitor`: the gains `in-1` and `in-2` take `audio-in.1` and
 `audio-in.2`, and each plays to `audio-out.1` and `audio-out.2`, as a small

@@ -1,6 +1,6 @@
 [package]
 name = "trama-engine"
-description = "Trama's real-time engine: master clock, clocks, step players and audio graph"
+description = "Trama's real-time engine: master clock, clocks, step players and audio graph with synths"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -7,11 +7,12 @@
 //! the modules' state. Its job, over and over:
 //!
 //! 1. receive an `Input` and follow the connections from that control to
-//!    the inputs of modules (or receive a `Command` for one input);
+//!    the inputs of modules (or receive a `Command` for one input); a
+//!    moving value that no transform maps covers the input's [`Span`];
 //! 2. let each of those modules handle it;
 //! 3. send what the modules produce where their outputs are connected:
-//!    engine commands ([`Output::Engine`]), MIDI to devices and the lights
-//!    of controls ([`Output::Notify`]);
+//!    engine commands ([`Output::Engine`]), notes to synths among them,
+//!    MIDI to devices and the lights of controls ([`Output::Notify`]);
 //! 4. when modules or connections change, describe the engine patch anew
 //!    ([`Core::take_engine_patch`]).
 //!
@@ -639,14 +640,13 @@ impl Core {
                 Effect::Engine(command) => out.push(Output::Engine(command)),
                 Effect::Notify(notification) => out.push(Output::Notify(notification)),
                 Effect::Midi { output, message } if self.started => {
-                    for connection in &self.connections {
-                        match (connection.from, connection.to) {
-                            (Point::Module { module, port }, _)
-                                if module != id || port != output => {}
-                            (_, Point::Midi(device)) => {
+                    let from = Point::module(id, output);
+                    for connection in self.connections.iter().filter(|c| c.from == from) {
+                        match connection.to {
+                            Point::Midi(device) => {
                                 out.push(Output::Notify(Notification::Midi { device, message }));
                             }
-                            (_, Point::Module { module, .. }) => {
+                            Point::Module { module, .. } => {
                                 if let Some(node) = self.instrument(module) {
                                     out.push(Output::Engine(EngineCommand::PlayMidi {
                                         node,

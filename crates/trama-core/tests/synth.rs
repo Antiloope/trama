@@ -165,6 +165,12 @@ fn notes_go_from_module_to_module_only_into_notes() {
 fn keys_play_the_synth_at_once() {
     let mut core = core();
     let node = core.node(module("bass")).unwrap();
+    // A knob on one of its settings plays nothing on it.
+    core.connect(Connection::new(
+        Point::control(device("keys"), knob(74)),
+        Point::module(module("bass"), "cutoff"),
+    ))
+    .unwrap();
     core.start();
     let out = core.handle_input(&Input {
         device: device("keys"),

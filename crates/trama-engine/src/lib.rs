@@ -5,9 +5,9 @@
 //! The engine runs one small block of samples at a time and keeps Trama's
 //! master clock by counting them. It runs an [`EnginePatch`]: the engine
 //! halves of modules. Clocks send MIDI clock and step players play their
-//! patterns, all placed on exact samples, and the audio graph, the patch
-//! of nodes and cables, turns the sound card's input into its output,
-//! recording and playing loops on the way.
+//! patterns, on devices and on synths, all placed on exact samples, and the
+//! audio graph, the patch of nodes and cables, turns the sound card's input
+//! and its synths into its output, recording and playing loops on the way.
 //!
 //! It is split in two halves that talk through lock-free queues:
 //!

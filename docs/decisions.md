@@ -21,6 +21,55 @@ Trama has its own engine instead of building on SuperCollider or a DAW:
 writing it is the point of the project, and Rust has the building blocks
 (cpal for the sound card, rtrb for lock-free queues).
 
+## Sound of our own, in a crate of its own
+
+Trama's synth is built from blocks Trama writes itself, in `trama-dsp`:
+oscillators, noise, an LFO, a state-variable filter, envelopes, glides and
+the voices of an instrument. Writing them is the point, as with the
+engine, and a crate that depends on nothing keeps them plain, testable on
+their own, and usable by any instrument. Each
+block is made off the audio thread, where it may allocate, and everything
+else it does runs on it without allocating.
+
+The blocks compute with arithmetic alone. The system's `sin` or `exp2` may
+round their last bit differently on another computer, and an oscillator
+adds such a bit up every sample, so a note would drift apart, a little,
+between Linux and macOS. Polynomials of our own give the same samples
+everywhere, which is what lets the sound be compared with recordings.
+
+Oscillators smooth their jumps and corners with PolyBLEP and PolyBLAMP: a
+saw or a pulse without them folds harmonics back as tones out of tune with
+the note, and the smoothing costs a few operations a sample.
+
+## A synth is a module, played through connections
+
+The synth is a module like the others: sequencers and keyboards play it
+through a connection from their `notes` to its `notes`, as they play a
+device through its MIDI input, and its sound goes wherever its `out` is
+connected. A connection between modules is what carries notes into it, so
+it plays every note it gets, on any MIDI channel: the channel is for
+telling devices on one cable apart, and here the cable already says who
+plays.
+
+A step player plays a synth's notes on the same sample as a device's, in
+the engine, so a synth sounds on the beat; the engine queues them in the
+synth, which renders up to each one. A keyboard's notes and the wheels
+reach it at the start of the next block, which is as soon as the engine
+hears anything. Disconnecting what plays a synth lets go of all its notes,
+since no note off would reach it any more.
+
+## A synth has a fixed number of voices
+
+A synth plays as many notes at once as it has voices, which its settings
+give (8 unless they say otherwise) and which are made with its patch, so
+the audio thread never makes one. A note takes the voice already playing
+it, then a silent one, then the one let go longest ago, then the one
+pressed longest ago, the way most hardware synths share their voices; a
+voice taken from a note goes on from where its sound was, so it does not
+click. One voice makes it play one note at a time, as a bass or a lead
+does. What decides between voices is a block of its own, which knows
+nothing about sound.
+
 ## The sound card is the master clock
 
 The sound card is the only clock that never drifts relative to the audio.
@@ -314,7 +363,26 @@ everything reaches the processor in the order it was sent.
 A gain that jumps clicks. Every change of level, mute included, glides
 over 10 ms. A fixed time rather than one block keeps the sound the same
 whatever the block size, which can be under a millisecond or near a
-hundred.
+hundred. A synth's settings glide the same way, every number of them,
+and so do the pitch bend and modulation wheels, which reach it a block at
+a time; a choice, such as a waveform, changes at once, since there is
+nothing between a saw and a pulse to glide through.
+
+## A control's travel covers an input's span
+
+An input that takes values takes them in its own unit, BPM, decibels or
+hertz, so a value set from a command or the API means what it says. A
+knob sends 0.0 to 1.0, though, and a cutoff from 0 to 1 Hz is no use. So
+each such input declares a span, the values a control's whole travel
+covers when its connection has no map of its own, along a curve that fits
+it: an octave for each equal turn of a cutoff or a time, a straight line
+for a level in decibels. `--learn` then connects a knob that does
+something useful at once, and `--map` still chooses any other range.
+
+A pitch bend wheel and a stick travel from -1.0 to 1.0 and rest in the
+middle, so they cover the whole span with the middle at rest; knobs,
+faders and triggers travel from 0.0 to 1.0. A stick is known by its name,
+`left_stick_y` and the like, which is the same on every gamepad.
 
 ## An input on another clock is resampled
 
@@ -409,6 +477,37 @@ of their own, so the core never waits for the disk, whole to a temporary
 file that is then renamed, so a crash or a power cut never leaves half a
 file. Opening a project stops the music anyway, so its files are read on
 the project's thread.
+
+## Presets are copied, and kept by the user
+
+A preset is a module's entry, the same YAML `trama.yaml` has, so anything
+a project can say about a module a preset can carry, and any module's
+settings can be one. Using a preset copies it into the module: the project
+keeps the settings, never the preset's name, so it opens on a computer
+that lacks the preset, as a project carries everything it needs.
+
+The user's presets are a library of their own, not a setting of one
+computer: they live in the user data folder beside the scratch project,
+one file each, which can be copied from one computer to another. Trama
+has its own, a bass, a lead and a pad, built into the program; one of the
+user's comes before Trama's of the same name, so a user can keep a bass
+of their own. The API reads and writes them on its own thread, so the
+project's thread never waits for the disk.
+
+A synth, a gain and a keyboard take a preset while they play, since their
+settings only change their sound, level or channel. A sequencer's rows or
+steps change its grid, and a looper's tracks and seconds its memory and its
+recordings, so they take a preset when they are added.
+
+## Renders are compared with recordings
+
+The engine's tests render the synth to WAV files to listen to, and compare
+two short renders, sample by sample, with recordings kept in the
+repository, so a change that alters the sound by accident fails a test.
+A tolerance of -60 dB keeps the recordings small, 16-bit, and the
+comparison meaningful; because the blocks sound the same on every
+computer, the recordings hold on Linux and macOS alike. A change meant to
+alter the sound records them again with `TRAMA_UPDATE_SNAPSHOTS=1`.
 
 ## Autosave, and a scratch project that is always saved
 

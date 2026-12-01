@@ -19,7 +19,8 @@
 | `cargo run --release`                       | run the server, in this terminal           |
 | `cargo run -- status`                       | ask the running server what it has open    |
 | `cargo run -- load examples/sequencer`      | open the example sequencer in the running server |
-| `cargo test --workspace`                    | every test in every crate                  |
+| `cargo test --workspace`                    | every test in every crate; renders of the synth land in `target/renders/` |
+| `TRAMA_UPDATE_SNAPSHOTS=1 cargo test -p trama-engine --test synth` | record the synth's snapshots again, after a change meant to alter its sound |
 | `cargo fmt --all`                           | format the code                            |
 | `cargo clippy --workspace --all-targets -- -D warnings` | lint                           |
 | `cargo deny check`                          | check every dependency's license (install it with `cargo install cargo-deny`) |
@@ -34,15 +35,19 @@ versions.
 
 From fastest to slowest:
 
-1. **Unit tests**, next to the code they test: names, MIDI encoding,
-   scales and note names, zones, row buttons and transforms, Launchpad
-   bytes, gamepad events, the clock map, the cushion between the audio
-   input and output, its round trip and the loop that steers its
-   resampler, what the server's log says about the audio input, how a
-   command names a module's input, the server's lock and how it lets go of a client that falls behind,
-   the text of points, `trama.yaml`, `gear.yaml` and WAV files read back
-   as they were written, and the open project recording a loop, saving it
-   and opening it again, with an engine the test runs itself. The open
+1. **Unit tests**, next to the code they test: the building blocks of
+   sound in `trama-dsp` (sines and powers of two against the true ones,
+   oscillators that alias far below their note, the filter's response,
+   envelopes in their times, which voice a note takes), the synth's queue
+   of notes and its voices, names, MIDI encoding, scales and note names,
+   zones, row buttons and transforms, Launchpad bytes, gamepad events, the
+   clock map, the cushion between the audio input and output, its round
+   trip and the loop that steers its resampler, what the server's log says
+   about the audio input, how a command names a module's input, the
+   server's lock and how it lets go of a client that falls behind, the
+   text of points, `trama.yaml`, `gear.yaml`, presets and WAV files read
+   back as they were written, and the open project recording a loop,
+   saving it and opening it again, with an engine the test runs itself. The open
    project also runs on a stand-in for the hardware, whose MIDI ports the
    test plugs in and out: it opens with a device missing, connects it
    when it appears, keeps every connection when another grid replaces
@@ -55,7 +60,9 @@ From fastest to slowest:
    notifications and the engine patch out. `step_sequencer.rs` connects the
    sequencer as the example sequencer project does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
-   what connections accept, refuse and carry; `describe.rs` checks names,
+   what connections accept, refuse and carry; `synth.rs` plays a synth from
+   a sequencer and a keyboard, moves its settings with knobs and sticks
+   over their spans and gives it presets; `describe.rs` checks names,
    what each kind of device offers, the light back of a connection, the
    text of points, and that each module is built again as it was
    described.
@@ -66,7 +73,16 @@ From fastest to slowest:
    `looper.rs` records loops and checks on which sample they start, what
    they play back, at which speed, and what a full memory, a stopped clock,
    the latency and a swap do to them, and that a clip copied out or loaded
-   in is the clip.
+   in is the clip; `synth.rs` checks on which sample a synth plays its
+   notes, that the block size does not change its sound, and what a swap
+   and a stopped clock do to it.
+   The renders of these tests, and of `trama-dsp`'s blocks and Trama's
+   presets, are written to `target/renders/` as WAV files to listen to.
+   Two of the synth's are **snapshots**: they are compared, sample by
+   sample, with the recordings in `crates/trama-engine/tests/snapshots/`,
+   and fail when one differs by more than -60 dB. A change meant to alter
+   the sound records them again with `TRAMA_UPDATE_SNAPSHOTS=1`; listen to
+   the new ones before committing them.
 4. **The server as a black box** (`crates/trama/tests/server.rs`): it
    starts inside the test with no sound card, on a free port and a
    temporary user data folder, and is driven through its API. Two
@@ -75,17 +91,21 @@ From fastest to slowest:
    second server says where the first one is, a patch built with requests
    is saved and opens again, leaving unsaved changes is refused, the
    scratch project survives a restart, a broken project changes nothing,
+   presets are listed, saved and given to modules,
    devices join a project, missing, and are saved in its `gear.yaml`, and
    the monitor example, turned up, is saved elsewhere and stays as it was.
-   `crates/trama/tests/examples.rs` opens both examples, checks that they
+   `crates/trama/tests/examples.rs` opens the examples, checks that they
    read back as they are written and do not save themselves, and plays
    them offline: the sequencer shares the grid with the looper and plays
-   its synth, and monitoring starts muted, plays each input on both sides
-   once turned up, and is muted again on the way out.
+   its synth, monitoring starts muted, plays each input on both sides once
+   turned up, and is muted again on the way out, and the synth example
+   plays its bass line with no devices. `presets.rs` plays each of
+   Trama's presets.
 5. **Real-time safety** (`crates/trama-engine/tests/realtime.rs`): the
    processor runs under `assert_no_alloc`, which aborts the test if the
    audio path allocates, with step players, gains and loopers recording,
-   playing, being swapped and having their clips copied out. `clocks_apart.rs` does the same for the input's
+   playing, being swapped and having their clips copied out, and synths
+   playing more notes than they have voices and room for. `clocks_apart.rs` does the same for the input's
    resampler and the cushion.
 6. **End to end, without hardware**: `cargo run -p trama-io --example
    fake_gear` creates a pretend Launchpad on virtual MIDI ports (Linux and
