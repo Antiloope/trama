@@ -54,6 +54,7 @@ fn player(id: ModuleId, midi_to: &[DeviceId]) -> StepPlayerDescription {
         gate_pulses: 3,
         pattern: vec![None; 8],
         midi_to: midi_to.to_vec(),
+        nodes: Vec::new(),
     }
 }
 

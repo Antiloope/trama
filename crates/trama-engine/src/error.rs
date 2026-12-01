@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use trama_protocol::{Jack, MAX_SCENES, MAX_TRACKS, ModuleId, NodeId};
+use trama_protocol::{Jack, MAX_SCENES, MAX_TRACKS, MAX_VOICES, ModuleId, NodeId};
 
 /// Why a patch cannot be prepared, or cannot be sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +19,9 @@ pub enum EngineError {
     /// A looper with no tracks or too many, no scenes or too many, other
     /// than one or two channels, or no memory.
     InvalidLooper(NodeId),
+    /// A synth with no voices or too many, or a setting that is not a
+    /// number or outside its limits.
+    InvalidSynth(NodeId),
     /// A looper follows a clock the patch does not have.
     UnknownLooperClock {
         looper: NodeId,
@@ -32,6 +35,12 @@ pub enum EngineError {
     UnknownClock {
         player: ModuleId,
         clock: ModuleId,
+    },
+    /// A step player sends its notes to a node the graph does not have, or
+    /// that does not take notes.
+    NotAnInstrument {
+        player: ModuleId,
+        node: NodeId,
     },
     /// A step player with no steps, more than
     /// [`MAX_STEPS`](trama_protocol::MAX_STEPS), or steps of no pulses.
@@ -64,6 +73,10 @@ impl fmt::Display for EngineError {
                 "looper {id} needs 1 to {MAX_TRACKS} tracks, 1 to {MAX_SCENES} scenes, 1 or 2 \
                  channels and some memory"
             ),
+            EngineError::InvalidSynth(id) => write!(
+                f,
+                "synth {id} needs 1 to {MAX_VOICES} voices and every setting within its limits"
+            ),
             EngineError::UnknownLooperClock { looper, clock } => write!(
                 f,
                 "looper {looper} follows clock {clock}, which is not in the patch"
@@ -83,6 +96,10 @@ impl fmt::Display for EngineError {
                     "step player {player} follows clock {clock}, which is not in the patch"
                 )
             }
+            EngineError::NotAnInstrument { player, node } => write!(
+                f,
+                "step player {player} sends notes to node {node}, which does not play them"
+            ),
             EngineError::InvalidStepPlayer(id) => {
                 write!(
                     f,

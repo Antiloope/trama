@@ -15,6 +15,7 @@ use trama_protocol::{
 };
 
 use crate::modules::ModuleState;
+use crate::patch::Curve;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -50,8 +51,18 @@ pub enum Shape {
     Keyboard,
 }
 
+/// The values a control input takes from a control that moves, when its
+/// connection does not map them: the control's whole travel, from one end
+/// to the other, covers `low` to `high` along `curve`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub low: f32,
+    pub high: f32,
+    pub curve: Curve,
+}
+
 /// An input or an output, as a module's definition declares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Port {
     /// Unique among the module's inputs, and among its outputs: an input
     /// and an output may share a name, as a button and its light do.
@@ -62,6 +73,9 @@ pub struct Port {
     pub shape: Shape,
     /// Whether it takes more than one connection.
     pub several: bool,
+    /// For a control input that takes values, what a control's travel
+    /// covers.
+    pub span: Option<Span>,
 }
 
 impl Port {
@@ -72,6 +86,7 @@ impl Port {
             kind,
             shape: Shape::One,
             several,
+            span: None,
         }
     }
 
@@ -82,6 +97,7 @@ impl Port {
             kind,
             shape: Shape::One,
             several: true,
+            span: None,
         }
     }
 
@@ -95,6 +111,13 @@ impl Port {
     pub(crate) const fn keyboard(self) -> Port {
         Port {
             shape: Shape::Keyboard,
+            ..self
+        }
+    }
+
+    pub(crate) const fn ranged(self, low: f32, high: f32, curve: Curve) -> Port {
+        Port {
+            span: Some(Span { low, high, curve }),
             ..self
         }
     }

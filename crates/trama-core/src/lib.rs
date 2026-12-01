@@ -38,21 +38,23 @@ pub mod text;
 use std::collections::{BTreeSet, HashMap};
 
 pub use device::DeviceKind;
-pub use module::{Direction, Port, PortKind, Shape};
+pub use module::{Direction, Port, PortKind, Shape, Span};
 use module::{Effect, Effects, EngineHalf, Module};
 use modules::clock::Clock;
 use modules::gain::Gain;
 use modules::keyboard::Keyboard;
 use modules::looper::Looper;
 use modules::step_sequencer::StepSequencer;
+use modules::synth::Synth;
 pub use modules::{ModuleSettings, ModuleState};
 pub use patch::{Connection, Curve, Keys, PatchError, Point, RowButtons, Transform, Zone};
 pub use text::TextError;
 use text::{Parsed, RESERVED_NAMES};
+use trama_protocol::midi::CC_ALL_NOTES_OFF;
 use trama_protocol::{
-    Action, Cell, ClockDescription, Command, Control, DeviceId, EngineCommand, EngineEvent,
-    EnginePatch, Input, Jack, Light, ModuleId, Name, NodeId, NodeKind, Notification,
-    StepPlayerDescription,
+    Action, Cell, Channel, ClockDescription, Command, Control, DeviceId, EngineCommand,
+    EngineEvent, EnginePatch, Input, Jack, Light, MidiMessage, ModuleId, Name, NodeId, NodeKind,
+    Notification, StepPlayerDescription,
 };
 
 /// The project's main clock.
@@ -212,6 +214,7 @@ impl Core {
             ModuleState::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
             ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
             ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
+            ModuleState::Synth(settings) => Box::new(Synth::new(node, settings).map_err(invalid)?),
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -374,6 +377,22 @@ impl Core {
         let connection = self.connections.remove(index);
         let mut out = Vec::new();
         self.unlight(&connection, &mut out);
+        // A note held by what was connected would never be let go.
+        if let Point::Module { module, port } = connection.to {
+            let notes = self
+                .port(module, port, Direction::Input)
+                .is_ok_and(|p| p.kind == PortKind::Notes);
+            if let Some(node) = self.instrument(module).filter(|_| notes) {
+                out.push(Output::Engine(EngineCommand::PlayMidi {
+                    node,
+                    message: MidiMessage::ControlChange {
+                        channel: Channel::ONE,
+                        controller: CC_ALL_NOTES_OFF,
+                        value: 0,
+                    },
+                }));
+            }
+        }
         Ok(out)
     }
 
@@ -486,11 +505,23 @@ impl Core {
                 }
                 _ => continue,
             };
-            let action = match (connection.transform, input.action) {
-                (Some(transform), Action::Move { value }) => Action::Move {
+            let span = self
+                .port(module, port, Direction::Input)
+                .ok()
+                .and_then(|p| p.span);
+            let action = match (connection.transform, span, input.action) {
+                (Some(transform), _, Action::Move { value }) => Action::Move {
                     value: transform.apply(value),
                 },
-                (_, action) => action,
+                (None, Some(span), Action::Move { value }) => Action::Move {
+                    value: Transform {
+                        from: input.control.travel(),
+                        to: (span.low, span.high),
+                        curve: span.curve,
+                    }
+                    .apply(value),
+                },
+                (_, _, action) => action,
             };
             commands.push(Command {
                 module,
@@ -575,17 +606,35 @@ impl Core {
                 Effect::Notify(notification) => out.push(Output::Notify(notification)),
                 Effect::Midi { output, message } if self.started => {
                     for connection in &self.connections {
-                        if let (Point::Module { module, port }, Point::Midi(device)) =
-                            (connection.from, connection.to)
-                        {
-                            if module == id && port == output {
+                        match (connection.from, connection.to) {
+                            (Point::Module { module, port }, _)
+                                if module != id || port != output => {}
+                            (_, Point::Midi(device)) => {
                                 out.push(Output::Notify(Notification::Midi { device, message }));
                             }
+                            (_, Point::Module { module, .. }) => {
+                                if let Some(node) = self.instrument(module) {
+                                    out.push(Output::Engine(EngineCommand::PlayMidi {
+                                        node,
+                                        message,
+                                    }));
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
                 Effect::Midi { .. } => {}
             }
+        }
+    }
+
+    /// The node of module `id`, if it is one that plays notes.
+    fn instrument(&self, id: ModuleId) -> Option<NodeId> {
+        let slot = self.slot(id)?;
+        match slot.module.engine_half() {
+            EngineHalf::Node(kind) if kind.takes_notes() => Some(slot.node),
+            _ => None,
         }
     }
 
@@ -758,7 +807,10 @@ impl Core {
             (End::Port(output), End::Audio) if output.kind == PortKind::Audio => PortKind::Audio,
             (End::Port(output), End::Port(input))
                 if output.kind == input.kind
-                    && matches!(output.kind, PortKind::Audio | PortKind::Clock) =>
+                    && matches!(
+                        output.kind,
+                        PortKind::Audio | PortKind::Notes | PortKind::Clock
+                    ) =>
             {
                 output.kind
             }
@@ -949,6 +1001,7 @@ impl Core {
                     gate_pulses,
                     pattern,
                     midi_to: midi_to(PortKind::Notes),
+                    nodes: self.instruments_of(slot.id),
                 }),
                 EngineHalf::Node(kind) => {
                     patch.graph.add(slot.node, kind);
@@ -999,6 +1052,26 @@ impl Core {
             patch.graph.connect(from, to);
         }
         patch
+    }
+
+    /// The nodes that play the notes of module `id`.
+    fn instruments_of(&self, id: ModuleId) -> Vec<NodeId> {
+        let mut nodes = Vec::new();
+        for connection in &self.connections {
+            if let (Point::Module { module, port }, Point::Module { module: to, .. }) =
+                (connection.from, connection.to)
+            {
+                let notes = self
+                    .port(module, port, Direction::Output)
+                    .is_ok_and(|p| p.kind == PortKind::Notes);
+                if let Some(node) = self.instrument(to).filter(|_| module == id && notes) {
+                    if !nodes.contains(&node) {
+                        nodes.push(node);
+                    }
+                }
+            }
+        }
+        nodes
     }
 
     /// The graph jack an audio point is.

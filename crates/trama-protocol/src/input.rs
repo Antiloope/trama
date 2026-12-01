@@ -55,6 +55,21 @@ impl Control {
             None => panic!("not a name"),
         }
     }
+
+    /// The values it sends as it moves, from one end of its travel to the
+    /// other: -1.0 to 1.0 for a pitch bend wheel and a stick's axis, named
+    /// `…stick_x` or `…stick_y`; 0.0 to 1.0 for everything else.
+    pub fn travel(&self) -> (f32, f32) {
+        let bipolar = match self {
+            Control::Bend { .. } => true,
+            Control::Named(name) => {
+                let name = name.as_str();
+                name.ends_with("stick_x") || name.ends_with("stick_y")
+            }
+            _ => false,
+        };
+        if bipolar { (-1.0, 1.0) } else { (0.0, 1.0) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

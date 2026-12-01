@@ -40,6 +40,7 @@ mod graph;
 mod looper;
 mod patch;
 mod processor;
+mod synth;
 
 use std::collections::VecDeque;
 

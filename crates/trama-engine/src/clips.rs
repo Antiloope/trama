@@ -8,9 +8,8 @@
 //! it and hands it back. A clip is put into a looper's memory when the
 //! looper is prepared, off the audio thread.
 
+use trama_dsp::hermite;
 use trama_protocol::NodeId;
-
-use crate::looper::hermite;
 
 /// The most frames of clips the processor copies in one block.
 pub(crate) const COPY_FRAMES_PER_BLOCK: usize = 64 * 1024;

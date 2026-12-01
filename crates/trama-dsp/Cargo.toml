@@ -1,0 +1,17 @@
+[package]
+name = "trama-dsp"
+description = "Trama's building blocks of sound: oscillators, filters, envelopes and voices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# No crates at all: these blocks are plain arithmetic.
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+hound = "3.5.1"

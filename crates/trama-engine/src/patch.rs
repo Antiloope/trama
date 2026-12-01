@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Patches ready to run on the audio thread: the audio graph, loopers
-//! included, the clocks, and the step players that follow them.
+//! Patches ready to run on the audio thread: the audio graph, loopers and
+//! synths included, the clocks, and the step players that follow them and
+//! play their notes on devices and on the graph's synths.
 //!
 //! [`prepare`] checks an [`EnginePatch`] and allocates, off the audio
 //! thread, everything running it needs. Running a prepared patch, and
@@ -50,6 +51,8 @@ struct StepPlayer {
     /// The note it is holding down, if any.
     sounding: Option<u8>,
     midi_to: Vec<DeviceId>,
+    /// The nodes of the graph that play its notes.
+    nodes: Vec<NodeId>,
 }
 
 /// Where the processor's MIDI and events go.
@@ -80,6 +83,24 @@ impl Outbox {
     pub(crate) fn event(&mut self, event: EngineEvent) {
         if self.events.push(event).is_err() {
             self.dropped += 1;
+        }
+    }
+
+    /// Sends `message` to `devices`, and plays it on the nodes `nodes` of
+    /// `graph`, at sample `at`.
+    fn notes(
+        &mut self,
+        graph: &mut PreparedGraph,
+        devices: &[DeviceId],
+        nodes: &[NodeId],
+        at: u64,
+        message: MidiMessage,
+    ) {
+        self.send(devices, at, message);
+        for &node in nodes {
+            if !graph.play(node, at, message) {
+                self.dropped += 1;
+            }
         }
     }
 }
@@ -126,8 +147,9 @@ impl PreparedPatch {
             return;
         }
         clock.playing = false;
-        for player in self.players.iter_mut().filter(|p| p.clock == index) {
-            player.release(at, out);
+        let PreparedPatch { players, graph, .. } = self;
+        for player in players.iter_mut().filter(|p| p.clock == index) {
+            player.release(at, out, graph);
         }
         let midi_to = &self.clocks[index].midi_to;
         out.send(midi_to, at, MidiMessage::Stop);
@@ -176,7 +198,10 @@ impl PreparedPatch {
     /// and the steps of the players that follow it.
     pub(crate) fn run_clocks(&mut self, start: u64, end: u64, out: &mut Outbox) {
         let PreparedPatch {
-            clocks, players, ..
+            clocks,
+            players,
+            graph,
+            ..
         } = self;
         for (index, clock) in clocks.iter_mut().enumerate() {
             if !clock.playing {
@@ -188,7 +213,7 @@ impl PreparedPatch {
                 let at = (clock.next_pulse_at as u64).max(start);
                 out.send(&clock.midi_to, at, MidiMessage::Clock);
                 for player in players.iter_mut().filter(|p| p.clock == index) {
-                    player.pulse(clock.pulse, at, out);
+                    player.pulse(clock.pulse, at, out, graph);
                 }
                 clock.pulse += 1;
                 clock.next_pulse_at += clock.samples_per_pulse;
@@ -199,9 +224,10 @@ impl PreparedPatch {
     /// Before this patch replaces `old` at sample `at`: a clock that `old`
     /// also has keeps playing where it was, and a step player that `old`
     /// also has keeps holding its note if it still sends it to the same
-    /// devices on the same channel. Devices that stop getting a clock that
-    /// is playing get a stop, and notes that would be left hanging are
-    /// released. Loopers and gains carry over as the graph says.
+    /// devices and nodes on the same channel. Devices that stop getting a
+    /// clock that is playing get a stop, and notes that would be left
+    /// hanging are released. Loopers, gains and synths carry over as the
+    /// graph says.
     pub(crate) fn continue_from(
         &mut self,
         old: &mut PreparedPatch,
@@ -235,32 +261,37 @@ impl PreparedPatch {
                 p.id == old_player.id
                     && p.channel == old_player.channel
                     && p.midi_to == old_player.midi_to
+                    && p.nodes == old_player.nodes
             });
             match kept {
                 Some(player) => player.sounding = Some(note),
-                None => out.send(&old_player.midi_to, at, note_off(old_player.channel, note)),
+                // The synths that were playing it are in this graph now.
+                None => out.notes(
+                    &mut self.graph,
+                    &old_player.midi_to,
+                    &old_player.nodes,
+                    at,
+                    note_off(old_player.channel, note),
+                ),
             }
         }
     }
 }
 
 impl StepPlayer {
-    fn pulse(&mut self, pulse: u64, at: u64, out: &mut Outbox) {
+    fn pulse(&mut self, pulse: u64, at: u64, out: &mut Outbox, graph: &mut PreparedGraph) {
         let per_step = u64::from(self.pulses_per_step);
         let within_step = pulse % per_step;
         if within_step == 0 {
-            self.release(at, out);
+            self.release(at, out, graph);
             let step = ((pulse / per_step) % self.pattern.len() as u64) as u8;
             if let Some(note) = self.pattern[usize::from(step)] {
-                out.send(
-                    &self.midi_to,
-                    at,
-                    MidiMessage::NoteOn {
-                        channel: self.channel,
-                        note: note.pitch,
-                        velocity: note.velocity,
-                    },
-                );
+                let note_on = MidiMessage::NoteOn {
+                    channel: self.channel,
+                    note: note.pitch,
+                    velocity: note.velocity,
+                };
+                out.notes(graph, &self.midi_to, &self.nodes, at, note_on);
                 self.sounding = Some(note.pitch);
             }
             out.event(EngineEvent::StepStarted {
@@ -269,13 +300,14 @@ impl StepPlayer {
                 at_sample: at,
             });
         } else if within_step == u64::from(self.gate_pulses) {
-            self.release(at, out);
+            self.release(at, out, graph);
         }
     }
 
-    fn release(&mut self, at: u64, out: &mut Outbox) {
+    fn release(&mut self, at: u64, out: &mut Outbox, graph: &mut PreparedGraph) {
         if let Some(note) = self.sounding.take() {
-            out.send(&self.midi_to, at, note_off(self.channel, note));
+            let note_off = note_off(self.channel, note);
+            out.notes(graph, &self.midi_to, &self.nodes, at, note_off);
         }
     }
 }
@@ -347,6 +379,12 @@ pub(crate) fn prepare(
         {
             return Err(EngineError::InvalidStepPlayer(player.id));
         }
+        if let Some(&node) = player.nodes.iter().find(|&&n| !graph.takes_notes(n)) {
+            return Err(EngineError::NotAnInstrument {
+                player: player.id,
+                node,
+            });
+        }
         players.push(StepPlayer {
             id: player.id,
             clock,
@@ -356,6 +394,7 @@ pub(crate) fn prepare(
             pattern: player.pattern.clone(),
             sounding: None,
             midi_to: player.midi_to.clone(),
+            nodes: player.nodes.clone(),
         });
     }
 

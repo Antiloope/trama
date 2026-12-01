@@ -3,19 +3,21 @@
 //! The modules Trama ships.
 //!
 //! Every project has one [`clock`], its main clock. Step sequencers,
-//! gains, loopers and keyboards are added as needed, each with settings of
-//! its own.
+//! gains, loopers, keyboards and synths are added as needed, each with
+//! settings of its own.
 
 pub mod clock;
 pub mod gain;
 pub mod keyboard;
 pub mod looper;
 pub mod step_sequencer;
+pub mod synth;
 
 use gain::GainSettings;
 use keyboard::KeyboardSettings;
 use looper::{LooperSettings, LooperState};
 use step_sequencer::{StepSequencerSettings, StepSequencerState};
+use trama_protocol::SynthSettings;
 
 /// What kind of module to add, and how to set it up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +26,7 @@ pub enum ModuleSettings {
     Gain(GainSettings),
     Looper(LooperSettings),
     Keyboard(KeyboardSettings),
+    Synth(SynthSettings),
 }
 
 /// A module as it is: its settings and what was played into it, but not
@@ -41,11 +44,13 @@ pub enum ModuleState {
     Looper(LooperState),
     /// A keyboard's settings are all it has: its channel.
     Keyboard(KeyboardSettings),
+    /// A synth's settings are all it has.
+    Synth(SynthSettings),
 }
 
 impl ModuleState {
     /// What kind of module it is, as people call it: `clock`,
-    /// `step-sequencer`, `gain`, `looper`, `keyboard`.
+    /// `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`.
     pub fn kind(&self) -> &'static str {
         match self {
             ModuleState::Clock { .. } => "clock",
@@ -53,6 +58,7 @@ impl ModuleState {
             ModuleState::Gain(_) => "gain",
             ModuleState::Looper(_) => "looper",
             ModuleState::Keyboard(_) => "keyboard",
+            ModuleState::Synth(_) => "synth",
         }
     }
 }
@@ -67,6 +73,7 @@ impl From<ModuleSettings> for ModuleState {
             ModuleSettings::Gain(settings) => ModuleState::Gain(settings),
             ModuleSettings::Looper(settings) => ModuleState::Looper(LooperState::from(settings)),
             ModuleSettings::Keyboard(settings) => ModuleState::Keyboard(settings),
+            ModuleSettings::Synth(settings) => ModuleState::Synth(settings),
         }
     }
 }

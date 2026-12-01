@@ -4,7 +4,8 @@
 //! that starts and stops.
 //!
 //! Inputs: `play` starts and stops it, `tempo_up` and `tempo_down` change
-//! the tempo by [`TEMPO_NUDGE`], `tempo` sets it in BPM. Outputs: `clock`,
+//! the tempo by [`TEMPO_NUDGE`], `tempo` sets it in BPM (a knob covers 60
+//! to 180). Outputs: `clock`,
 //! for devices that follow MIDI clock and modules that follow a tempo, and
 //! the lights of `play` (green while playing, red while stopped),
 //! `tempo_up` and `tempo_down`.
@@ -15,6 +16,7 @@ use trama_protocol::{
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
 use crate::modules::ModuleState;
+use crate::patch::Curve;
 
 /// How many BPM `tempo_up` and `tempo_down` add or remove.
 pub const TEMPO_NUDGE: f64 = 5.0;
@@ -26,7 +28,7 @@ const PORTS: [Port; 8] = [
     Port::input("play", PortKind::Control, true),
     Port::input("tempo_up", PortKind::Control, true),
     Port::input("tempo_down", PortKind::Control, true),
-    Port::input("tempo", PortKind::Control, false),
+    Port::input("tempo", PortKind::Control, false).ranged(60.0, 180.0, Curve::Linear),
     Port::output("clock", PortKind::Clock),
     Port::output("play", PortKind::Lights),
     Port::output("tempo_up", PortKind::Lights),

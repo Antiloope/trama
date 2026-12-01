@@ -9,7 +9,7 @@
 //! its place in the bar and a step player the note it is holding.
 
 use crate::engine::StepNote;
-use crate::graph::GraphDescription;
+use crate::graph::{GraphDescription, NodeId};
 use crate::midi::Channel;
 use crate::name::{DeviceId, ModuleId};
 
@@ -50,6 +50,9 @@ pub struct StepPlayerDescription {
     pub pattern: Vec<Option<StepNote>>,
     /// The devices that get its notes.
     pub midi_to: Vec<DeviceId>,
+    /// The nodes of the graph that play its notes, such as synths: they
+    /// get them on the same samples as the devices.
+    pub nodes: Vec<NodeId>,
 }
 
 impl From<GraphDescription> for EnginePatch {

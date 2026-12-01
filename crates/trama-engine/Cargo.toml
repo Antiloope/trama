@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rtrb = "0.4.1"
+trama-dsp.workspace = true
 trama-protocol.workspace = true
 
 [lints]
@@ -16,3 +17,4 @@ workspace = true
 
 [dev-dependencies]
 assert_no_alloc = "1.1.2"
+hound = "3.5.1"
