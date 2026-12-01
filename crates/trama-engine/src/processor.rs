@@ -14,15 +14,15 @@ use crate::clips::{COPY_FRAMES_PER_BLOCK, ClipCopy, Progress};
 use crate::graph::{Frames, MAX_FRAMES};
 use crate::looper::Moment;
 use crate::patch::{Outbox, PreparedPatch};
-use crate::{EngineConfig, RAMP_SECONDS, ToProcessor};
+use crate::{EngineConfig, RAMP_SECONDS, Retired, ToProcessor};
 
 /// The half of the engine that lives on the audio thread.
 pub struct EngineProcessor {
     config: EngineConfig,
     inbox: Consumer<ToProcessor>,
-    /// Patches the processor stopped running, to be freed on the
-    /// controller's thread.
-    retired: Producer<Box<PreparedPatch>>,
+    /// Patches the processor stopped running, and pads samplers gave up,
+    /// to be freed on the controller's thread.
+    retired: Producer<Retired>,
     out: Outbox,
     patch: Box<PreparedPatch>,
     /// How many frames a gain takes to reach a new level.
@@ -41,7 +41,7 @@ impl EngineProcessor {
     pub(crate) fn new(
         config: EngineConfig,
         inbox: Consumer<ToProcessor>,
-        retired: Producer<Box<PreparedPatch>>,
+        retired: Producer<Retired>,
         events: Producer<EngineEvent>,
         midi: Producer<MidiOut>,
         copies: Consumer<Box<ClipCopy>>,
@@ -131,22 +131,28 @@ impl EngineProcessor {
         self.out.dropped
     }
 
-    /// Applies commands and swaps patches in the order they were sent. A
-    /// patch waits, and everything sent after it, while there is no room to
-    /// hand the old one back: the processor never frees a patch itself.
+    /// Applies commands, swaps patches and gives samplers their pads in
+    /// the order they were sent. A patch or pads wait, and everything sent
+    /// after them, while there is no room to hand back what they replace:
+    /// the processor never frees one itself.
     fn read_inbox(&mut self, at: u64) {
         while let Ok(next) = self.inbox.peek() {
-            if matches!(next, ToProcessor::Patch(_)) && self.retired.is_full() {
+            let replaces = matches!(next, ToProcessor::Patch(_) | ToProcessor::Pads { .. });
+            if replaces && self.retired.is_full() {
                 return;
             }
+            // There is room for what goes back: checked above, and only
+            // this thread pushes.
             match self.inbox.pop() {
                 Ok(ToProcessor::Command(command)) => self.apply(command, at),
                 Ok(ToProcessor::Patch(mut patch)) => {
                     patch.continue_from(&mut self.patch, at, self.ramp_frames, &mut self.out);
                     let old = std::mem::replace(&mut self.patch, patch);
-                    // There is room: checked above, and only this thread
-                    // pushes.
-                    let _ = self.retired.push(old);
+                    let _ = self.retired.push(Retired::Patch(old));
+                }
+                Ok(ToProcessor::Pads { node, mut pads }) => {
+                    self.patch.graph.swap_pads(node, &mut pads);
+                    let _ = self.retired.push(Retired::Pads(pads));
                 }
                 Err(_) => return,
             }
@@ -215,6 +221,9 @@ impl EngineProcessor {
             EngineCommand::SetLatency { frames } => self.latency = frames,
             EngineCommand::SetSynth { node, param, value } => {
                 patch.graph.set_synth(node, param, value);
+            }
+            EngineCommand::SetSamplerLevel { node, level } => {
+                patch.graph.set_sampler_level(node, level);
             }
             EngineCommand::PlayMidi { node, message } => {
                 if !patch.graph.play(node, at, message) {

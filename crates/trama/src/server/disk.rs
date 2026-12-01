@@ -13,6 +13,7 @@ use crossbeam_channel::{Receiver, Sender};
 use trama_engine::ClipAudio;
 
 use crate::project::{self, LOOPS};
+use crate::samples::SAMPLES;
 
 pub(super) enum Job {
     Text {
@@ -147,6 +148,7 @@ fn run(job: &Job) -> Result<(), String> {
                 folder.join(project::FILE),
                 folder.join(project::GEAR_FILE),
                 folder.join(LOOPS),
+                folder.join(SAMPLES),
             ] {
                 let removed = if written.is_dir() {
                     fs::remove_dir_all(&written)

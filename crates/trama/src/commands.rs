@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The commands that open, save and build the project, choose its devices
-//! and play its modules' inputs, in the running server. Each is a request
+//! The commands that open, save and build the project, choose its devices,
+//! bring in its samples and play its modules' inputs, in the running
+//! server. Each is a request
 //! of the API; this side reads the command line, makes folders absolute,
 //! asks what to do with unsaved changes, and prints the answer.
 
@@ -11,15 +12,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use trama::api::{
-    Action, AddRequest, Cell, ConnectRequest, ControlRequest, DisconnectRequest, LEARN_TIME,
-    LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest, SavePresetRequest, SaveRequest,
-    UnloadRequest, UsePresetRequest, UseRequest, describe_devices, describe_ports,
-    describe_presets,
+    Action, AddRequest, Cell, ChopRequest, ConnectRequest, ControlRequest, DisconnectRequest,
+    ImportRequest, LEARN_TIME, LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest,
+    ResampleRequest, SampleRequest, SavePresetRequest, SaveRequest, UnloadRequest,
+    UsePresetRequest, UseRequest, describe_devices, describe_ports, describe_presets,
+    describe_sample, describe_samples,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, SynthModuleEntry,
-    Timing,
+    GainEntry, KeyboardEntry, LooperEntry, Mode, ModuleEntry, Play, Press, SamplerEntry,
+    SequencerEntry, SynthModuleEntry, Timing,
 };
 use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
@@ -144,6 +146,35 @@ pub enum AddModule {
         #[command(flatten)]
         from: FromPreset,
         /// How many notes it plays at once, 1 to 16.
+        #[arg(long)]
+        voices: Option<u8>,
+    },
+    /// A sampler: samples of the project played from its pads and the notes
+    /// connected to its `notes`. `trama sample` and `trama chop` put
+    /// samples on its pads.
+    Sampler {
+        name: String,
+        #[command(flatten)]
+        from: FromPreset,
+        /// Rows of pads.
+        #[arg(long)]
+        rows: Option<u8>,
+        /// Columns of pads.
+        #[arg(long)]
+        columns: Option<u8>,
+        /// The note of pad 1, or, with --melodic, the note that plays the
+        /// sample as it was recorded: a name such as C2, or a MIDI number.
+        #[arg(long, value_parser = parse_root)]
+        root: Option<u8>,
+        /// Play one sample at the pitch of each note, instead of a sample
+        /// per pad.
+        #[arg(long)]
+        melodic: bool,
+        /// Play while the pad or the note is held, instead of the whole
+        /// sample.
+        #[arg(long)]
+        held: bool,
+        /// How many samples it plays at once, 1 to 16.
         #[arg(long)]
         voices: Option<u8>,
     },
@@ -363,6 +394,31 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
                 ..base
             };
             (name, ModuleEntry::Synth(entry))
+        }
+        AddModule::Sampler {
+            name,
+            from,
+            rows,
+            columns,
+            root,
+            melodic,
+            held,
+            voices,
+        } => {
+            let base = match preset(client, &from, "sampler")? {
+                Some(ModuleEntry::Sampler(entry)) => entry,
+                _ => SamplerEntry::default(),
+            };
+            let entry = SamplerEntry {
+                rows: rows.unwrap_or(base.rows),
+                columns: columns.unwrap_or(base.columns),
+                root: root.unwrap_or(base.root),
+                mode: if melodic { Mode::Melodic } else { base.mode },
+                play: if held { Play::Held } else { base.play },
+                voices: voices.unwrap_or(base.voices),
+                ..base
+            };
+            (name, ModuleEntry::Sampler(entry))
         }
     };
     client.add(&AddRequest {
@@ -689,6 +745,125 @@ fn control_target(target: &str) -> anyhow::Result<Target> {
         cell,
         note,
     })
+}
+
+pub fn import(client: &Client, paths: &[PathBuf]) -> anyhow::Result<()> {
+    let paths = paths
+        .iter()
+        .map(|path| absolute(path).map(|path| path.display().to_string()))
+        .collect::<anyhow::Result<_>>()?;
+    let reply = client.import(&ImportRequest { paths })?;
+    let width = reply
+        .samples
+        .iter()
+        .map(|s| s.file.len())
+        .max()
+        .unwrap_or(0);
+    for sample in &reply.samples {
+        println!("{:<width$}  {}", sample.file, describe_sample(sample));
+    }
+    for skipped in &reply.skipped {
+        println!("skipped {}: {}", skipped.path, skipped.reason);
+    }
+    match reply.samples.len() {
+        0 => println!("nothing imported"),
+        1 => println!("1 sample in the project's samples"),
+        n => println!("{n} samples in the project's samples"),
+    }
+    Ok(())
+}
+
+pub fn samples(client: &Client) -> anyhow::Result<()> {
+    print!("{}", describe_samples(&client.samples()?));
+    Ok(())
+}
+
+/// Puts `file`, or the part of it between `seconds`, on a pad, or empties
+/// the pad without a `file`.
+pub fn sample(
+    client: &Client,
+    module: &str,
+    file: Option<&str>,
+    pad: Option<u8>,
+    seconds: (Option<f64>, Option<f64>),
+) -> anyhow::Result<()> {
+    let (start, end) = match (file, seconds) {
+        (Some(file), (start, end)) if start.is_some() || end.is_some() => {
+            let rate = client
+                .samples()?
+                .samples
+                .into_iter()
+                .find(|s| s.file == file)
+                .map(|s| s.sample_rate)
+                .ok_or_else(|| {
+                    anyhow!("the project has no sample {file}: trama samples lists them")
+                })?;
+            let frame = |seconds: Option<f64>| -> anyhow::Result<Option<u64>> {
+                seconds
+                    .map(|seconds| {
+                        if seconds.is_finite() && seconds >= 0.0 {
+                            Ok((seconds * f64::from(rate)).round() as u64)
+                        } else {
+                            Err(anyhow!("{seconds} is no time in a sample"))
+                        }
+                    })
+                    .transpose()
+            };
+            (frame(start)?, frame(end)?)
+        }
+        _ => (None, None),
+    };
+    client.sample(&SampleRequest {
+        module: module.into(),
+        pad,
+        file: file.map(Into::into),
+        start,
+        end,
+    })?;
+    let place = pad.map_or_else(|| module.to_string(), |pad| format!("{module} pad {pad}"));
+    match file {
+        Some(file) => println!("{place} plays {file}"),
+        None => println!("{place} is empty"),
+    }
+    Ok(())
+}
+
+pub fn chop(
+    client: &Client,
+    module: &str,
+    file: &str,
+    slices: Option<u8>,
+    first: Option<u8>,
+) -> anyhow::Result<()> {
+    client.chop(&ChopRequest {
+        module: module.into(),
+        file: file.into(),
+        slices,
+        first,
+    })?;
+    println!("{file} is spread over the pads of {module}");
+    Ok(())
+}
+
+/// Makes the clip `clip`, written `looper.clips:scene,track`, a sample on
+/// a pad of `sampler`.
+pub fn resample(client: &Client, clip: &str, sampler: &str, pad: Option<u8>) -> anyhow::Result<()> {
+    let written =
+        || anyhow!("{clip:?}: a clip is written looper.clips:scene,track, such as loops.clips:1,2");
+    let target = control_target(clip).map_err(|_| written())?;
+    let Some(cell) = target.cell.filter(|_| target.input == "clips") else {
+        return Err(written());
+    };
+    let made = client.resample(&ResampleRequest {
+        looper: target.module.clone(),
+        scene: cell.row,
+        track: cell.column,
+        sampler: sampler.into(),
+        pad,
+    })?;
+    let place = pad.map_or_else(|| sampler.to_string(), |pad| format!("{sampler} pad {pad}"));
+    println!("{} made from {clip}; {place} plays it", made.file);
+    Ok(())
 }
 
 /// Runs `request`, which leaves what is open, discarding its changes if it

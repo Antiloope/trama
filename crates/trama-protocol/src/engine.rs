@@ -4,8 +4,8 @@
 //!
 //! Everything here is `Copy` and fixed-size, so it can cross the lock-free
 //! queues to and from the audio thread without allocating. Clocks and step
-//! players are named by the module they belong to; audio nodes, loopers
-//! and synths included, by their [`NodeId`].
+//! players are named by the module they belong to; audio nodes, loopers,
+//! synths and samplers included, by their [`NodeId`].
 
 use std::time::Instant;
 
@@ -123,6 +123,15 @@ pub enum EngineCommand {
         node: NodeId,
         param: SynthParam,
         value: f32,
+    },
+    /// Set the level of the sampler `node` of the running graph to
+    /// `level`, in decibels, kept within
+    /// [`SAMPLER_LEVELS`](crate::SAMPLER_LEVELS). It glides there like a
+    /// gain. Ignored when the graph has no such sampler or `level` is not
+    /// a number.
+    SetSamplerLevel {
+        node: NodeId,
+        level: f32,
     },
     /// Play `message` on the node `node` of the running graph, which takes
     /// notes, at the start of the next block: a note on or off, the pitch

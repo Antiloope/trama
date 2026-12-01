@@ -3,21 +3,23 @@
 //! The modules Trama ships.
 //!
 //! Every project has one [`clock`], its main clock. Step sequencers,
-//! gains, loopers, keyboards and synths are added as needed, each with
-//! settings of its own.
+//! gains, loopers, keyboards, synths and samplers are added as needed,
+//! each with settings of its own.
 
 pub mod clock;
 pub mod gain;
 pub mod keyboard;
 pub mod looper;
+pub mod sampler;
 pub mod step_sequencer;
 pub mod synth;
 
 use gain::GainSettings;
 use keyboard::KeyboardSettings;
 use looper::{LooperSettings, LooperState};
+use sampler::SamplerState;
 use step_sequencer::{StepSequencerSettings, StepSequencerState};
-use trama_protocol::SynthSettings;
+use trama_protocol::{SamplerSettings, SynthSettings};
 
 /// What kind of module to add, and how to set it up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +29,7 @@ pub enum ModuleSettings {
     Looper(LooperSettings),
     Keyboard(KeyboardSettings),
     Synth(SynthSettings),
+    Sampler(SamplerSettings),
 }
 
 /// A module as it is: its settings and what was played into it, but not
@@ -46,11 +49,12 @@ pub enum ModuleState {
     Keyboard(KeyboardSettings),
     /// A synth's settings are all it has.
     Synth(SynthSettings),
+    Sampler(SamplerState),
 }
 
 impl ModuleState {
     /// What kind of module it is, as people call it: `clock`,
-    /// `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`.
+    /// `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`, `sampler`.
     pub fn kind(&self) -> &'static str {
         match self {
             ModuleState::Clock { .. } => "clock",
@@ -59,6 +63,7 @@ impl ModuleState {
             ModuleState::Looper(_) => "looper",
             ModuleState::Keyboard(_) => "keyboard",
             ModuleState::Synth(_) => "synth",
+            ModuleState::Sampler(_) => "sampler",
         }
     }
 }
@@ -74,6 +79,7 @@ impl From<ModuleSettings> for ModuleState {
             ModuleSettings::Looper(settings) => ModuleState::Looper(LooperState::from(settings)),
             ModuleSettings::Keyboard(settings) => ModuleState::Keyboard(settings),
             ModuleSettings::Synth(settings) => ModuleState::Synth(settings),
+            ModuleSettings::Sampler(settings) => ModuleState::Sampler(SamplerState::from(settings)),
         }
     }
 }

@@ -1,15 +1,15 @@
 # Trama
 
 Trama connects synths, MIDI controllers and gamepads and plays them together,
-in time with the sound card, without a DAW, and has a synth of its own. It
-is free software written in Rust, and runs on Linux and macOS.
+in time with the sound card, without a DAW, and has a synth and a sampler of
+its own. It is free software written in Rust, and runs on Linux and macOS.
 
 Trama runs as a server with one project open, a folder that holds
 everything a song needs, which commands in other terminals build, play,
 save and open through its API. A project is a patch: modules such as a step
-sequencer, a looper, a gain or a synth, connected to the devices the way a
-patchbay connects gear; [the architecture](docs/architecture.md) explains modules
-and connections.
+sequencer, a looper, a gain, a synth or a sampler, connected to the devices
+the way a patchbay connects gear; [the architecture](docs/architecture.md)
+explains modules and connections.
 
 Three example projects come with it. In one, an 8-step sequencer and a
 looper share a grid controller: the grid edits the pattern and shows the
@@ -122,7 +122,8 @@ A project is a folder:
 my-song/
 ├── trama.yaml   the modules, with their settings and what was played into them, and the connections
 ├── gear.yaml    the devices it uses and how to recognise them
-└── loops/       what the loopers recorded, one WAV file per clip
+├── loops/       what the loopers recorded, one WAV file per clip
+└── samples/     the sound files its samplers play (see "Trama's sampler")
 ```
 
 ```sh
@@ -309,10 +310,62 @@ trama preset use pad bass              # give one to a synth while it plays
 
 Using a preset copies its settings into the module, so a project never
 depends on a preset to open. Any module's settings can be saved as one (a
-looper's without its recordings). A synth glides to the new sound and keeps
+looper's without its recordings, a sampler's without its samples). A synth
+glides to the new sound and keeps
 its notes, a gain glides to its level, and a keyboard lets go of its notes
 and plays on its new channel; the other kinds take a preset when they are
 added, with `trama add <kind> <name> --preset <preset>`.
+
+### Trama's sampler
+
+A `sampler` module plays samples: sound files in the project's `samples/`
+folder. It has a grid of pads, 4 × 4 unless `--rows` and `--columns` say
+otherwise. Pad 1 is the bottom-left one, and pads count along each row,
+then up. Each pad is also a MIDI note, from `--root` (36, C2, by default),
+so a grid, a step sequencer on the chromatic scale, a keyboard or a MIDI
+pad box plays it:
+
+```sh
+trama import ~/sounds/drums /media/me/DRIVE   # copy files and folders into samples/
+trama samples                                 # what the project has
+trama add sampler drums
+trama sample drums drums/kick.wav --pad 1     # a sample on a pad
+trama sample drums DRIVE/break.flac --pad 2 --start 1.5 --end 2   # a part of one, in seconds
+trama chop drums DRIVE/break.flac --first 5 --slices 8           # equal slices on pads 5 to 12
+trama sample drums --pad 1 --clear            # an empty pad again
+trama connect pads.pads:1-4,1-4 drums.pads    # played from a grid, which lights the pads that hold a sample
+trama connect seq.notes drums.notes
+trama connect drums.out_left audio-out.1
+trama connect drums.out_right audio-out.2
+trama set drums.level -6
+```
+
+- **Importing**: `trama import` copies WAV, AIFF and FLAC files, of 16, 24
+  or 32-bit integers or floats, mono or stereo (of more channels, the first
+  two), up to ten minutes each. A folder keeps its name and the folders
+  inside it. A drive is a folder, so a device that mounts as a drive and
+  shows its sounds as files imports the same way. Hidden files and files of
+  other kinds are left out; a name another file has gets `-2`, `-3`..., and
+  a file already there is not copied again. Files are copied at once,
+  whatever autosave says. On macOS, the terminal asks for permission the
+  first time it reads a removable drive; System Settings, Privacy &
+  Security, Files and Folders changes the answer.
+- **Playing**: a pad plays its whole sample, or with `--held` while it is
+  held, and the sustain pedal holds it. A pad played again starts over. The
+  sampler plays up to `--voices` samples at once (1 to 16, 8 by default).
+- **Melodic**: `trama add sampler vox --melodic --root C4` plays one sample
+  at the pitch of each note: `--root` plays it as it was recorded, an octave
+  up plays it twice as fast, and the pitch bend wheel bends it two
+  semitones either way. It takes its sample without a pad: `trama sample
+  vox vox.aif`.
+- **Resampling**: `trama resample loops.clips:1,2 drums --pad 9` copies the
+  clip of scene 1, track 2 of the looper `loops` into `samples/` as
+  `loops-scene-1-track-2.wav`, and puts it on pad 9.
+
+`trama.yaml` names each pad's sample by its path inside `samples/`, and a
+part of one by its frames. Saving the project in another folder copies its
+samples; a pad whose file is missing when the project opens is left empty,
+with a warning. A sampler's preset keeps its settings, not its samples.
 
 ### The example projects
 

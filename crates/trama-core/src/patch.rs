@@ -406,6 +406,13 @@ pub enum PatchError {
     /// A transform on a connection that does not carry controls, or one
     /// whose ranges do not work.
     InvalidTransform,
+    /// Samples go on the pads of samplers only.
+    NotASampler(ModuleId),
+    /// A sample a sampler cannot take, on a pad it may not have.
+    InvalidSample {
+        module: ModuleId,
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for PatchError {
@@ -461,6 +468,10 @@ impl fmt::Display for PatchError {
             PatchError::InvalidTransform => f.write_str(
                 "only connections that carry controls take a transform, and its ranges must work",
             ),
+            PatchError::NotASampler(id) => {
+                write!(f, "{id} is no sampler: only samplers hold samples")
+            }
+            PatchError::InvalidSample { module, reason } => write!(f, "{module}: {reason}"),
         }
     }
 }

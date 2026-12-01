@@ -175,6 +175,59 @@ enum Command {
         #[arg(allow_negative_numbers = true)]
         value: f32,
     },
+    /// Copy audio files (WAV, AIFF, FLAC), and every audio file in folders,
+    /// into the samples of the open project. A drive is a folder: `trama
+    /// import /media/me/DRIVE`.
+    Import {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// The samples of the open project.
+    Samples,
+    /// Put a sample of the project on a pad of a sampler, the whole of it or
+    /// a part: `trama sample drums kicks/808.wav --pad 1`.
+    Sample {
+        module: String,
+        /// A sample of the project, as `trama samples` lists it.
+        #[arg(required_unless_present = "clear")]
+        file: Option<String>,
+        /// The pad, counted from 1 at the bottom-left, along each row and
+        /// then up. A melodic sampler takes none.
+        #[arg(long)]
+        pad: Option<u8>,
+        /// Where the part starts, in seconds from the sample's start.
+        #[arg(long, conflicts_with = "clear")]
+        start: Option<f64>,
+        /// Where the part ends, in seconds from the sample's start.
+        #[arg(long, conflicts_with = "clear")]
+        end: Option<f64>,
+        /// Empty the pad.
+        #[arg(long, conflicts_with = "file")]
+        clear: bool,
+    },
+    /// Spread a sample of the project over the pads of a sampler, in equal
+    /// slices, one per pad.
+    Chop {
+        module: String,
+        file: String,
+        /// How many slices: every pad from the first by default.
+        #[arg(long)]
+        slices: Option<u8>,
+        /// The pad of the first slice, from 1.
+        #[arg(long)]
+        first: Option<u8>,
+    },
+    /// Copy a looper's clip into the project's samples and put it on a pad
+    /// of a sampler: `trama resample loops.clips:1,2 drums --pad 5` takes
+    /// scene 1 of track 2.
+    Resample {
+        /// The clip: looper.clips:scene,track.
+        clip: String,
+        sampler: String,
+        /// The pad, from 1. A melodic sampler takes none.
+        #[arg(long)]
+        pad: Option<u8>,
+    },
     /// List the audio outputs and inputs, MIDI ports and gamepads Trama can
     /// see. It needs no server.
     Doctor,
@@ -237,6 +290,25 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Connections) => commands::connections(&client()?),
         Some(Command::Press { input }) => commands::press(&client()?, &input),
         Some(Command::Set { input, value }) => commands::set(&client()?, &input, value),
+        Some(Command::Import { paths }) => commands::import(&client()?, &paths),
+        Some(Command::Samples) => commands::samples(&client()?),
+        Some(Command::Sample {
+            module,
+            file,
+            pad,
+            start,
+            end,
+            ..
+        }) => commands::sample(&client()?, &module, file.as_deref(), pad, (start, end)),
+        Some(Command::Chop {
+            module,
+            file,
+            slices,
+            first,
+        }) => commands::chop(&client()?, &module, &file, slices, first),
+        Some(Command::Resample { clip, sampler, pad }) => {
+            commands::resample(&client()?, &clip, &sampler, pad)
+        }
         Some(Command::Doctor) => doctor::run(),
     }
 }

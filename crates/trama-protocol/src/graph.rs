@@ -18,6 +18,7 @@
 use std::fmt;
 
 use crate::name::ModuleId;
+use crate::sampler::SamplerSettings;
 use crate::synth::SynthSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,13 +71,17 @@ pub enum NodeKind {
     /// Trama's own synth: it plays the notes it is sent, and sends its
     /// sound out of its one jack. It has no input jacks.
     Synth(SynthSettings),
+    /// Trama's sampler: it plays the samples of its pads for the notes it
+    /// is sent, out of two jacks, left and right. It has no input jacks;
+    /// its samples reach the engine apart from the graph.
+    Sampler(SamplerSettings),
 }
 
 impl NodeKind {
     /// How many input jacks a node of this kind has.
     pub fn inputs(self) -> u16 {
         match self {
-            NodeKind::AudioInput { .. } | NodeKind::Synth(_) => 0,
+            NodeKind::AudioInput { .. } | NodeKind::Synth(_) | NodeKind::Sampler(_) => 0,
             NodeKind::AudioOutput { .. } | NodeKind::Gain { .. } => 1,
             NodeKind::Looper {
                 tracks, channels, ..
@@ -89,6 +94,7 @@ impl NodeKind {
         match self {
             NodeKind::AudioOutput { .. } => 0,
             NodeKind::AudioInput { .. } | NodeKind::Gain { .. } | NodeKind::Synth(_) => 1,
+            NodeKind::Sampler(_) => 2,
             NodeKind::Looper {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
@@ -98,7 +104,7 @@ impl NodeKind {
     /// Whether it plays notes sent to it, by step players or as
     /// [`EngineCommand::PlayMidi`](crate::EngineCommand::PlayMidi).
     pub fn takes_notes(self) -> bool {
-        matches!(self, NodeKind::Synth(_))
+        matches!(self, NodeKind::Synth(_) | NodeKind::Sampler(_))
     }
 }
 
@@ -179,6 +185,9 @@ mod tests {
         let synth = NodeKind::Synth(SynthSettings::default());
         assert_eq!((synth.inputs(), synth.outputs()), (0, 1));
         assert!(synth.takes_notes() && !gain.takes_notes());
+        let sampler = NodeKind::Sampler(SamplerSettings::default());
+        assert_eq!((sampler.inputs(), sampler.outputs()), (0, 2));
+        assert!(sampler.takes_notes());
     }
 
     #[test]

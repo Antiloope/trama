@@ -15,6 +15,7 @@ use trama_protocol::{
 };
 
 use crate::modules::ModuleState;
+use crate::modules::sampler::Sampler;
 use crate::patch::Curve;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,5 +223,10 @@ pub(crate) trait Module {
     /// only when it is added.
     fn take_preset(&mut self, _state: &ModuleState, _out: &mut Effects) -> bool {
         false
+    }
+
+    /// The module as a sampler, whose pads take samples, if it is one.
+    fn as_sampler(&mut self) -> Option<&mut Sampler> {
+        None
     }
 }

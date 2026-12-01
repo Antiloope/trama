@@ -11,8 +11,9 @@
 //!    moving value that no transform maps covers the input's [`Span`];
 //! 2. let each of those modules handle it;
 //! 3. send what the modules produce where their outputs are connected:
-//!    engine commands ([`Output::Engine`]), notes to synths among them,
-//!    MIDI to devices and the lights of controls ([`Output::Notify`]);
+//!    engine commands ([`Output::Engine`]), notes to synths and samplers
+//!    among them, MIDI to devices and the lights of controls
+//!    ([`Output::Notify`]);
 //! 4. when modules or connections change, describe the engine patch anew
 //!    ([`Core::take_engine_patch`]).
 //!
@@ -45,6 +46,7 @@ use modules::clock::Clock;
 use modules::gain::Gain;
 use modules::keyboard::Keyboard;
 use modules::looper::Looper;
+use modules::sampler::{Region, Sampler};
 use modules::step_sequencer::StepSequencer;
 use modules::synth::Synth;
 pub use modules::{ModuleSettings, ModuleState};
@@ -216,6 +218,7 @@ impl Core {
             ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
             ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
             ModuleState::Synth(settings) => Box::new(Synth::new(node, settings).map_err(invalid)?),
+            ModuleState::Sampler(state) => Box::new(Sampler::new(node, state).map_err(invalid)?),
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -259,6 +262,31 @@ impl Core {
         let mut out = Vec::new();
         self.route(id, effects, &mut out);
         self.engine_patch_changed = true;
+        self.refresh_lights(&mut out);
+        Ok(out)
+    }
+
+    /// Puts samples on pads of the sampler `id`: each change names a pad,
+    /// from 0, and what it holds now, `None` to empty it. Either every
+    /// change is made or none. The sound itself reaches the engine apart.
+    pub fn set_samples(
+        &mut self,
+        id: ModuleId,
+        changes: &[(u8, Option<Region>)],
+    ) -> Result<Vec<Output>, PatchError> {
+        let slot = self
+            .modules
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or(PatchError::UnknownModule(id))?;
+        let sampler = slot
+            .module
+            .as_sampler()
+            .ok_or(PatchError::NotASampler(id))?;
+        sampler
+            .set(changes)
+            .map_err(|reason| PatchError::InvalidSample { module: id, reason })?;
+        let mut out = Vec::new();
         self.refresh_lights(&mut out);
         Ok(out)
     }

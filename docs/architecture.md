@@ -10,20 +10,21 @@ threads and crates. The reasons behind the main choices are in
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
 do one job (a clock, a step sequencer, a gain, a looper, a keyboard, a
-synth), and connections between them. The example sequencer project in `examples/` is one: an
+synth, a sampler), and connections between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
 the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
 inputs, a synth's audio or a microphone, can play through Trama to its
 outputs, and the looper records it into loops. Trama also has a synth of
 its own, a module like the others, which plays the notes sequencers and
-keyboards send it.
+keyboards send it, and a sampler, which plays sound files from its pads
+and the same notes.
 
 The `trama` server holds one project open and owns it; commands in other
 terminals are its clients, and see, change, save and open it through its
 API (see "The server"). A project is a folder: the patch, with what was
-played into each module, the devices it uses, and the loops its loopers
-recorded (see "Projects").
+played into each module, the devices it uses, the loops its loopers
+recorded, and the samples its samplers play (see "Projects").
 
 Trama does three jobs, and each job is a layer:
 
@@ -49,8 +50,8 @@ Trama does three jobs, and each job is a layer:
         │ EnginePatch        │                    │
         ▼                    │                    │
  ┌────────────────────────────────────────────────────────────┐
- │ ENGINE   clocks, step players, audio graph with loopers    │
- │          and synths                                        │
+ │ ENGINE   clocks, step players, audio graph with loopers,   │
+ │          synths and samplers                               │
  └────────────────────────────────────────────────────────────┘
         ▲ input block                │ output block
         │                            ▼
@@ -169,8 +170,8 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings. What each control shows |
-| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds. What each control shows |
+| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
 The core is the single source of truth for the patch and for every
@@ -222,6 +223,7 @@ Trama's modules:
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
 | keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
 | synth          | `notes`; one control input per setting: `osc1`, `osc2`, `detune`, `mix`, `pulse_width`, `noise`, `filter`, `cutoff`, `resonance`, `filter_env`, `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release`, `attack`, `decay`, `sustain`, `release`, `lfo_rate`, `lfo_filter`, `vibrato`, `level` | `out` (audio) | a synth node |
+| sampler        | `pads` (rows × columns), `notes`, `level` (dB)        | `out_left`, `out_right` (audio); lights of `pads` | a sampler node |
 
 A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
 channel. Any number of sequencers can play at once, each on its own
@@ -238,6 +240,18 @@ channel, with as many voices as its settings give it (1 to 16). Its other
 settings are its control inputs, each in its unit: a waveform or a filter
 mode is a choice, counted from 0, and a press moves it to the next; a
 cutoff is in Hz, a time in seconds, a level in decibels. See "The synth".
+
+A sampler has a grid of pads, and settings: its rows and columns (128
+pads at most), its root, its mode, how it plays, its voices (1 to 16) and
+its level. Pad `n`, counted from 0 at the bottom-left along each row and
+then up, is MIDI note `root + n`: a press on the pad plays that note, and
+so does the note from a sequencer or a keyboard. In pads mode each pad
+holds a part of a sample of the project, from a frame to a frame, and
+plays it as it was recorded; in melodic mode the sampler holds one sample,
+which every note plays at its own pitch, `root` as it was recorded. It
+plays the whole part (one-shot), or while the pad or the note is held, and
+the sustain pedal holds it (held). Its pads are dim when they hold a
+sample and white while pressed. See "The sampler".
 
 A looper has settings too: tracks and scenes (1 to 16 each), the channels
 of every track (1, or 2 for stereo: `in_1_left`, `in_1_right`…), whether
@@ -260,7 +274,7 @@ A **connection** goes from what produces to what receives:
 | a control of a device, a zone of a grid's pads, the buttons beside some of its rows, or a range of a MIDI controller's keys | a control input of a module |
 | a light output of a module                 | a control, a zone of pads, or buttons beside rows |
 | a notes or clock output                    | a device's MIDI input                           |
-| a notes output                             | a module's notes input, such as a synth's       |
+| a notes output                             | a module's notes input, such as a synth's or a sampler's |
 | a channel of the sound card's input, or an audio output | an audio input, or a channel of the sound card's output |
 | a clock output                             | a clock input                                   |
 
@@ -359,7 +373,8 @@ Trama plays:
 - a device that stops getting a playing clock gets a stop;
 - a looper in both keeps its memory and its loops (see "Loops");
 - a synth in both, by node id, keeps its voices, and every setting glides
-  from where it was to where it goes.
+  from where it was to where it goes;
+- a sampler in both, by node id, keeps its samples and its voices.
 
 ## The audio graph
 
@@ -370,15 +385,16 @@ them:
 - **nodes**: one channel of the sound card's input (`AudioInput`), one
   channel of its output (`AudioOutput`), a gain (`Gain`), a looper
   (`Looper`), whose jacks are its tracks' channels, a synth (`Synth`), with
-  one output jack;
+  one output jack, a sampler (`Sampler`), with two, left and right;
 - **cables**: from an output jack of a node to an input jack of another.
   Every cable carries one channel, so stereo is two cables. An output jack
   can feed any number of cables, cables that reach the same input jack are
   summed, and cables never form a loop.
 
 The core writes it from the audio connections: each gain module is a gain
-node, each looper a looper node, each synth a synth node, and each channel
-of the sound card in use an input or output node.
+node, each looper a looper node, each synth a synth node, each sampler a
+sampler node, and each channel of the sound card in use an input or output
+node.
 The description is plain data and knows nothing about who wrote it. The
 engine's controller checks it and **prepares** it off the audio thread:
 it works out the order to run the nodes in (every node after the ones it
@@ -538,6 +554,43 @@ and a keyboard lets go of its notes first. The other kinds change what they
 are, their grid or their memory, with their settings, so they take a
 preset only when they are added.
 
+## The sampler
+
+A sampler module's engine half is a node of the audio graph. Notes reach
+it as they reach a synth: a step player's on their sample, live ones at the
+start of the next block. In pads mode a note plays its pad's part of a
+sample frame by frame, as it was recorded; in melodic mode it plays the one
+sample at its pitch, reading between frames along a cubic (Hermite) curve,
+and the pitch bend wheel bends it ±2 semitones. A mono sample plays on both
+jacks.
+
+- **Voices.** A sampler has twice the voices its settings give it, made
+  when it is prepared, so voices fading out leave room for those that play.
+  A pad played again starts over, and what it played fades out; when every
+  voice plays, the one started longest ago fades out for the new one.
+- **No clicks.** A voice fades in over 1 ms, so a part that starts in the
+  middle of a sound does not click, out over the last 3 ms of its part, and
+  over 10 ms when a held note is let go. Its level glides like a gain's.
+- **Samples apart from the patch.** The patch is plain data, and samples
+  are megabytes of audio, so they reach the engine apart: the controller
+  hands the processor a table of pads (`EngineController::set_pads`), each
+  a part of a `Sample` at the engine's sample rate, through the queue the
+  patches go through, so it reaches the patch sent before it. The processor
+  swaps it for the table the sampler had and hands that back, as it hands
+  back patches; a swapped patch moves the table to the sampler with the
+  same node id.
+- **Never freed on the audio thread.** Samples are shared (`Arc`): the
+  pads that use one file share it, and every voice keeps the sample it
+  plays, so a pad given another sample lets what it played ring on. The
+  controller keeps a reference to every sample it handed over, and lets it
+  go only once nothing else holds it, so the last reference never goes on
+  the audio thread.
+
+The server reads the files (see "Projects"): the reader's threads decode a
+sample the first time a pad holds it and convert it to the engine's sample
+rate with rubato's sinc resampler, and the project thread gives each
+sampler its pads whenever what they hold, or the patch, changes.
+
 ## Audio input
 
 cpal opens a sound card's input and output as two streams, each with a
@@ -669,7 +722,8 @@ come out within a fraction of a millisecond of where they belong.
   └──────────────────────────────────────────┘
 ```
 
-The server also runs its API's thread and the disk's (see "The server").
+The server also runs its API's thread, the disk's and the reader's (see
+"The server").
 
 The engine has two halves: the **controller**, on the core's thread, sends
 `EngineCommand`s and prepared patches and reads `EngineEvent`s; the
@@ -712,7 +766,7 @@ trama/
 │   ├── trama-engine/     the real-time engine (no devices, no sound card)
 │   ├── trama-core/       the brain: the patch, modules, connections, scales
 │   ├── trama-io/         adapters: sound card in and out, Launchpad X, MIDI controllers, synths, gamepads
-│   └── trama/            the program and its server: wires everything together
+│   └── trama/            the program and its server: wires everything together, reads samples
 ├── docs/                 this document and the decision log
 ├── examples/             example projects
 └── scripts/              repository checks
@@ -754,7 +808,7 @@ The main outside libraries:
 |---------------------|----------------|-----------------------------------------------|
 | `rtrb`              | engine, io     | lock-free queues to and from the audio threads |
 | `cpal`              | io             | the sound card (PipeWire, ALSA, CoreAudio)    |
-| `rubato`            | io             | resampling an input on a clock of its own     |
+| `rubato`            | io, program    | resampling an input on a clock of its own; converting samples to the engine's sample rate |
 | `midir`             | io             | MIDI ports (ALSA, CoreMIDI)                   |
 | `gilrs`             | io             | gamepads (evdev, IOKit)                       |
 | `crossbeam-channel` | io, program    | channels between normal threads               |
@@ -763,15 +817,17 @@ The main outside libraries:
 | `serde`, `serde_json` | program      | the API's JSON                                |
 | `serde_yaml_ng`     | program        | project files                                 |
 | `hound`             | program; tests of dsp and engine | loops and presets' renders as WAV files; the engine's renders and snapshots |
+| `symphonia`         | program        | reading samples: WAV, AIFF and FLAC files      |
 | `ureq`              | program        | commands talking to the server                |
 
 ## The program
 
 `trama` without a command runs the server (below), and the commands that
 see, build, save, open and play its project, choose its devices and keep
-presets (`status`, `add`, `remove`, `ports`, `connect`, `disconnect`,
-`connections`, `press`, `set`, `save`, `load`, `unload`, `autosave`,
-`devices`, `use`, `replace`, `presets`, `preset`) are clients of it. `trama doctor` lists the
+presets and samples (`status`, `add`, `remove`, `ports`, `connect`,
+`disconnect`, `connections`, `press`, `set`, `save`, `load`, `unload`,
+`autosave`, `devices`, `use`, `replace`, `presets`, `preset`, `import`,
+`samples`, `sample`, `chop`, `resample`) are clients of it. `trama doctor` lists the
 audio outputs and inputs, with their channels, and the MIDI ports and
 gamepads it finds; it needs no server.
 
@@ -817,7 +873,8 @@ inputs: a status, a control for a module, a change to the patch, a device,
 a save, a project to open, a new client to tell about changes. The
 devices' adapters run on threads of their own and send their presses to
 it. It hands the files to write to the disk
-thread, so it never waits for the disk. The API thread
+thread, and the samples to import and decode to the reader's two threads,
+so it never waits for the disk. The API thread
 turns each request into one of those messages and waits for the answer,
 so requests never touch the core and are handled one at a time, in order.
 
@@ -838,6 +895,11 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `GET /api/presets/<name>` | a preset, with the module it describes, as `POST /api/add` takes it |
 | `POST /api/save-preset` | keep a `module`'s settings as the user's `preset`         |
 | `POST /api/use-preset` | give a `preset` to a `module` of its kind while it plays  |
+| `POST /api/import`   | copy files and folders, absolute `paths`, into the samples of what is open; answers what was imported and what was left out, and why |
+| `GET /api/samples`   | the project's samples, with their frames, sample rate and channels |
+| `POST /api/sample`   | put a `file`, from frame `start` to frame `end`, on `pad` of the sampler `module`, or empty the pad without a `file` |
+| `POST /api/chop`     | spread a `file` over the pads of the sampler `module` in equal `slices`, from pad `first` |
+| `POST /api/resample` | copy clip `scene`, `track` of a `looper` into the samples, and put it on `pad` of a `sampler`; answers its `file` |
 | `POST /api/save`     | save, or with a `folder` save there and open that folder        |
 | `POST /api/load`     | open the project in a `folder`; 409 if what is open would lose changes, unless `discard` |
 | `POST /api/unload`   | go back to an empty scratch project; 409 like `load`            |
@@ -855,8 +917,9 @@ announce, and 400 with the reason when they are refused.
 The changes WebSocket sends the whole status first, then every change: a
 clock's transport and tempo, a sequencer's steps and playhead, modules
 added and removed, connections made and removed, devices added, connected,
-missing, replaced and removed, and the project: what is open, whether it
-has unsaved changes, its autosave. Opening another
+missing, replaced and removed, what each pad of a sampler holds, samples
+joining the project, and the project: what is open, whether it has unsaved
+changes, its autosave. Opening another
 project sends every client a new snapshot. Lights and
 MIDI are for devices and stay out. The project thread puts both the
 snapshot and the changes in the client's queue, so none is lost or
@@ -900,7 +963,8 @@ A project is a folder:
 my-song/
 ├── trama.yaml   the modules, with their settings and what was played into them; the connections; autosave
 ├── gear.yaml    the devices it uses, the sound card's included, and how to recognise them
-└── loops/       one folder per looper, one WAV file per clip: scene-1-track-2.wav
+├── loops/       one folder per looper, one WAV file per clip: scene-1-track-2.wav
+└── samples/     the sound files its samplers play, in folders of any depth
 ```
 
 `trama.yaml` starts with `version: 1`; Trama reads every version up to its
@@ -908,7 +972,8 @@ own and refuses a newer one, saying so. It lists the modules in the order
 they were added, each with its kind and settings and what the core keeps
 of it (`ModuleState`): the main clock's tempo, a sequencer's pattern and
 octave, a gain's level and mute, which clips of a looper hold a recording
-and the bars each lasts, a synth's settings. What plays right now and where playheads are is
+and the bars each lasts, a synth's settings, a sampler's settings and the
+part of a sample each pad holds. What plays right now and where playheads are is
 not saved. Then the connections, written as "Writing points" says, a
 transform as a `cable` with its `map` and `curve`. A module's entry is also
 what `POST /api/add` takes.
@@ -948,6 +1013,46 @@ as on quit, the engine gets the new patch with the clips in its loopers'
 memory, the project starts stopped, and every client gets a new snapshot.
 A clip that does not fit in its looper's memory does not play, and its
 file stays.
+
+**Samples.** `samples/` holds the files samplers play: WAV, AIFF and FLAC,
+of integers or floats, of which the first two channels play, up to ten
+minutes each, named by their path inside `samples/`. `trama import` copies
+files there, and every audio file in folders, which keep their names and
+the folders inside them; a mounted drive is one more folder. Hidden files
+and files of other kinds are left out, a name another file has gets a
+number, and a file already there is not copied again. A file is copied
+whole beside its place and then linked into it, so a crash never leaves
+half a file under its name. Imports run on a thread of their own and
+write at once, whatever autosave says: samples are material for the
+project, not changes to its patch. A pad names its sample by that path,
+and a part of it by frames at the file's own sample rate, so a part holds
+with any sound card:
+
+```yaml
+  drums:
+    kind: sampler
+    rows: 4
+    columns: 4
+    root: 36
+    mode: pads
+    play: one-shot
+    voices: 8
+    level: 0.0
+    pads:
+    - pad: 1
+      file: kicks/808.wav
+    - pad: 2
+      file: break.flac
+      start: 0
+      end: 22050
+```
+
+A melodic sampler names its one sample under `sample:` instead of `pads:`.
+Opening a project reads what each sample is from its header; a pad whose
+file is missing, or ends before its part, is left empty, with a warning.
+`trama resample` copies a looper's clip into `samples/`, from its file when
+the project has saved it and from the engine otherwise, and puts it on a
+pad.
 
 **Devices.** `gear.yaml` starts with `version: 1` too, and lists the
 devices in the order they were added, by the names the connections call
@@ -1023,10 +1128,12 @@ autosave, on unless a project turns it off, this happens at most a second
 after a change; without it, on `trama save`, which answers once it is all
 on disk. A project has unsaved changes when what it would write differs
 from what is on disk. `gear.yaml` is written the same way, and removed
-when the last device goes.
+when the last device goes. Saving in another folder copies the loops and
+the samples there.
 
 **The scratch project** always saves itself, loops included, so it
-survives a crash or a restart. It has changes when it is not empty.
+survives a crash or a restart. It has changes when it is not empty, and
+samples count.
 Saving it in a folder opens that project and empties the scratch project;
 leaving it any other way, with `load` or with a discard, empties it too.
 

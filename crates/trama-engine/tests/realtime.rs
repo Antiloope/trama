@@ -4,15 +4,16 @@
 //! memory allocator with one that aborts the test if anything allocates
 //! inside `assert_no_alloc`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use trama_engine::{Engine, EngineConfig};
+use trama_engine::{Engine, EngineConfig, Pad, Sample};
 use trama_protocol::EngineEvent;
 use trama_protocol::{
     Channel, ClockDescription, DeviceId, EngineCommand, EnginePatch, GraphDescription, MidiMessage,
-    ModuleId, NodeId, NodeKind, StepNote, StepPlayerDescription, SynthParam, SynthSettings,
-    TrackAction, TrackState,
+    ModuleId, NodeId, NodeKind, SamplerMode, SamplerPlay, SamplerSettings, StepNote,
+    StepPlayerDescription, SynthParam, SynthSettings, TrackAction, TrackState,
 };
 
 #[global_allocator]
@@ -490,4 +491,167 @@ fn synths_never_allocate() {
     }
     assert!(engine.processor.dropped_messages() > 0);
     assert!(output.iter().all(|s| s.is_finite()));
+}
+
+/// Two samplers: one of pads, played by a step player on every pad, with
+/// as many voices as the round says, the other melodic and played live.
+fn sampler_patch(round: u32) -> EnginePatch {
+    let mut graph = GraphDescription::new();
+    let left = graph.add(NodeId(100), NodeKind::AudioOutput { channel: 0 });
+    let right = graph.add(NodeId(101), NodeKind::AudioOutput { channel: 1 });
+    let pads = graph.add(
+        NodeId(400),
+        NodeKind::Sampler(SamplerSettings {
+            voices: 1 + round as u8 % 3,
+            play: if round.is_multiple_of(2) {
+                SamplerPlay::OneShot
+            } else {
+                SamplerPlay::Held
+            },
+            ..SamplerSettings::default()
+        }),
+    );
+    let melodic = graph.add(
+        NodeId(401),
+        NodeKind::Sampler(SamplerSettings {
+            mode: SamplerMode::Melodic,
+            play: SamplerPlay::Held,
+            root: 60,
+            voices: 3,
+            ..SamplerSettings::default()
+        }),
+    );
+    for sampler in [pads, melodic] {
+        graph.connect(sampler.jack(0), left.jack(0));
+        graph.connect(sampler.jack(1), right.jack(0));
+    }
+    EnginePatch {
+        graph,
+        clocks: vec![ClockDescription {
+            id: module("clock"),
+            bpm: 300.0,
+            beats_per_bar: 4,
+            midi_to: Vec::new(),
+        }],
+        step_players: vec![StepPlayerDescription {
+            id: module("seq"),
+            clock: module("clock"),
+            channel: Channel::ONE,
+            pulses_per_step: 3,
+            gate_pulses: 2,
+            pattern: (0..16)
+                .map(|step| {
+                    Some(StepNote {
+                        pitch: 36 + step,
+                        velocity: 100,
+                    })
+                })
+                .collect(),
+            midi_to: Vec::new(),
+            nodes: vec![NodeId(400)],
+        }],
+    }
+}
+
+/// `frames` of a mono or stereo sample, shared by `pads` pads in slices.
+fn sliced(channels: u8, frames: usize, pads: usize) -> Vec<Option<Pad>> {
+    let sample = Arc::new(Sample::new(
+        channels,
+        (0..frames * usize::from(channels))
+            .map(|i| (i as f32 * 0.003).sin())
+            .collect(),
+    ));
+    let slice = frames / pads;
+    (0..pads)
+        .map(|pad| {
+            Some(Pad {
+                sample: Arc::clone(&sample),
+                start: pad * slice,
+                end: (pad + 1) * slice,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn samplers_never_allocate() {
+    let mut engine = Engine::new(EngineConfig::new(48_000));
+    let mut output = vec![0.0_f32; 256 * 2];
+    engine.controller.set_patch(&sampler_patch(0)).unwrap();
+    engine
+        .controller
+        .send(EngineCommand::Play {
+            clock: module("clock"),
+        })
+        .unwrap();
+    let live = |message| EngineCommand::PlayMidi {
+        node: NodeId(401),
+        message,
+    };
+    for round in 0..6_u32 {
+        // New samples while the old ones play, before and after a swap.
+        engine
+            .controller
+            .set_pads(NodeId(400), sliced(1 + round as u8 % 2, 24_000, 16))
+            .unwrap();
+        engine
+            .controller
+            .set_pads(NodeId(401), sliced(2, 48_000, 1))
+            .unwrap();
+        for note in 0..300_u16 {
+            engine
+                .controller
+                .send(live(MidiMessage::NoteOn {
+                    channel: Channel::ONE,
+                    note: (48 + note % 24) as u8,
+                    velocity: 100,
+                }))
+                .unwrap();
+        }
+        for command in [
+            live(MidiMessage::ControlChange {
+                channel: Channel::ONE,
+                controller: 64,
+                value: if round % 2 == 0 { 127 } else { 0 },
+            }),
+            live(MidiMessage::PitchBend {
+                channel: Channel::ONE,
+                value: 3000 * round as u16,
+            }),
+            live(MidiMessage::NoteOff {
+                channel: Channel::ONE,
+                note: 50,
+                velocity: 0,
+            }),
+            EngineCommand::SetSamplerLevel {
+                node: NodeId(400),
+                level: -3.0 * round as f32,
+            },
+        ] {
+            engine.controller.send(command).unwrap();
+        }
+        if round == 5 {
+            engine
+                .controller
+                .send(live(MidiMessage::ControlChange {
+                    channel: Channel::ONE,
+                    controller: 123,
+                    value: 0,
+                }))
+                .unwrap();
+        }
+        engine.controller.set_patch(&sampler_patch(round)).unwrap();
+        let processor = &mut engine.processor;
+        assert_no_alloc(|| {
+            for _ in 0..200 {
+                processor.process(&[], 0, &mut output, 2, Instant::now());
+            }
+        });
+        // The controller frees the pads handed back, and the samples
+        // nothing holds any more.
+        while engine.controller.next_event().is_some() {}
+    }
+    assert!(engine.processor.dropped_messages() > 0);
+    assert!(output.iter().all(|s| s.is_finite()));
+    assert!(output.iter().any(|&s| s != 0.0));
 }

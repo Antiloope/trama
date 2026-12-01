@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use trama_protocol::{Jack, MAX_SCENES, MAX_TRACKS, MAX_VOICES, ModuleId, NodeId};
+use trama_protocol::{Jack, MAX_PADS, MAX_SCENES, MAX_TRACKS, MAX_VOICES, ModuleId, NodeId};
 
 /// Why a patch cannot be prepared, or cannot be sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +22,16 @@ pub enum EngineError {
     /// A synth with no voices or too many, or a setting that is not a
     /// number or outside its limits.
     InvalidSynth(NodeId),
+    /// A sampler with no pads or more than
+    /// [`MAX_PADS`](trama_protocol::MAX_PADS), pads beyond MIDI's notes, no
+    /// voices or too many, or a level outside its limits.
+    InvalidSampler(NodeId),
+    /// Pad `pad` (from 0) given to sampler `node` plays no frame of its
+    /// sample, or frames beyond it.
+    InvalidPad {
+        node: NodeId,
+        pad: usize,
+    },
     /// A looper follows a clock the patch does not have.
     UnknownLooperClock {
         looper: NodeId,
@@ -76,6 +86,15 @@ impl fmt::Display for EngineError {
             EngineError::InvalidSynth(id) => write!(
                 f,
                 "synth {id} needs 1 to {MAX_VOICES} voices and every setting within its limits"
+            ),
+            EngineError::InvalidSampler(id) => write!(
+                f,
+                "sampler {id} needs 1 to {MAX_PADS} pads on MIDI notes, 1 to {MAX_VOICES} voices \
+                 and a level within its limits"
+            ),
+            EngineError::InvalidPad { node, pad } => write!(
+                f,
+                "pad {pad} of sampler {node} plays no frame of its sample, or frames beyond it"
             ),
             EngineError::UnknownLooperClock { looper, clock } => write!(
                 f,

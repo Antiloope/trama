@@ -14,10 +14,10 @@
 //! | [`MidiOut`]       | MIDI that must land on the beat    | engine            | io (MIDI outputs) |
 //!
 //! An [`EnginePatch`] is everything the engine runs: the audio graph
-//! ([`GraphDescription`], nodes and the cables between them, loopers and
-//! synths included), the clocks and the step players. It is the one
-//! message that does not cross to the audio thread as it is: the engine
-//! prepares it first.
+//! ([`GraphDescription`], nodes and the cables between them, loopers,
+//! synths and samplers included), the clocks and the step players. It is
+//! the one message that does not cross to the audio thread as it is: the
+//! engine prepares it first.
 //!
 //! Devices and modules are named with a [`Name`], which is `Copy`.
 //!
@@ -32,6 +32,7 @@ pub mod midi;
 mod name;
 mod notification;
 pub mod patch;
+pub mod sampler;
 pub mod synth;
 
 pub use command::{Cell, Command};
@@ -45,4 +46,5 @@ pub use midi::{Channel, MidiMessage};
 pub use name::{DeviceId, ModuleId, Name};
 pub use notification::{Color, Light, LightMode, Notification};
 pub use patch::{ClockDescription, EnginePatch, StepPlayerDescription};
+pub use sampler::{MAX_PADS, SAMPLER_LEVELS, SamplerMode, SamplerPlay, SamplerSettings};
 pub use synth::{FilterMode, MAX_VOICES, SynthParam, SynthSettings, Waveform};
