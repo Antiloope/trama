@@ -16,6 +16,7 @@ publish = false
 # Internal crates, so each one can say `trama-protocol.workspace = true`.
 [workspace.dependencies]
 trama-protocol = { path = "crates/trama-protocol" }
+trama-dsp = { path = "crates/trama-dsp" }
 trama-engine = { path = "crates/trama-engine" }
 trama-core = { path = "crates/trama-core" }
 trama-io = { path = "crates/trama-io" }

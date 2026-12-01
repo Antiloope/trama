@@ -22,7 +22,9 @@ use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSeque
 use trama_core::music::Scale;
 use trama_core::text::{map, parse_map, split_connection};
 use trama_core::{Connection, Core, Curve, MAIN_CLOCK, ModuleState, Transform};
-use trama_protocol::{Channel, ModuleId};
+use trama_protocol::{
+    Channel, FilterMode, MAX_VOICES, ModuleId, SynthParam, SynthSettings, Waveform,
+};
 
 use super::gear::Gear;
 
@@ -61,6 +63,7 @@ pub enum ModuleEntry {
     Gain(GainEntry),
     Looper(LooperEntry),
     Keyboard(KeyboardEntry),
+    Synth(SynthModuleEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +120,133 @@ pub struct KeyboardEntry {
 impl Default for KeyboardEntry {
     fn default() -> KeyboardEntry {
         KeyboardEntry { channel: 1 }
+    }
+}
+
+/// A synth: its settings, named as its inputs are, in their units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SynthModuleEntry {
+    /// 1 to 16.
+    pub voices: u8,
+    /// sine, triangle, saw or pulse.
+    pub osc1: String,
+    pub osc2: String,
+    /// Semitones.
+    pub detune: f32,
+    pub mix: f32,
+    pub pulse_width: f32,
+    pub noise: f32,
+    /// lowpass, highpass or bandpass.
+    pub filter: String,
+    /// Hz.
+    pub cutoff: f32,
+    pub resonance: f32,
+    /// Octaves.
+    pub filter_env: f32,
+    /// Seconds, as every time here.
+    pub filter_attack: f32,
+    pub filter_decay: f32,
+    pub filter_sustain: f32,
+    pub filter_release: f32,
+    pub attack: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+    /// Hz.
+    pub lfo_rate: f32,
+    /// Octaves.
+    pub lfo_filter: f32,
+    /// Semitones.
+    pub vibrato: f32,
+    /// Decibels.
+    pub level: f32,
+}
+
+impl Default for SynthModuleEntry {
+    fn default() -> SynthModuleEntry {
+        SynthModuleEntry::from(&SynthSettings::default())
+    }
+}
+
+impl From<&SynthSettings> for SynthModuleEntry {
+    fn from(settings: &SynthSettings) -> SynthModuleEntry {
+        SynthModuleEntry {
+            voices: settings.voices,
+            osc1: settings.osc1.name().into(),
+            osc2: settings.osc2.name().into(),
+            detune: settings.detune,
+            mix: settings.mix,
+            pulse_width: settings.pulse_width,
+            noise: settings.noise,
+            filter: settings.filter.name().into(),
+            cutoff: settings.cutoff,
+            resonance: settings.resonance,
+            filter_env: settings.filter_env,
+            filter_attack: settings.filter_attack,
+            filter_decay: settings.filter_decay,
+            filter_sustain: settings.filter_sustain,
+            filter_release: settings.filter_release,
+            attack: settings.attack,
+            decay: settings.decay,
+            sustain: settings.sustain,
+            release: settings.release,
+            lfo_rate: settings.lfo_rate,
+            lfo_filter: settings.lfo_filter,
+            vibrato: settings.vibrato,
+            level: settings.level,
+        }
+    }
+}
+
+impl SynthModuleEntry {
+    /// The settings it describes, or what is wrong with them.
+    pub fn settings(&self) -> Result<SynthSettings, String> {
+        if !(1..=MAX_VOICES).contains(&self.voices) {
+            return Err(format!("voices go from 1 to {MAX_VOICES}"));
+        }
+        let choice = |param: SynthParam, name: &str| {
+            format!(
+                "{} is one of {}, not {name:?}",
+                param.name(),
+                param.choices().join(", ")
+            )
+        };
+        let waveform =
+            |param, name: &str| Waveform::from_name(name).ok_or_else(|| choice(param, name));
+        let settings = SynthSettings {
+            voices: self.voices,
+            osc1: waveform(SynthParam::Osc1, &self.osc1)?,
+            osc2: waveform(SynthParam::Osc2, &self.osc2)?,
+            detune: self.detune,
+            mix: self.mix,
+            pulse_width: self.pulse_width,
+            noise: self.noise,
+            filter: FilterMode::from_name(&self.filter)
+                .ok_or_else(|| choice(SynthParam::Filter, &self.filter))?,
+            cutoff: self.cutoff,
+            resonance: self.resonance,
+            filter_env: self.filter_env,
+            filter_attack: self.filter_attack,
+            filter_decay: self.filter_decay,
+            filter_sustain: self.filter_sustain,
+            filter_release: self.filter_release,
+            attack: self.attack,
+            decay: self.decay,
+            sustain: self.sustain,
+            release: self.release,
+            lfo_rate: self.lfo_rate,
+            lfo_filter: self.lfo_filter,
+            vibrato: self.vibrato,
+            level: self.level,
+        };
+        match settings.out_of_range() {
+            None => Ok(settings),
+            Some(param) => {
+                let (low, high) = param.limits();
+                Err(format!("{} goes from {low} to {high}", param.name()))
+            }
+        }
     }
 }
 
@@ -268,11 +398,24 @@ impl From<&ModuleState> for ModuleEntry {
             ModuleState::Keyboard(settings) => ModuleEntry::Keyboard(KeyboardEntry {
                 channel: settings.channel.number(),
             }),
+            ModuleState::Synth(settings) => ModuleEntry::Synth(settings.into()),
         }
     }
 }
 
 impl ModuleEntry {
+    /// The kind of module it describes, as its `kind` is written.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ModuleEntry::Clock(_) => "clock",
+            ModuleEntry::StepSequencer(_) => "step-sequencer",
+            ModuleEntry::Gain(_) => "gain",
+            ModuleEntry::Looper(_) => "looper",
+            ModuleEntry::Keyboard(_) => "keyboard",
+            ModuleEntry::Synth(_) => "synth",
+        }
+    }
+
     /// The module it describes, or why it describes none.
     pub fn state(&self) -> Result<ModuleState, String> {
         Ok(match self {
@@ -354,6 +497,7 @@ impl ModuleEntry {
                 channel: Channel::from_number(entry.channel)
                     .ok_or("the MIDI channel is 1 to 16")?,
             }),
+            ModuleEntry::Synth(entry) => ModuleState::Synth(entry.settings()?),
         })
     }
 }
@@ -603,6 +747,21 @@ mod tests {
             }),
         )
         .unwrap();
+        core.add_module(
+            module("lead"),
+            ModuleSettings::Synth(SynthSettings {
+                voices: 2,
+                osc2: Waveform::Triangle,
+                filter: FilterMode::Bandpass,
+                cutoff: 640.5,
+                ..SynthSettings::default()
+            }),
+        )
+        .unwrap();
+        for (from, to) in [("kb.notes", "lead.notes"), ("lead.out", "monitor.in")] {
+            let connection = Connection::new(core.point(from).unwrap(), core.point(to).unwrap());
+            core.connect(connection).unwrap();
+        }
         core
     }
 

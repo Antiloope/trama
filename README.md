@@ -1,30 +1,31 @@
 # Trama
 
 Trama connects synths, MIDI controllers and gamepads and plays them together,
-in time with the sound card, without a DAW. It is free software written in
-Rust, and runs on Linux and macOS.
+in time with the sound card, without a DAW, and has a synth of its own. It
+is free software written in Rust, and runs on Linux and macOS.
 
 Trama runs as a server with one project open, a folder that holds
 everything a song needs, which commands in other terminals build, play,
 save and open through its API. A project is a patch: modules such as a step
-sequencer, a looper or a gain, connected to the devices the way a patchbay
-connects gear; [the architecture](docs/architecture.md) explains modules
+sequencer, a looper, a gain or a synth, connected to the devices the way a
+patchbay connects gear; [the architecture](docs/architecture.md) explains modules
 and connections.
 
-Two example projects come with it. In one, an 8-step sequencer and a looper
-share a grid controller: the grid edits the pattern and shows the playhead,
-a gamepad adds pitch bend and modulation, a synth with a MIDI input plays
-the notes and follows Trama's MIDI clock, and the looper records what
-reaches the sound card's inputs into loops that follow the tempo. In the
-other, the sound card's inputs, a synth's audio or a microphone, play
-through Trama to its outputs.
+Three example projects come with it. In one, an 8-step sequencer and a
+looper share a grid controller: the grid edits the pattern and shows the
+playhead, a gamepad adds pitch bend and modulation, a synth with a MIDI
+input plays the notes and follows Trama's MIDI clock, and the looper
+records what reaches the sound card's inputs into loops that follow the
+tempo. In another, the sound card's inputs, a synth's audio or a
+microphone, play through Trama to its outputs. In the third, a sequencer
+plays a bass line on Trama's own synth, with no gear but the sound card.
 
 ## Supported devices
 
 | Kind             | What works                                                            |
 |------------------|-----------------------------------------------------------------------|
 | Sound cards      | any output and input the system offers (PipeWire or ALSA on Linux, CoreAudio on macOS), with every channel they have; an input on another clock than the output is resampled (see below) |
-| Synths           | anything with a MIDI input: hardware, or a program on a virtual MIDI port |
+| Synths           | anything with a MIDI input: hardware, or a program on a virtual MIDI port; and Trama's own (see "Trama's synth") |
 | Grid controllers | Novation Launchpad X                                                  |
 | MIDI controllers | any keyboard, pad box or box of knobs, faders and pedals that sends MIDI notes, control changes or pitch bend |
 | Gamepads         | those gilrs recognises (evdev on Linux, IOKit on macOS)               |
@@ -101,15 +102,17 @@ from 1, and their MIDI number, 0 to 127 as every manual prints it:
 `keys.bend:1` (the pitch bend wheel). Connecting controls to a module's
 input also lights them with the module's light of the same name, when they
 have lights; `--no-lights` connects only the presses. `--map 0..1:60..180`
-and `--curve exponential` transform a moving value on its way. `trama
+and `--curve exponential` transform a moving value on its way; without
+them, a control's whole travel covers a span that suits the input, which
+`trama ports` shows: a knob turns `clock.tempo` from 60 to 180 BPM. `trama
 connect --learn seq.play` waits for a control to move and connects it, so
 no one needs to know what it is called; for an input shaped like a grid, it
 waits for two pads at opposite corners of the zone, or the first and last
 keys of a range.
 
 `trama press` presses and releases a module's input, and `trama set` gives
-one a value in its own range: BPM for a clock's `tempo`, decibels for a
-gain's `level`. An input shaped like a grid takes a cell, so `trama press
+one a value in its own unit: BPM for a clock's `tempo`, decibels for a
+gain's `level`, Hz for a synth's `cutoff`. An input shaped like a grid takes a cell, so `trama press
 seq.grid:3,1` puts the third scale degree on the first step, and one shaped
 like a keyboard takes a MIDI note: `trama press kb.keys:60`.
 
@@ -244,9 +247,76 @@ a fader or a pedal presses when it goes past the middle, so a button or a
 pedal that sends a control change presses an input such as `play` or
 `mute`.
 
+### Trama's synth
+
+A `synth` module is Trama's own instrument. Each of its voices mixes two
+oscillators and noise, sends them through a filter that an envelope of its
+own opens, and shapes them with a loudness envelope; an LFO adds vibrato,
+as deep as the modulation wheel says, and moves the filter. Sequencers and
+keyboards play it through a connection between modules, and its sound goes
+wherever its `out` is connected:
+
+```sh
+trama add synth bass --preset bass
+trama connect seq.notes bass.notes
+trama connect kb.notes bass.notes
+trama connect bass.out audio-out.1
+trama connect bass.out audio-out.2
+trama set bass.cutoff 800
+trama connect keys.knob:1,74 bass.cutoff   # a knob covers 20 Hz to 20 kHz
+```
+
+It plays every note it is sent, whatever its MIDI channel, with up to as
+many at once as its voices (`--voices`, 1 to 16, 8 unless a preset or the
+command says otherwise); a new note takes the voice of the oldest when they
+all sound. The pitch bend wheel bends two semitones either way, and the
+sustain pedal holds notes. Every other setting is an input of the same
+name, in its own unit, which glides to a new value over 10 ms:
+
+| Input | What it sets | Unit and limits |
+|-------|--------------|-----------------|
+| `osc1`, `osc2` | each oscillator's waveform | `sine` (0), `triangle` (1), `saw` (2), `pulse` (3); a press moves to the next |
+| `detune` | how far the second oscillator is from the first | semitones, -48 to 48 |
+| `mix` | how much of the second oscillator is heard | 0, only the first, to 1, only the second |
+| `pulse_width` | the part of each cycle a pulse is high | 0.01 to 0.99 |
+| `noise` | white noise beside the oscillators | 0 to 1 |
+| `filter` | the filter's mode | `lowpass` (0), `highpass` (1), `bandpass` (2); a press moves to the next |
+| `cutoff` | where the filter cuts | Hz, 20 to 20 000 |
+| `resonance` | a peak at the cutoff | 0 to 1 |
+| `filter_env` | how far the filter's envelope moves the cutoff | octaves, -10 to 10 |
+| `filter_attack`, `filter_decay`, `filter_release` | the filter's envelope | seconds, 0.001 to 30 |
+| `filter_sustain` | the level the filter's envelope holds | 0 to 1 |
+| `attack`, `decay`, `release` | the loudness envelope | seconds, 0.001 to 30 |
+| `sustain` | the level a held note keeps | 0 to 1 |
+| `lfo_rate` | how fast the LFO goes | Hz, 0.01 to 50 |
+| `lfo_filter` | how far the LFO moves the cutoff | octaves, 0 to 10 |
+| `vibrato` | how far the LFO moves the pitch with the modulation wheel all the way up | semitones, 0 to 12 |
+| `level` | how loud it is | decibels, -96 to 12 |
+
+#### Presets
+
+A preset keeps a module's settings to use in another module or another
+project. Trama has three synths of its own, `bass`, `lead` and `pad`;
+yours are files in `presets/` in the user data folder, and one of yours
+comes before Trama's of the same name.
+
+```sh
+trama presets                          # yours and Trama's
+trama add synth lead --preset lead     # start from one; the other options change it
+trama preset save bass my-bass         # keep a module's settings as one of yours
+trama preset use pad bass              # give one to a synth while it plays
+```
+
+Using a preset copies its settings into the module, so a project never
+depends on a preset to open. Any module's settings can be saved as one (a
+looper's without its recordings). A synth glides to the new sound and keeps
+its notes, a gain glides to its level, and a keyboard lets go of its notes
+and plays on its new channel; the other kinds take a preset when they are
+added, with `trama add <kind> <name> --preset <preset>`.
+
 ### The example projects
 
-`examples/` holds two projects to open on purpose; nothing opens them by
+`examples/` holds three projects to open on purpose; nothing opens them by
 default. They do not save themselves, so playing them changes nothing in
 the repository: `trama save ~/music/my-song` keeps a copy, and `trama
 autosave on` lets the copy save itself.
@@ -310,6 +380,19 @@ to come back through the input. Trama measures that round trip and records
 every loop that much later, so it lines up with what was heard, and the
 server's log says how long it is. If loops still sound early or late, the
 server's `--latency-trim` adds or takes away milliseconds.
+
+#### Playing Trama's synth
+
+`examples/synth` needs no gear but the sound card: a 16-step sequencer,
+`bassline`, plays a bass line in C2 minor on the synth `bass`, made from
+the `bass` preset, through both sides of the system's default output.
+
+```sh
+cargo run -- load examples/synth
+trama press clock.play
+trama set bass.cutoff 600
+trama preset use lead bass
+```
 
 #### Playing the sound card's inputs
 

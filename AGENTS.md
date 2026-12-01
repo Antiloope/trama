@@ -54,11 +54,14 @@ whether a comment is needed: that part is on you.
   examples use made-up names. The hardware the maintainers test with
   belongs in `testing` issues, not in the repository.
 - Crate dependencies point one way: `trama` uses `trama-io`, `trama-core`
-  and `trama-engine`, which use `trama-protocol`. `trama-core` knows no
-  devices or audio, `trama-engine` knows no devices or sound card, and
-  `trama-io` knows neither the core nor the engine.
+  and `trama-engine`, which use `trama-protocol`; `trama-engine` also uses
+  `trama-dsp`, which uses nothing. `trama-core` knows no devices or audio,
+  `trama-engine` knows no devices or sound card, and `trama-io` knows
+  neither the core nor the engine.
 - `EngineProcessor` runs on the audio thread: it must never allocate, lock,
   block, print or touch files. `crates/trama-engine/tests/realtime.rs`
-  checks allocations. The same holds for the sound card callbacks in
+  checks allocations. The blocks of `trama-dsp` allocate only in `new`,
+  and compute with arithmetic and `trama_dsp::math` alone, never the
+  system's `sin`, `exp` or `powf`, so they sound the same everywhere. The same holds for the sound card callbacks in
   `trama-io`; `crates/trama-io/src/audio/clocks_apart.rs` checks the
   input's resampler and the cushion.

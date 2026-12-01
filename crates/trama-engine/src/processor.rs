@@ -213,6 +213,14 @@ impl EngineProcessor {
                     .delete_clip(node, track, scene, at, &mut self.out);
             }
             EngineCommand::SetLatency { frames } => self.latency = frames,
+            EngineCommand::SetSynth { node, param, value } => {
+                patch.graph.set_synth(node, param, value);
+            }
+            EngineCommand::PlayMidi { node, message } => {
+                if !patch.graph.play(node, at, message) {
+                    self.out.dropped += 1;
+                }
+            }
         }
     }
 }

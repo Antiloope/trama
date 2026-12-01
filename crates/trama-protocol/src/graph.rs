@@ -18,6 +18,7 @@
 use std::fmt;
 
 use crate::name::ModuleId;
+use crate::synth::SynthSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
@@ -66,13 +67,16 @@ pub enum NodeKind {
         seconds: u32,
         clock: Option<ModuleId>,
     },
+    /// Trama's own synth: it plays the notes it is sent, and sends its
+    /// sound out of its one jack. It has no input jacks.
+    Synth(SynthSettings),
 }
 
 impl NodeKind {
     /// How many input jacks a node of this kind has.
     pub fn inputs(self) -> u16 {
         match self {
-            NodeKind::AudioInput { .. } => 0,
+            NodeKind::AudioInput { .. } | NodeKind::Synth(_) => 0,
             NodeKind::AudioOutput { .. } | NodeKind::Gain { .. } => 1,
             NodeKind::Looper {
                 tracks, channels, ..
@@ -84,11 +88,17 @@ impl NodeKind {
     pub fn outputs(self) -> u16 {
         match self {
             NodeKind::AudioOutput { .. } => 0,
-            NodeKind::AudioInput { .. } | NodeKind::Gain { .. } => 1,
+            NodeKind::AudioInput { .. } | NodeKind::Gain { .. } | NodeKind::Synth(_) => 1,
             NodeKind::Looper {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
         }
+    }
+
+    /// Whether it plays notes sent to it, by step players or as
+    /// [`EngineCommand::PlayMidi`](crate::EngineCommand::PlayMidi).
+    pub fn takes_notes(self) -> bool {
+        matches!(self, NodeKind::Synth(_))
     }
 }
 
@@ -166,6 +176,9 @@ mod tests {
             clock: None,
         };
         assert_eq!((looper.inputs(), looper.outputs()), (16, 16));
+        let synth = NodeKind::Synth(SynthSettings::default());
+        assert_eq!((synth.inputs(), synth.outputs()), (0, 1));
+        assert!(synth.takes_notes() && !gain.takes_notes());
     }
 
     #[test]

@@ -29,10 +29,11 @@ use std::collections::VecDeque;
 use std::hint::black_box;
 use std::ops::Range;
 
+use trama_dsp::{Ramp, hermite};
 use trama_protocol::{EngineEvent, NodeId, NodeKind, TrackAction, TrackState};
 
 use crate::clips::{ClipAudio, ClipCopy, Progress, resample};
-use crate::graph::{MAX_FRAMES, Ramp};
+use crate::graph::MAX_FRAMES;
 use crate::patch::Outbox;
 
 /// Frames in a chunk of a looper's memory.
@@ -1065,7 +1066,7 @@ impl Voice {
 
     /// Adds one frame of the clip, at its level, to `sound`, and moves on.
     fn add_to(&mut self, pool: &Pool, clip: &Clip, sound: &mut [f32; 2]) {
-        let level = self.ramp.next();
+        let level = self.ramp.advance();
         let frames = self
             .frames
             .min(clip.chunks.len() as u64 * CHUNK_FRAMES as u64);
@@ -1096,18 +1097,6 @@ impl Voice {
     }
 }
 
-/// The value between `b` and `c`, `t` of the way, on the curve through
-/// `a`, `b`, `c` and `d`.
-pub(crate) fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
-    let slope_b = 0.5 * (c - a);
-    let slope_c = 0.5 * (d - b);
-    let k = b - c;
-    let w = slope_b + k;
-    let x = w + slope_c + k;
-    let y = w + x;
-    (((x * t) - y) * t + slope_b) * t + b
-}
-
 /// A vector of `len` default values whose memory the system has already
 /// provided, so writing to it on the audio thread never waits for that.
 pub(crate) fn touched<T: Copy + Default>(len: usize) -> Vec<T> {
@@ -1117,16 +1106,4 @@ pub(crate) fn touched<T: Copy + Default>(len: usize) -> Vec<T> {
         values[index] = black_box(T::default());
     }
     values
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hermite_passes_through_its_points() {
-        assert_eq!(hermite(0.0, 1.0, 2.0, 3.0, 0.0), 1.0);
-        assert!((hermite(0.0, 1.0, 2.0, 3.0, 1.0) - 2.0).abs() < 1e-6);
-        assert!((hermite(0.0, 1.0, 2.0, 3.0, 0.5) - 1.5).abs() < 1e-6);
-    }
 }

@@ -17,6 +17,12 @@
 //!   every connection, and `GET /api/ports/<module>` a module's [`Ports`].
 //!   `POST /api/learn` ([`LearnRequest`]) waits for a control to move and
 //!   connects it.
+//! - Presets: `GET /api/presets` answers [`PresetList`], and
+//!   `GET /api/presets/<name>` a [`PresetReply`], whose module `POST
+//!   /api/add` takes; `POST /api/save-preset` ([`SavePresetRequest`])
+//!   keeps a module's settings as one of the user's, and
+//!   `/api/use-preset` ([`UsePresetRequest`]) gives a preset to a module
+//!   that plays.
 //! - The devices: `GET /api/devices` answers [`Devices`], those of the
 //!   project and the others there are; `POST /api/use` ([`UseRequest`])
 //!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
@@ -67,6 +73,10 @@ pub const USE_PATH: &str = "/api/use";
 pub const REPLACE_PATH: &str = "/api/replace";
 /// Followed by `/` and a module's name.
 pub const PORTS_PATH: &str = "/api/ports";
+/// Alone, or followed by `/` and a preset's name.
+pub const PRESETS_PATH: &str = "/api/presets";
+pub const SAVE_PRESET_PATH: &str = "/api/save-preset";
+pub const USE_PRESET_PATH: &str = "/api/use-preset";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
@@ -101,7 +111,7 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInfo {
     pub name: String,
-    /// `clock`, `step-sequencer`, `gain` or `looper`.
+    /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard` or `synth`.
     pub kind: String,
 }
 
@@ -427,6 +437,52 @@ pub struct PortInfo {
     pub keyboard: bool,
     /// Whether it takes more than one connection.
     pub several: bool,
+    /// For a control input that takes values, what a control's travel
+    /// covers when its connection has no map: `20..20000`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    /// `exponential`, when the span is covered along that curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+}
+
+/// Every preset there is: the user's, and Trama's that none of the user's
+/// hides.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetList {
+    pub presets: Vec<PresetInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetInfo {
+    pub name: String,
+    /// The kind of module it is for.
+    pub kind: String,
+    /// Trama's own, rather than the user's.
+    pub factory: bool,
+}
+
+/// A preset, with the module it describes, as `POST /api/add` takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PresetReply {
+    pub name: String,
+    pub factory: bool,
+    pub module: ModuleEntry,
+}
+
+/// Keep module `module`'s settings as the user's preset `preset`, in place
+/// of one there was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavePresetRequest {
+    pub module: String,
+    pub preset: String,
+}
+
+/// Give preset `preset` to module `module`, of its kind, while it plays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsePresetRequest {
+    pub preset: String,
+    pub module: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,11 +656,33 @@ pub fn describe_ports(ports: &Ports) -> String {
             if port.keyboard {
                 about.push_str(", a keyboard: a key for each MIDI note");
             }
+            if let Some(span) = &port.span {
+                let _ = write!(about, ", {span}");
+                if let Some(curve) = &port.curve {
+                    let _ = write!(about, " {curve}");
+                }
+            }
             if !port.several {
                 about.push_str(", takes one connection");
             }
             let _ = writeln!(text, "    {:<width$}  {about}", port.name);
         }
+    }
+    text
+}
+
+/// What `trama presets` prints.
+pub fn describe_presets(list: &PresetList) -> String {
+    let name_width = list.presets.iter().map(|p| p.name.len()).max().unwrap_or(0);
+    let kind_width = list.presets.iter().map(|p| p.kind.len()).max().unwrap_or(0);
+    let mut text = String::new();
+    for preset in &list.presets {
+        let whose = if preset.factory { "Trama's" } else { "yours" };
+        let _ = writeln!(
+            text,
+            "{:<name_width$}  {:<kind_width$}  {whose}",
+            preset.name, preset.kind
+        );
     }
     text
 }

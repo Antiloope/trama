@@ -353,6 +353,17 @@ pub enum PatchError {
     UnknownModule(ModuleId),
     /// The main clock belongs to the project and cannot be removed.
     MainClock,
+    /// A preset for one kind of module given to a module of another.
+    OtherKind {
+        module: ModuleId,
+        kind: &'static str,
+        preset: &'static str,
+    },
+    /// A module of a kind that takes a preset only when it is added.
+    NoPreset {
+        module: ModuleId,
+        kind: &'static str,
+    },
     InvalidSettings {
         module: ModuleId,
         reason: &'static str,
@@ -410,6 +421,15 @@ impl fmt::Display for PatchError {
             }
             PatchError::UnknownModule(id) => write!(f, "there is no module called {id}"),
             PatchError::MainClock => f.write_str("the main clock cannot be removed"),
+            PatchError::OtherKind {
+                module,
+                kind,
+                preset,
+            } => write!(f, "{module} is a {kind}, and the preset is for a {preset}"),
+            PatchError::NoPreset { module, kind } => write!(
+                f,
+                "{module} is a {kind}, which takes a preset only when it is added"
+            ),
             PatchError::InvalidSettings { module, reason } => {
                 write!(f, "settings of {module}: {reason}")
             }

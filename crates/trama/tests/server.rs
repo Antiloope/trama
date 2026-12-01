@@ -13,7 +13,8 @@ use tempfile::TempDir;
 use trama::api::{
     Action, AddRequest, CHANGES_PATH, Cell, Change, ConnectRequest, ControlRequest, DeviceInfo,
     DisconnectRequest, Event, LoadRequest, ModuleInfo, Note, Project, RemoveRequest,
-    ReplaceRequest, STATUS_PATH, SaveRequest, Status, UnloadRequest, UseRequest,
+    ReplaceRequest, STATUS_PATH, SavePresetRequest, SaveRequest, Status, UnloadRequest,
+    UsePresetRequest, UseRequest,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, ModuleEntry, SequencerEntry};
@@ -893,5 +894,142 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
     assert!(
         !folder.join("gear.yaml").exists(),
         "a project without devices has no gear.yaml"
+    );
+}
+
+#[test]
+fn a_synth_from_a_preset_plays_a_sequencer_and_its_settings_are_inputs() {
+    let test = start();
+    let client = Client::at(test.server.port());
+    let bass = client.preset("bass").unwrap();
+    assert!(bass.factory);
+    client
+        .add(&AddRequest {
+            name: "bass".into(),
+            module: bass.module.clone(),
+        })
+        .unwrap();
+    add_sequencer(&client, "seq");
+    assert_eq!(
+        connect(&client, "seq.notes", "bass.notes"),
+        ["seq.notes -> bass.notes"]
+    );
+    connect(&client, "bass.out", "audio-out.1");
+
+    let ports = client.ports("bass").unwrap();
+    let cutoff = ports.inputs.iter().find(|p| p.name == "cutoff").unwrap();
+    assert_eq!(cutoff.span.as_deref(), Some("20..20000"));
+    assert_eq!(cutoff.curve.as_deref(), Some("exponential"));
+    assert!(trama::api::describe_ports(&ports).contains("cutoff"));
+
+    client
+        .control(&ControlRequest {
+            module: "bass".into(),
+            input: "cutoff".into(),
+            cell: None,
+            note: None,
+            action: Action::Move { value: 600.0 },
+        })
+        .unwrap();
+    let status = client.status().unwrap();
+    assert!(status.modules.contains(&module("bass", "synth")));
+}
+
+#[test]
+fn presets_are_saved_listed_and_given_to_modules() {
+    let test = start();
+    let client = Client::at(test.server.port());
+    let factory: Vec<_> = client
+        .presets()
+        .unwrap()
+        .presets
+        .into_iter()
+        .map(|p| (p.name, p.kind, p.factory))
+        .collect();
+    assert_eq!(
+        factory,
+        [
+            ("bass".into(), "synth".into(), true),
+            ("lead".into(), "synth".into(), true),
+            ("pad".into(), "synth".into(), true),
+        ]
+    );
+
+    client
+        .add(&AddRequest {
+            name: "keys".into(),
+            module: client.preset("pad").unwrap().module,
+        })
+        .unwrap();
+    client
+        .control(&ControlRequest {
+            module: "keys".into(),
+            input: "cutoff".into(),
+            cell: None,
+            note: None,
+            action: Action::Move { value: 333.0 },
+        })
+        .unwrap();
+    client
+        .save_preset(&SavePresetRequest {
+            module: "keys".into(),
+            preset: "dark-pad".into(),
+        })
+        .unwrap();
+    let saved = test.data.presets().join("dark-pad.yaml");
+    assert!(
+        std::fs::read_to_string(saved)
+            .unwrap()
+            .contains("cutoff: 333.0")
+    );
+    let mine = client.preset("dark-pad").unwrap();
+    assert!(!mine.factory);
+
+    client
+        .add(&AddRequest {
+            name: "other".into(),
+            module: client.preset("lead").unwrap().module,
+        })
+        .unwrap();
+    client
+        .use_preset(&UsePresetRequest {
+            preset: "dark-pad".into(),
+            module: "other".into(),
+        })
+        .unwrap();
+    let song = tempfile::tempdir().unwrap();
+    client
+        .save(&SaveRequest {
+            folder: Some(song.path().display().to_string()),
+        })
+        .unwrap();
+    let written = std::fs::read_to_string(song.path().join("trama.yaml")).unwrap();
+    assert_eq!(written.matches("cutoff: 333.0").count(), 2, "{written}");
+
+    add_gain(&client, "level");
+    let refused = client
+        .use_preset(&UsePresetRequest {
+            preset: "dark-pad".into(),
+            module: "level".into(),
+        })
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "level is a gain, and the preset is for a synth"
+    );
+    let refused = client
+        .save_preset(&SavePresetRequest {
+            module: "clock".into(),
+            preset: "tempo".into(),
+        })
+        .unwrap_err();
+    assert!(refused.to_string().contains("main clock"));
+    assert!(client.preset("../secrets").is_err());
+    assert!(
+        client
+            .preset("nothing")
+            .unwrap_err()
+            .to_string()
+            .contains("no preset")
     );
 }

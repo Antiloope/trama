@@ -4,20 +4,24 @@
 //!
 //! [`prepare`] checks a [`GraphDescription`] and works out, off the audio
 //! thread, everything running it needs: the order of the nodes, a buffer for
-//! every output jack, the buffers every input jack sums, and the memory of
-//! each looper. Running a prepared graph never allocates, locks or blocks.
+//! every output jack, the buffers every input jack sums, the memory of each
+//! looper and the voices of each synth. Running a prepared graph never
+//! allocates, locks or blocks.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use trama_dsp::Ramp;
 use trama_protocol::{
-    GraphDescription, MAX_GAIN, MAX_SCENES, MAX_TRACKS, ModuleId, NodeId, NodeKind, TrackAction,
+    GraphDescription, MAX_GAIN, MAX_SCENES, MAX_TRACKS, MidiMessage, ModuleId, NodeId, NodeKind,
+    SynthParam, TrackAction,
 };
 
 use crate::EngineError;
 use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
 use crate::patch::Outbox;
+use crate::synth::Synth;
 
 /// The most frames a graph runs at once. Longer blocks run in pieces.
 pub(crate) const MAX_FRAMES: usize = 1024;
@@ -53,6 +57,7 @@ enum Process {
     AudioOutput { channel: usize },
     Gain(GainState),
     Looper(Box<Looper>),
+    Synth(Box<Synth>),
 }
 
 struct GainState {
@@ -73,54 +78,6 @@ impl GainState {
 
     fn level(&self) -> f32 {
         if self.muted { 0.0 } else { self.gain }
-    }
-}
-
-/// A level that glides to a new target in a fixed number of frames, so a
-/// change does not click.
-pub(crate) struct Ramp {
-    current: f32,
-    target: f32,
-    step: f32,
-    frames_left: u32,
-}
-
-impl Ramp {
-    pub(crate) fn at(level: f32) -> Ramp {
-        Ramp {
-            current: level,
-            target: level,
-            step: 0.0,
-            frames_left: 0,
-        }
-    }
-
-    pub(crate) fn glide_to(&mut self, target: f32, frames: u32) {
-        self.target = target;
-        if target == self.current || frames == 0 {
-            self.current = target;
-            self.frames_left = 0;
-        } else {
-            self.frames_left = frames;
-            self.step = (target - self.current) / frames as f32;
-        }
-    }
-
-    /// Whether it rests at 0.
-    pub(crate) fn is_silent(&self) -> bool {
-        self.frames_left == 0 && self.current == 0.0
-    }
-
-    pub(crate) fn next(&mut self) -> f32 {
-        if self.frames_left > 0 {
-            self.frames_left -= 1;
-            self.current = if self.frames_left == 0 {
-                self.target
-            } else {
-                self.current + self.step
-            };
-        }
-        self.current
     }
 }
 
@@ -174,13 +131,14 @@ impl PreparedGraph {
     /// Before this graph replaces `old`: every gain that `old` also has
     /// starts where it was in `old` and glides to its own level over `ramp`
     /// frames, so swapping graphs does not click; every looper that `old`
-    /// also has takes over its memory, loops and all.
+    /// also has takes over its memory, loops and all; every synth that
+    /// `old` also has plays on with its voices.
     pub(crate) fn continue_from(&mut self, old: &mut PreparedGraph, ramp: u32) {
         for node in &mut self.nodes {
             match &mut node.process {
                 Process::Gain(state) => {
                     if let Some(previous) = old.gain(node.id) {
-                        state.ramp = Ramp::at(previous.ramp.current);
+                        state.ramp = Ramp::at(previous.ramp.value());
                         let level = state.level();
                         state.ramp.glide_to(level, ramp);
                     }
@@ -190,8 +148,46 @@ impl PreparedGraph {
                         looper.continue_from(previous);
                     }
                 }
+                Process::Synth(synth) => {
+                    if let Some(previous) = old.synth_mut(node.id) {
+                        synth.continue_from(previous);
+                    }
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// Plays `message` on node `id` when the master clock reaches sample
+    /// `at`. Returns false if the node had no room left for it; a node
+    /// that does not take notes, or is not there, ignores it.
+    pub(crate) fn play(&mut self, id: NodeId, at: u64, message: MidiMessage) -> bool {
+        match self.synth_mut(id) {
+            Some(synth) => synth.queue(at, message),
+            None => true,
+        }
+    }
+
+    /// Whether node `id` is there and takes notes.
+    pub(crate) fn takes_notes(&self, id: NodeId) -> bool {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok();
+        found.is_some_and(|found| {
+            matches!(self.nodes[self.by_id[found].1].process, Process::Synth(_))
+        })
+    }
+
+    /// Sets `param` of the synth `id`. Ignored if there is no such synth.
+    pub(crate) fn set_synth(&mut self, id: NodeId, param: SynthParam, value: f32) {
+        if let Some(synth) = self.synth_mut(id) {
+            synth.set(param, value);
+        }
+    }
+
+    fn synth_mut(&mut self, id: NodeId) -> Option<&mut Synth> {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        match &mut self.nodes[self.by_id[found].1].process {
+            Process::Synth(synth) => Some(synth),
+            _ => None,
         }
     }
 
@@ -339,13 +335,17 @@ impl PreparedGraph {
                     let out = &mut buffers[node.first_output * MAX_FRAMES..][..len];
                     let ramp = &mut state.ramp;
                     for (out, sample) in out.iter_mut().zip(received) {
-                        *out = sample * ramp.next();
+                        *out = sample * ramp.advance();
                     }
                 }
                 Process::Looper(looper) => {
                     let jacks = node.outputs * MAX_FRAMES;
                     let outputs = &mut buffers[node.first_output * MAX_FRAMES..][..jacks];
                     looper.run(&gathered[..], outputs, len, moment, out);
+                }
+                Process::Synth(synth) => {
+                    let out = &mut buffers[node.first_output * MAX_FRAMES..][..len];
+                    synth.run(out, moment.piece_start);
                 }
                 &mut Process::AudioOutput { channel } if channel < output_channels => {
                     let start = offset * output_channels + channel;
@@ -420,6 +420,9 @@ pub(crate) fn prepare(
         match node.kind {
             NodeKind::Gain { gain, .. } if !gain.is_finite() => {
                 return Err(EngineError::InvalidGain(node.id));
+            }
+            NodeKind::Synth(settings) if !settings.is_valid() => {
+                return Err(EngineError::InvalidSynth(node.id));
             }
             NodeKind::Looper {
                 tracks,
@@ -517,6 +520,9 @@ pub(crate) fn prepare(
                         sample_rate,
                         keep,
                     )))
+                }
+                NodeKind::Synth(settings) => {
+                    Process::Synth(Box::new(Synth::new(settings, sample_rate)))
                 }
             },
             inputs: first_jack..input_jacks.len(),

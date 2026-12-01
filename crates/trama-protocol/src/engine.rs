@@ -5,13 +5,14 @@
 //! Everything here is `Copy` and fixed-size, so it can cross the lock-free
 //! queues to and from the audio thread without allocating. Clocks and step
 //! players are named by the module they belong to; audio nodes, loopers
-//! included, by their [`NodeId`].
+//! and synths included, by their [`NodeId`].
 
 use std::time::Instant;
 
 use crate::graph::NodeId;
 use crate::midi::MidiMessage;
 use crate::name::{DeviceId, ModuleId};
+use crate::synth::SynthParam;
 
 pub const MIN_BPM: f64 = 20.0;
 
@@ -113,6 +114,24 @@ pub enum EngineCommand {
     /// lines up with what was heard.
     SetLatency {
         frames: u32,
+    },
+    /// Set `param` of the synth `node` of the running graph to `value`, in
+    /// the parameter's own unit and kept within its limits. A number
+    /// glides there like a gain; a choice changes at once. Ignored when the
+    /// graph has no such synth or `value` is not a number.
+    SetSynth {
+        node: NodeId,
+        param: SynthParam,
+        value: f32,
+    },
+    /// Play `message` on the node `node` of the running graph, which takes
+    /// notes, at the start of the next block: a note on or off, the pitch
+    /// bend wheel, the modulation wheel (control change 1), the sustain
+    /// pedal (64) or all notes off (123), on any channel. Ignored when the
+    /// graph has no such node.
+    PlayMidi {
+        node: NodeId,
+        message: MidiMessage,
     },
 }
 

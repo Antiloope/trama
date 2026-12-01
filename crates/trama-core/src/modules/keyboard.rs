@@ -20,14 +20,15 @@ use trama_protocol::{Action, Cell, Channel, MidiMessage};
 use crate::module::{Effects, Module, Port, PortKind};
 use crate::modules::ModuleState;
 use crate::modules::step_sequencer::midi_velocity;
+use crate::patch::Curve;
 
 /// The control change of the sustain pedal.
 const CC_SUSTAIN: u8 = 64;
 
 const PORTS: [Port; 5] = [
     Port::input("keys", PortKind::Control, true).keyboard(),
-    Port::input("pitch_bend", PortKind::Control, true),
-    Port::input("modulation", PortKind::Control, true),
+    Port::input("pitch_bend", PortKind::Control, true).ranged(-1.0, 1.0, Curve::Linear),
+    Port::input("modulation", PortKind::Control, true).ranged(0.0, 1.0, Curve::Linear),
     Port::input("sustain", PortKind::Control, true),
     Port::output("notes", PortKind::Notes),
 ];
@@ -160,6 +161,17 @@ impl Module for Keyboard {
     fn start(&mut self, out: &mut Effects) {
         self.pitch_bend = PITCH_BEND_CENTER;
         out.midi("notes", MidiMessage::pitch_bend(self.settings.channel, 0.0));
+    }
+
+    fn take_preset(&mut self, state: &ModuleState, out: &mut Effects) -> bool {
+        let ModuleState::Keyboard(settings) = state else {
+            return false;
+        };
+        // What sounds on the old channel would never be let go.
+        self.shutdown(out);
+        self.settings = *settings;
+        self.start(out);
+        true
     }
 
     fn shutdown(&mut self, out: &mut Effects) {

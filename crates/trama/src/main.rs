@@ -117,6 +117,13 @@ enum Command {
     },
     /// A module's inputs and outputs.
     Ports { module: String },
+    /// The presets: yours, and Trama's own.
+    Presets,
+    /// Save a module's settings as a preset, or give one to a module.
+    Preset {
+        #[command(subcommand)]
+        action: commands::PresetAction,
+    },
     /// Connect a control, a zone of pads, a range of keys or an output to an
     /// input, such as `trama connect controller.pads:1-4,1-8 seq.grid`.
     /// Controls with lights also get the input's light back.
@@ -161,7 +168,8 @@ enum Command {
     /// like a keyboard takes a MIDI note, 0 to 127: `kb.keys:60`.
     Press { input: String },
     /// Give a module's input a value, as a knob would, in the input's own
-    /// range: decibels for a gain's `level`, BPM for a clock's `tempo`.
+    /// unit: decibels for a gain's `level`, BPM for a clock's `tempo`, Hz
+    /// for a synth's `cutoff`.
     Set {
         input: String,
         #[arg(allow_negative_numbers = true)]
@@ -197,6 +205,8 @@ fn main() -> anyhow::Result<()> {
             leaving,
         }) => commands::replace(&client()?, &name, &with, &leaving),
         Some(Command::Ports { module }) => commands::ports(&client()?, &module),
+        Some(Command::Presets) => commands::presets(&client()?),
+        Some(Command::Preset { action }) => commands::preset_action(&client()?, action),
         Some(Command::Connect {
             learn: Some(to),
             map,

@@ -3,7 +3,7 @@
 //! A gain: audio in, the same audio louder or softer out.
 //!
 //! Inputs: `in` (audio; cables that reach it are summed), `level` in
-//! decibels, and `mute`, which mutes and unmutes on each press. Outputs:
+//! decibels (a knob covers -60 to +6), and `mute`, which mutes and unmutes on each press. Outputs:
 //! `out` (audio) and the light of `mute` (red while muted). Its engine half
 //! is a gain node in the audio graph, which glides to every new level.
 
@@ -11,10 +11,11 @@ use trama_protocol::{Action, Cell, Color, EngineCommand, Light, MAX_GAIN, NodeId
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
 use crate::modules::ModuleState;
+use crate::patch::Curve;
 
 const PORTS: [Port; 5] = [
     Port::input("in", PortKind::Audio, true),
-    Port::input("level", PortKind::Control, false),
+    Port::input("level", PortKind::Control, false).ranged(-60.0, 6.0, Curve::Linear),
     Port::input("mute", PortKind::Control, true),
     Port::output("out", PortKind::Audio),
     Port::output("mute", PortKind::Lights),
@@ -118,6 +119,18 @@ impl Module for Gain {
             gain: self.gain,
             muted: self.muted,
         })
+    }
+
+    fn take_preset(&mut self, state: &ModuleState, _out: &mut Effects) -> bool {
+        match state {
+            ModuleState::Gain(settings) if !settings.level_db.is_nan() => {
+                self.level_db = settings.level_db;
+                self.gain = gain_from_decibels(settings.level_db);
+                self.muted = settings.muted;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn shutdown(&mut self, out: &mut Effects) {

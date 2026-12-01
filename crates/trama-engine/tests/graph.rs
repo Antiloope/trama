@@ -346,6 +346,7 @@ fn step_players_keep_time_while_the_graph_plays() {
                 gate_pulses: 3,
                 pattern: vec![None; 8],
                 midi_to: vec![synth],
+                nodes: Vec::new(),
             }],
             ..EnginePatch::default()
         };

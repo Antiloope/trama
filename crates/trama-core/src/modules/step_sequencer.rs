@@ -27,6 +27,7 @@ use trama_protocol::{
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
 use crate::modules::ModuleState;
 use crate::music::Scale;
+use crate::patch::Curve;
 
 /// How far the octave buttons move the pattern, down and up.
 pub const OCTAVE_RANGE: (i8, i8) = (-3, 3);
@@ -152,8 +153,8 @@ impl StepSequencer {
                 Port::input("clear", PortKind::Control, true),
                 Port::input("octave_up", PortKind::Control, true),
                 Port::input("octave_down", PortKind::Control, true),
-                Port::input("pitch_bend", PortKind::Control, true),
-                Port::input("modulation", PortKind::Control, true),
+                Port::input("pitch_bend", PortKind::Control, true).ranged(-1.0, 1.0, Curve::Linear),
+                Port::input("modulation", PortKind::Control, true).ranged(0.0, 1.0, Curve::Linear),
                 Port::input("clock", PortKind::Clock, false),
                 Port::output("notes", PortKind::Notes),
                 Port::output("grid", PortKind::Lights).grid(rows, steps),

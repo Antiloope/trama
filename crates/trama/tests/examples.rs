@@ -64,7 +64,7 @@ fn last_frame(engine: &mut Engine, input: &[f32], outputs: usize) -> Vec<f32> {
 
 #[test]
 fn every_example_reads_back_as_it_is_written_and_does_not_save_itself() {
-    for name in ["sequencer", "monitor"] {
+    for name in ["sequencer", "monitor", "synth"] {
         let folder = example(name);
         let opened = open(name);
         assert!(!opened.autosave, "{name} saves itself");
@@ -74,12 +74,8 @@ fn every_example_reads_back_as_it_is_written_and_does_not_save_itself() {
             written,
             "{name}/trama.yaml"
         );
-        let gear = fs::read_to_string(project::gear_path(&folder)).unwrap();
-        assert_eq!(
-            opened.gear.to_yaml().as_deref(),
-            Some(gear.as_str()),
-            "{name}/gear.yaml"
-        );
+        let gear = fs::read_to_string(project::gear_path(&folder)).ok();
+        assert_eq!(opened.gear.to_yaml(), gear, "{name}/gear.yaml");
     }
 }
 
@@ -194,4 +190,31 @@ fn monitoring_plays_each_input_on_both_sides_once_turned_up() {
         vec![0.0, 0.0],
         "shutting down mutes it"
     );
+}
+
+#[test]
+fn the_synth_plays_a_bass_line_with_no_gear_at_all() {
+    let Opened { mut core, gear, .. } = open("synth");
+    assert!(gear.entries().is_empty(), "no devices");
+    let start = core.start();
+    let mut engine = engine_with(&mut core);
+    send(&mut engine, start);
+    let silent = last_frame(&mut engine, &[], 2);
+    assert_eq!(silent, vec![0.0, 0.0], "it waits for play");
+    for action in [Action::Press { velocity: 1.0 }, Action::Release] {
+        let out = core.handle_command(Command {
+            module: module("clock"),
+            input: "play",
+            cell: None,
+            action,
+        });
+        send(&mut engine, out);
+    }
+    let mut loudest = 0.0_f32;
+    for _ in 0..24 {
+        let frame = last_frame(&mut engine, &[], 2);
+        assert_eq!(frame[0], frame[1], "the same on both sides");
+        loudest = loudest.max(frame[0].abs());
+    }
+    assert!(loudest > 0.01, "it plays: {loudest}");
 }

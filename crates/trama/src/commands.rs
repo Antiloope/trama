@@ -12,12 +12,14 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use trama::api::{
     Action, AddRequest, Cell, ConnectRequest, ControlRequest, DisconnectRequest, LEARN_TIME,
-    LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest, SaveRequest, UnloadRequest,
-    UseRequest, describe_devices, describe_ports,
+    LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest, SavePresetRequest, SaveRequest,
+    UnloadRequest, UsePresetRequest, UseRequest, describe_devices, describe_ports,
+    describe_presets,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, Timing,
+    GainEntry, KeyboardEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, SynthModuleEntry,
+    Timing,
 };
 use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
@@ -48,13 +50,25 @@ pub enum CurveName {
     Exponential,
 }
 
-/// A module to add, with its settings. What is left out takes its default.
+/// A preset to start a module from.
+#[derive(Args)]
+pub struct FromPreset {
+    /// Start from this preset, made for this kind of module: `trama
+    /// presets` lists them. The settings given here change it.
+    #[arg(long)]
+    preset: Option<String>,
+}
+
+/// A module to add, with its settings. What is left out takes its default,
+/// or the preset's.
 #[derive(Subcommand)]
 pub enum AddModule {
     /// A step sequencer: a pattern of steps, each a scale degree or a rest,
     /// played on a MIDI channel.
     StepSequencer {
         name: String,
+        #[command(flatten)]
+        from: FromPreset,
         /// 1 to 64.
         #[arg(long)]
         steps: Option<u8>,
@@ -79,6 +93,8 @@ pub enum AddModule {
     /// A gain: audio in, the same audio louder or softer out.
     Gain {
         name: String,
+        #[command(flatten)]
+        from: FromPreset,
         /// In decibels: 0 leaves the audio as it comes.
         #[arg(long, allow_hyphen_values = true)]
         level: Option<f32>,
@@ -88,6 +104,8 @@ pub enum AddModule {
     /// A looper: tracks of clips recorded from audio.
     Looper {
         name: String,
+        #[command(flatten)]
+        from: FromPreset,
         /// 1 to 16.
         #[arg(long)]
         tracks: Option<u8>,
@@ -112,10 +130,36 @@ pub enum AddModule {
     /// channel, as they are pressed.
     Keyboard {
         name: String,
+        #[command(flatten)]
+        from: FromPreset,
         /// The MIDI channel, 1 to 16.
         #[arg(long)]
         channel: Option<u8>,
     },
+    /// A synth: Trama's own instrument, which plays the notes connected to
+    /// its `notes` and sends its sound out of `out`. Its settings are
+    /// inputs: `trama set <name>.cutoff 800`.
+    Synth {
+        name: String,
+        #[command(flatten)]
+        from: FromPreset,
+        /// How many notes it plays at once, 1 to 16.
+        #[arg(long)]
+        voices: Option<u8>,
+    },
+}
+
+/// What to do with a preset.
+#[derive(Subcommand)]
+pub enum PresetAction {
+    /// Keep a module's settings, and what was played into it, as a preset
+    /// of yours, in place of one of the same name. A looper's recordings
+    /// stay in the project.
+    Save { module: String, preset: String },
+    /// Give a module a preset for its kind while it plays: a synth, a gain
+    /// or a keyboard. Other kinds take one when they are added, with
+    /// `trama add <kind> <name> --preset <preset>`.
+    Use { preset: String, module: String },
 }
 
 /// A device to add to the project, with how to recognise it: part of the
@@ -227,6 +271,7 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
     let (name, entry) = match module {
         AddModule::StepSequencer {
             name,
+            from,
             steps,
             rows,
             root,
@@ -234,27 +279,40 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
             rate,
             channel,
         } => {
-            let default = SequencerEntry::default();
+            let base = match preset(client, &from, "step-sequencer")? {
+                Some(ModuleEntry::StepSequencer(entry)) => entry,
+                _ => SequencerEntry::default(),
+            };
             let entry = SequencerEntry {
-                steps: steps.unwrap_or(default.steps),
-                rows: rows.unwrap_or(default.rows),
-                root: root.unwrap_or(default.root),
-                scale: scale.unwrap_or(default.scale),
-                rate: rate.unwrap_or(default.rate),
-                channel: channel.unwrap_or(default.channel),
-                ..default
+                steps: steps.unwrap_or(base.steps),
+                rows: rows.unwrap_or(base.rows),
+                root: root.unwrap_or(base.root),
+                scale: scale.unwrap_or(base.scale),
+                rate: rate.unwrap_or(base.rate),
+                channel: channel.unwrap_or(base.channel),
+                ..base
             };
             (name, ModuleEntry::StepSequencer(entry))
         }
-        AddModule::Gain { name, level, muted } => (
+        AddModule::Gain {
             name,
-            ModuleEntry::Gain(GainEntry {
-                level_db: level.unwrap_or_default(),
-                muted,
-            }),
-        ),
+            from,
+            level,
+            muted,
+        } => {
+            let base = match preset(client, &from, "gain")? {
+                Some(ModuleEntry::Gain(entry)) => entry,
+                _ => GainEntry::default(),
+            };
+            let entry = GainEntry {
+                level_db: level.unwrap_or(base.level_db),
+                muted: muted || base.muted,
+            };
+            (name, ModuleEntry::Gain(entry))
+        }
         AddModule::Looper {
             name,
+            from,
             tracks,
             scenes,
             channels,
@@ -262,30 +320,93 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
             seconds,
             restart,
         } => {
-            let default = LooperEntry::default();
+            let base = match preset(client, &from, "looper")? {
+                Some(ModuleEntry::Looper(entry)) => entry,
+                _ => LooperEntry::default(),
+            };
             let entry = LooperEntry {
-                tracks: tracks.unwrap_or(default.tracks),
-                scenes: scenes.unwrap_or(default.scenes),
-                channels: channels.unwrap_or(default.channels),
-                timing: if free { Timing::Free } else { Timing::Synced },
-                seconds: seconds.unwrap_or(default.seconds),
-                playing_press: if restart { Press::Restart } else { Press::Stop },
+                tracks: tracks.unwrap_or(base.tracks),
+                scenes: scenes.unwrap_or(base.scenes),
+                channels: channels.unwrap_or(base.channels),
+                timing: if free { Timing::Free } else { base.timing },
+                seconds: seconds.unwrap_or(base.seconds),
+                playing_press: if restart {
+                    Press::Restart
+                } else {
+                    base.playing_press
+                },
                 clips: Vec::new(),
             };
             (name, ModuleEntry::Looper(entry))
         }
-        AddModule::Keyboard { name, channel } => (
+        AddModule::Keyboard {
             name,
-            ModuleEntry::Keyboard(KeyboardEntry {
-                channel: channel.unwrap_or(KeyboardEntry::default().channel),
-            }),
-        ),
+            from,
+            channel,
+        } => {
+            let base = match preset(client, &from, "keyboard")? {
+                Some(ModuleEntry::Keyboard(entry)) => entry,
+                _ => KeyboardEntry::default(),
+            };
+            let entry = KeyboardEntry {
+                channel: channel.unwrap_or(base.channel),
+            };
+            (name, ModuleEntry::Keyboard(entry))
+        }
+        AddModule::Synth { name, from, voices } => {
+            let base = match preset(client, &from, "synth")? {
+                Some(ModuleEntry::Synth(entry)) => entry,
+                _ => SynthModuleEntry::default(),
+            };
+            let entry = SynthModuleEntry {
+                voices: voices.unwrap_or(base.voices),
+                ..base
+            };
+            (name, ModuleEntry::Synth(entry))
+        }
     };
     client.add(&AddRequest {
         name: name.clone(),
         module: entry,
     })?;
     println!("added {name}; `trama ports {name}` lists its inputs and outputs");
+    Ok(())
+}
+
+/// The module the preset `from` names, which must be of `kind`.
+fn preset(client: &Client, from: &FromPreset, kind: &str) -> anyhow::Result<Option<ModuleEntry>> {
+    let Some(name) = &from.preset else {
+        return Ok(None);
+    };
+    let module = client.preset(name)?.module;
+    if module.kind() != kind {
+        bail!("{name} is a preset for a {}, not a {kind}", module.kind());
+    }
+    Ok(Some(module))
+}
+
+pub fn presets(client: &Client) -> anyhow::Result<()> {
+    print!("{}", describe_presets(&client.presets()?));
+    Ok(())
+}
+
+pub fn preset_action(client: &Client, action: PresetAction) -> anyhow::Result<()> {
+    match action {
+        PresetAction::Save { module, preset } => {
+            client.save_preset(&SavePresetRequest {
+                module: module.clone(),
+                preset: preset.clone(),
+            })?;
+            println!("saved {module} as preset {preset}");
+        }
+        PresetAction::Use { preset, module } => {
+            client.use_preset(&UsePresetRequest {
+                preset: preset.clone(),
+                module: module.clone(),
+            })?;
+            println!("{module} plays preset {preset}");
+        }
+    }
     Ok(())
 }
 

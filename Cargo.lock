@@ -2217,11 +2217,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-dsp"
+version = "0.1.0"
+dependencies = [
+ "hound",
+]
+
+[[package]]
 name = "trama-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "hound",
  "rtrb",
+ "trama-dsp",
  "trama-protocol",
 ]
 
