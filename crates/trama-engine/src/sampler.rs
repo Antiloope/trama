@@ -384,16 +384,19 @@ impl Sampler {
                 oldest.fade(fade_out);
             }
         }
-        // A silent voice, else the fading one nearest silence.
+        // A silent voice, else the fading one nearest silence: at most half
+        // the voices play, so one of them is.
         let slot = self
             .voices
             .iter()
             .position(|v| v.sample.is_none())
             .or_else(|| {
-                (0..self.voices.len()).min_by(|&a, &b| {
-                    let level = |v: &Voice| v.envelope.value();
-                    level(&self.voices[a]).total_cmp(&level(&self.voices[b]))
-                })
+                (0..self.voices.len())
+                    .filter(|&voice| !self.voices[voice].playing())
+                    .min_by(|&a, &b| {
+                        let level = |v: &Voice| v.envelope.value();
+                        level(&self.voices[a]).total_cmp(&level(&self.voices[b]))
+                    })
             })
             .unwrap_or(0);
         self.notes += 1;

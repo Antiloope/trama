@@ -1872,8 +1872,21 @@ impl OpenProject {
             let _ = reply.send(Err(bad("say which files or folders to import")));
             return;
         }
-        let paths: Result<Vec<PathBuf>, Refusal> =
-            request.paths.iter().map(|path| absolute(path)).collect();
+        let paths: Result<Vec<PathBuf>, Refusal> = request
+            .paths
+            .iter()
+            .map(|path| {
+                let path = PathBuf::from(path);
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err(bad(format!(
+                        "{}: what is imported is named by an absolute path",
+                        path.display()
+                    )))
+                }
+            })
+            .collect();
         let paths = match paths {
             Ok(paths) => paths,
             Err(refusal) => {
@@ -2167,14 +2180,27 @@ impl OpenProject {
     /// its file when the file holds it, else from the engine.
     fn resample(&mut self, request: &ResampleRequest, reply: Reply<ResampleReply>) {
         match self.start_resample(request) {
-            Ok(resample) => self.resamples.push(Resample { reply, ..resample }),
+            Ok((clip, file, sampler, pad, mark)) => self.resamples.push(Resample {
+                clip,
+                file,
+                sampler,
+                pad,
+                mark,
+                reply,
+            }),
             Err(refusal) => {
                 let _ = reply.send(Err(refusal));
             }
         }
     }
 
-    fn start_resample(&mut self, request: &ResampleRequest) -> Result<Resample, Refusal> {
+    /// Starts copying the clip `request` names, and answers the clip, the
+    /// sample it becomes, the sampler and pad it goes on, and the disk's
+    /// mark when the disk copies it.
+    fn start_resample(
+        &mut self,
+        request: &ResampleRequest,
+    ) -> Result<(ClipKey, String, ModuleId, u8, Option<u64>), Refusal> {
         let looper = module_id(&request.looper).map_err(Refusal::Bad)?;
         let Some(ModuleState::Looper(state)) = self.core.module_state(looper) else {
             return Err(bad(format!("there is no looper {looper}")));
@@ -2206,24 +2232,14 @@ impl OpenProject {
                 !self.files.samples.contains_key(name) && !samples::path(&place, name).exists()
             })
             .unwrap_or_default();
-        // A placeholder: the request's reply takes its place.
-        let (reply, _) = tokio::sync::oneshot::channel();
-        let mut resample = Resample {
-            clip,
-            file,
-            sampler,
-            pad,
-            mark: None,
-            reply,
-        };
         let recorded = self.files.recorded.get(&clip).copied();
-        match recorded {
+        let mark = match recorded {
             None if self.files.clips.contains(&clip) => {
                 self.disk.send(Job::Copy {
                     from: project::clip_path(&place, clip),
-                    to: samples::path(&place, &resample.file),
+                    to: samples::path(&place, &file),
                 });
-                resample.mark = Some(self.disk.mark());
+                Some(self.disk.mark())
             }
             Some((frames, bars)) if self.engine.is_some() => {
                 let node = self
@@ -2235,6 +2251,7 @@ impl OpenProject {
                         .copy_clip(node, track, scene, frames, bars)
                         .map_err(bad)?;
                 }
+                None
             }
             _ => {
                 return Err(bad(format!(
@@ -2242,8 +2259,8 @@ impl OpenProject {
                     request.scene, request.track
                 )));
             }
-        }
-        Ok(resample)
+        };
+        Ok((clip, file, sampler, pad, mark))
     }
 
     /// The engine copied out `clip`, or it changed first (`None`): the

@@ -70,6 +70,64 @@ click. One voice makes it play one note at a time, as a bass or a lead
 does. What decides between voices is a block of its own, which knows
 nothing about sound.
 
+## A sampler's pads are notes
+
+Pad `n` of a sampler, counted from the bottom-left along each row and then
+up, is MIDI note `root + n`. One rule lets a grid, a step sequencer on the
+chromatic scale, a keyboard and a MIDI pad box play the same pads, the way
+drum machines map their pads to notes from 36. A melodic sampler keeps the
+rule and plays its one sample at the pitch of each note instead, so pads
+and keys play it in tune.
+
+In pads mode a pad plays its sample as it was recorded, frame by frame,
+because a kit and a chopped break are meant to sound as they were made;
+only a melodic sampler reads between frames, to change the pitch. A pad
+played again starts over, as a drum hit does, and what it played fades out
+rather than piling up.
+
+## Samples belong to the project
+
+A sampler plays files in its project's `samples/` folder, and nowhere
+else: everything a song needs lives in the project, so a project moved or
+shared is complete. Importing copies the files, since a drive or a device
+that mounts as one is unplugged after, and keeps them as they were, so a
+FLAC stays small and nothing is converted twice. A file is copied beside
+its place and linked into it, so neither a crash nor another import ever
+leaves half a file, or the wrong one, under a sample's name. Imports write
+at once, whatever autosave says: a sample is material the project may use,
+not a change to what it is, and leaving the folder as it was until a save
+would mean holding gigabytes in memory.
+
+A pad names its sample by its path inside `samples/` and a part of it by
+frames at the file's own sample rate, so the part is the same with any
+sound card. A sampler's preset keeps its settings and not its samples, as
+a looper's keeps no recordings: they belong to the project.
+
+## Samples reach the engine apart from the patch
+
+The engine patch is plain data the core writes, and a sample is megabytes
+of audio that never crosses the core. So the program reads each file once,
+and the engine's controller hands a sampler its pads apart from the patch,
+in the same queue, so they reach the patch sent before them. Pads that use
+one file share it, and a voice keeps the sample it plays, so a pad given
+another sample lets what it played ring on instead of cutting it. The
+controller keeps every sample it handed over until nothing else holds it,
+so the audio thread never frees one.
+
+## Samples are read whole, and converted once
+
+A sample is read whole into memory and converted to the engine's sample
+rate before the engine gets it, off the project's thread: playing from
+disk would make the audio thread wait for the disk, and converting while
+playing would cost on every note. Ten minutes is the longest a sample can
+be, about 230 MB of stereo at 48 kHz. The conversion is rubato's sinc
+resampler, which Trama already uses for inputs on another clock, because a
+sample is heard on its own, unlike a loop recorded at the engine's rate.
+
+symphonia reads WAV, AIFF and FLAC with one interface, in Rust, under the
+MPL-2.0, which is GPL-3.0 compatible; hound only reads WAV, and still
+writes the loops.
+
 ## The sound card is the master clock
 
 The sound card is the only clock that never drifts relative to the audio.
@@ -461,7 +519,8 @@ newer file, instead of misreading it.
 Loops are WAV files of 32-bit floats, the samples the looper holds as they
 are, which every audio editor opens; `hound` (Apache-2.0) writes and reads
 them. A file a person put there at another sample rate or bit depth still
-loads.
+loads. The samples samplers play are files too, in `samples/` (see
+"Samples belong to the project").
 
 Each module is saved with what was played into it, the pattern or the
 level, and not with what it is doing: a project opens stopped, so loading
@@ -476,7 +535,9 @@ the copy and the processor only fills it. Files are written by a thread
 of their own, so the core never waits for the disk, whole to a temporary
 file that is then renamed, so a crash or a power cut never leaves half a
 file. Opening a project stops the music anyway, so its files are read on
-the project's thread.
+the project's thread, but for the samples: the project reads only what
+each one is, and samplers get their sound as a thread of its own decodes
+it, since minutes of audio would keep the project from opening.
 
 ## Presets are copied, and kept by the user
 
@@ -496,8 +557,9 @@ project's thread never waits for the disk.
 
 A synth, a gain and a keyboard take a preset while they play, since their
 settings only change their sound, level or channel. A sequencer's rows or
-steps change its grid, and a looper's tracks and seconds its memory and its
-recordings, so they take a preset when they are added.
+steps change its grid, a looper's tracks and seconds its memory and its
+recordings, and a sampler's rows, columns and mode its pads, so they take a
+preset when they are added.
 
 ## Renders are compared with recordings
 

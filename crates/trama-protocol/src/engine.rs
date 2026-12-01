@@ -4,8 +4,8 @@
 //!
 //! Everything here is `Copy` and fixed-size, so it can cross the lock-free
 //! queues to and from the audio thread without allocating. Clocks and step
-//! players are named by the module they belong to; audio nodes, loopers
-//! and synths included, by their [`NodeId`].
+//! players are named by the module they belong to; audio nodes, loopers,
+//! synths and samplers included, by their [`NodeId`].
 
 use std::time::Instant;
 

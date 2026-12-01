@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Patches ready to run on the audio thread: the audio graph, loopers and
-//! synths included, the clocks, and the step players that follow them and
-//! play their notes on devices and on the graph's synths.
+//! Patches ready to run on the audio thread: the audio graph, loopers,
+//! synths and samplers included, the clocks, and the step players that
+//! follow them and play their notes on devices and on the graph's synths
+//! and samplers.
 //!
 //! [`prepare`] checks an [`EnginePatch`] and allocates, off the audio
 //! thread, everything running it needs. Running a prepared patch, and
@@ -226,8 +227,8 @@ impl PreparedPatch {
     /// also has keeps holding its note if it still sends it to the same
     /// devices and nodes on the same channel. Devices that stop getting a
     /// clock that is playing get a stop, and notes that would be left
-    /// hanging are released. Loopers, gains and synths carry over as the
-    /// graph says.
+    /// hanging are released. Loopers, gains, synths and samplers carry over
+    /// as the graph says.
     pub(crate) fn continue_from(
         &mut self,
         old: &mut PreparedPatch,

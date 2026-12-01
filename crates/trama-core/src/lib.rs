@@ -11,8 +11,9 @@
 //!    moving value that no transform maps covers the input's [`Span`];
 //! 2. let each of those modules handle it;
 //! 3. send what the modules produce where their outputs are connected:
-//!    engine commands ([`Output::Engine`]), notes to synths among them,
-//!    MIDI to devices and the lights of controls ([`Output::Notify`]);
+//!    engine commands ([`Output::Engine`]), notes to synths and samplers
+//!    among them, MIDI to devices and the lights of controls
+//!    ([`Output::Notify`]);
 //! 4. when modules or connections change, describe the engine patch anew
 //!    ([`Core::take_engine_patch`]).
 //!

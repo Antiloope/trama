@@ -12,15 +12,15 @@
 //!   files and files of other kinds are left out; a name taken by another
 //!   file gets a number, and a file already there is not copied again. A
 //!   file is copied whole beside its place and then linked into it, so a
-//!   crash never leaves half a file under its name, and two imports never
-//!   write over each other.
+//!   crash never leaves half a file under its name, and nothing is written
+//!   over. Imports run one at a time.
 //! - [`decode`] reads a file whole, and [`convert`] takes it to the
 //!   engine's sample rate. Both take time, so they run off the project's
 //!   thread.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -349,6 +349,10 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Imported {
                 .push((path.clone(), "its name is not text".into()));
             continue;
         };
+        if is_hidden(path) {
+            imported.skipped.push((path.clone(), "it is hidden".into()));
+            continue;
+        }
         if path.is_dir() {
             for file in files_in(path) {
                 match name_in(path, &file) {
@@ -362,7 +366,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Imported {
             imported
                 .skipped
                 .push((path.clone(), "there is no such file or folder".into()));
-        } else if !is_audio(path) || is_hidden(path) {
+        } else if !is_audio(path) {
             imported
                 .skipped
                 .push((path.clone(), "it is no WAV, AIFF or FLAC file".into()));
@@ -415,17 +419,17 @@ fn copy_in(file: &Path, root: &Path, name: &str) -> io::Result<String> {
         let target = root.join(&name);
         match fs::hard_link(&temporary, &target) {
             Ok(()) => Some(Ok(name)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists || target.exists() => {
                 match same_content(&temporary, &target) {
                     Ok(true) => Some(Ok(name)),
                     Ok(false) => None,
                     Err(error) => Some(Err(error)),
                 }
             }
-            // A file system without links: no other import writes here at
-            // the same time often enough to matter.
-            Err(_) if !target.exists() => Some(fs::rename(&temporary, &target).map(|()| name)),
-            Err(error) => Some(Err(error)),
+            // A file system without links, such as a drive formatted for
+            // any computer: imports run one at a time, so nothing takes
+            // the name meanwhile.
+            Err(_) => Some(fs::rename(&temporary, &target).map(|()| name)),
         }
     });
     let _ = fs::remove_file(&temporary);
@@ -433,10 +437,26 @@ fn copy_in(file: &Path, root: &Path, name: &str) -> io::Result<String> {
 }
 
 fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
-    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+    let length = fs::metadata(a)?.len();
+    if length != fs::metadata(b)?.len() {
         return Ok(false);
     }
-    Ok(fs::read(a)? == fs::read(b)?)
+    let (mut a, mut b) = (
+        BufReader::new(File::open(a)?),
+        BufReader::new(File::open(b)?),
+    );
+    let (mut left, mut right) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    let mut remaining = length;
+    while remaining > 0 {
+        let piece = remaining.min(left.len() as u64) as usize;
+        a.read_exact(&mut left[..piece])?;
+        b.read_exact(&mut right[..piece])?;
+        if left[..piece] != right[..piece] {
+            return Ok(false);
+        }
+        remaining -= piece as u64;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
