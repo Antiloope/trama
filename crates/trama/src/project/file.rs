@@ -63,7 +63,7 @@ pub enum ModuleEntry {
     Gain(GainEntry),
     Looper(LooperEntry),
     Keyboard(KeyboardEntry),
-    Synth(SynthEntry),
+    Synth(SynthModuleEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,7 +126,7 @@ impl Default for KeyboardEntry {
 /// A synth: its settings, named as its inputs are, in their units.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SynthEntry {
+pub struct SynthModuleEntry {
     /// 1 to 16.
     pub voices: u8,
     /// sine, triangle, saw or pulse.
@@ -163,15 +163,15 @@ pub struct SynthEntry {
     pub level: f32,
 }
 
-impl Default for SynthEntry {
-    fn default() -> SynthEntry {
-        SynthEntry::from(&SynthSettings::default())
+impl Default for SynthModuleEntry {
+    fn default() -> SynthModuleEntry {
+        SynthModuleEntry::from(&SynthSettings::default())
     }
 }
 
-impl From<&SynthSettings> for SynthEntry {
-    fn from(settings: &SynthSettings) -> SynthEntry {
-        SynthEntry {
+impl From<&SynthSettings> for SynthModuleEntry {
+    fn from(settings: &SynthSettings) -> SynthModuleEntry {
+        SynthModuleEntry {
             voices: settings.voices,
             osc1: settings.osc1.name().into(),
             osc2: settings.osc2.name().into(),
@@ -199,7 +199,7 @@ impl From<&SynthSettings> for SynthEntry {
     }
 }
 
-impl SynthEntry {
+impl SynthModuleEntry {
     /// The settings it describes, or what is wrong with them.
     pub fn settings(&self) -> Result<SynthSettings, String> {
         if !(1..=MAX_VOICES).contains(&self.voices) {
@@ -404,6 +404,18 @@ impl From<&ModuleState> for ModuleEntry {
 }
 
 impl ModuleEntry {
+    /// The kind of module it describes, as its `kind` is written.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ModuleEntry::Clock(_) => "clock",
+            ModuleEntry::StepSequencer(_) => "step-sequencer",
+            ModuleEntry::Gain(_) => "gain",
+            ModuleEntry::Looper(_) => "looper",
+            ModuleEntry::Keyboard(_) => "keyboard",
+            ModuleEntry::Synth(_) => "synth",
+        }
+    }
+
     /// The module it describes, or why it describes none.
     pub fn state(&self) -> Result<ModuleState, String> {
         Ok(match self {

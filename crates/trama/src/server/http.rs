@@ -3,7 +3,9 @@
 //! The API over HTTP and a WebSocket (axum, on a tokio runtime of one
 //! thread). Handlers hold no state of their own: each request becomes a
 //! message for the project, and each WebSocket client gets the project's
-//! changes through a queue of its own.
+//! changes through a queue of its own. Presets are files of the user's,
+//! which the handlers read and write themselves, off the project's
+//! thread.
 //!
 //! It listens on 127.0.0.1 and ::1 only. Any page open in a browser on the
 //! same computer can send requests to localhost, so a request whose `Host`
@@ -32,9 +34,11 @@ use super::project::{Refusal, Reply, ToProject};
 use super::{StartError, log};
 use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CONNECT_PATH, CONNECTIONS_PATH, CONTROL_PATH,
-    DEVICES_PATH, DISCONNECT_PATH, ErrorReply, LEARN_PATH, LOAD_PATH, PORTS_PATH, REMOVE_PATH,
-    REPLACE_PATH, SAVE_PATH, STATUS_PATH, UNLOAD_PATH, USE_PATH,
+    DEVICES_PATH, DISCONNECT_PATH, ErrorReply, LEARN_PATH, LOAD_PATH, PORTS_PATH, PRESETS_PATH,
+    PresetInfo, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH, SAVE_PATH, SAVE_PRESET_PATH,
+    STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
+use crate::presets::{Preset, Presets};
 
 /// The changes a WebSocket client may have waiting before it is let go.
 const WATCHER_QUEUE: usize = 4096;
@@ -86,6 +90,7 @@ pub(super) fn start(
     listeners: Vec<TcpListener>,
     port: u16,
     to_project: Sender<ToProject>,
+    presets: Presets,
     stopping: watch::Receiver<bool>,
 ) -> io::Result<JoinHandle<()>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -93,7 +98,11 @@ pub(super) fn start(
         .enable_time()
         .build()?;
     thread::Builder::new().name("api".into()).spawn(move || {
-        let api = Api { to_project, port };
+        let api = Api {
+            to_project,
+            port,
+            presets,
+        };
         if let Err(error) = runtime.block_on(serve(listeners, api, stopping)) {
             log("api", error);
         }
@@ -123,6 +132,10 @@ async fn serve(
         .route(USE_PATH, post(use_device))
         .route(REPLACE_PATH, post(replace))
         .route(&format!("{PORTS_PATH}/{{module}}"), get(ports))
+        .route(PRESETS_PATH, get(presets))
+        .route(&format!("{PRESETS_PATH}/{{name}}"), get(preset))
+        .route(SAVE_PRESET_PATH, post(save_preset))
+        .route(USE_PRESET_PATH, post(use_preset))
         .route(CHANGES_PATH, get(changes))
         .layer(middleware::from_fn_with_state(
             api.clone(),
@@ -157,6 +170,7 @@ async fn stopped(mut stopping: watch::Receiver<bool>) {
 struct Api {
     to_project: Sender<ToProject>,
     port: u16,
+    presets: Presets,
 }
 
 impl Api {
@@ -383,6 +397,113 @@ async fn connections(State(api): State<Api>) -> Response {
 async fn ports(State(api): State<Api>, Path(module): Path<String>) -> Response {
     match api.ask(|reply| ToProject::Ports(module, reply)).await {
         Some(Ok(ports)) => Json(ports).into_response(),
+        Some(Err(refusal)) => refused(refusal),
+        None => stopping(),
+    }
+}
+
+/// Runs `work` on the presets off this thread, which serves every other
+/// request meanwhile.
+async fn with_presets<T: Send + 'static>(
+    api: &Api,
+    work: impl FnOnce(&Presets) -> T + Send + 'static,
+) -> Option<T> {
+    let presets = api.presets.clone();
+    tokio::task::spawn_blocking(move || work(&presets))
+        .await
+        .ok()
+}
+
+fn unread() -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the presets could not be read",
+    )
+}
+
+async fn presets(State(api): State<Api>) -> Response {
+    match with_presets(&api, Presets::list).await {
+        Some(list) => Json(PresetList {
+            presets: list
+                .into_iter()
+                .map(|preset| PresetInfo {
+                    kind: preset.module.kind().into(),
+                    name: preset.name,
+                    factory: preset.factory,
+                })
+                .collect(),
+        })
+        .into_response(),
+        None => unread(),
+    }
+}
+
+async fn preset(State(api): State<Api>, Path(name): Path<String>) -> Response {
+    match with_presets(&api, move |presets| presets.get(&name)).await {
+        Some(Ok(Preset {
+            name,
+            factory,
+            module,
+        })) => Json(PresetReply {
+            name,
+            factory,
+            module,
+        })
+        .into_response(),
+        Some(Err(reason)) => error(StatusCode::BAD_REQUEST, reason),
+        None => unread(),
+    }
+}
+
+async fn save_preset(
+    State(api): State<Api>,
+    body: Result<Json<api::SavePresetRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match body {
+        Ok(body) => body,
+        Err(rejection) => return error(rejection.status(), rejection.body_text()),
+    };
+    let module = match api
+        .ask(|reply| ToProject::Preset(request.module.clone(), reply))
+        .await
+    {
+        Some(Ok(module)) => module,
+        Some(Err(refusal)) => return refused(refusal),
+        None => return stopping(),
+    };
+    let name = request.preset.clone();
+    match with_presets(&api, move |presets| presets.save(&name, &module)).await {
+        Some(Ok(())) => {
+            log(
+                "preset",
+                format!("{} saved from {}", request.preset, request.module),
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Some(Err(reason)) => error(StatusCode::BAD_REQUEST, reason),
+        None => unread(),
+    }
+}
+
+async fn use_preset(
+    State(api): State<Api>,
+    body: Result<Json<api::UsePresetRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match body {
+        Ok(body) => body,
+        Err(rejection) => return error(rejection.status(), rejection.body_text()),
+    };
+    let name = request.preset.clone();
+    let module = match with_presets(&api, move |presets| presets.get(&name)).await {
+        Some(Ok(preset)) => preset.module,
+        Some(Err(reason)) => return error(StatusCode::BAD_REQUEST, reason),
+        None => return unread(),
+    };
+    match api
+        .ask(|reply| ToProject::UsePreset(request, module, reply))
+        .await
+    {
+        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Some(Err(refusal)) => refused(refusal),
         None => stopping(),
     }

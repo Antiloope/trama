@@ -291,11 +291,12 @@ impl Synth {
         for sample in out.iter_mut() {
             let mut now = [0.0; PARAMS];
             for (value, ramp) in now.iter_mut().zip(values.iter_mut()) {
-                *value = ramp.next();
+                *value = ramp.advance();
             }
             let get = |param: SynthParam| now[param.index()];
             let lfo = lfo.next(get(SynthParam::LfoRate));
-            let pitch_shift = bend.next() + lfo * get(SynthParam::Vibrato) * modulation.next();
+            let pitch_shift =
+                bend.advance() + lfo * get(SynthParam::Vibrato) * modulation.advance();
             let cutoff_shift = lfo * get(SynthParam::LfoFilter);
             let loudness = AdsrSettings {
                 attack: get(SynthParam::Attack),
@@ -326,14 +327,14 @@ impl Synth {
                         .next(osc2, note_frequency(pitch + get(SynthParam::Detune)), width);
                 let source = first * (1.0 - mix)
                     + second * mix
-                    + voice.noise.next() * get(SynthParam::Noise);
-                let octaves = get(SynthParam::FilterEnv) * voice.shape.next() + cutoff_shift;
+                    + voice.noise.sample() * get(SynthParam::Noise);
+                let octaves = get(SynthParam::FilterEnv) * voice.shape.advance() + cutoff_shift;
                 let cutoff = get(SynthParam::Cutoff) * exp2(octaves);
                 let filtered =
                     voice
                         .filter
                         .process(source, filter, cutoff, get(SynthParam::Resonance));
-                sum += filtered * voice.loudness.next() * voice.velocity;
+                sum += filtered * voice.loudness.advance() * voice.velocity;
             }
             *sample = sum * decibels_to_gain(get(SynthParam::Level));
         }

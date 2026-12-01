@@ -123,7 +123,7 @@ impl Adsr {
     }
 
     /// Moves one sample on, and returns the level then.
-    pub fn next(&mut self) -> f32 {
+    pub fn advance(&mut self) -> f32 {
         let sustain = self.shape.sustain.clamp(0.0, 1.0);
         match self.stage {
             Stage::Idle => {}
@@ -177,11 +177,11 @@ mod tests {
         let mut envelope = Adsr::new(RATE, shape(0.1, 0.2, 0.5, 0.3));
         assert!(envelope.is_idle());
         envelope.start();
-        let attack: Vec<f32> = (0..100).map(|_| envelope.next()).collect();
+        let attack: Vec<f32> = (0..100).map(|_| envelope.advance()).collect();
         assert!(attack.windows(2).all(|w| w[1] > w[0]), "it rises");
         assert!((attack[99] - 1.0).abs() < 0.02, "{}", attack[99]);
         for _ in 0..200 {
-            envelope.next();
+            envelope.advance();
         }
         assert!(
             (envelope.level() - 0.5).abs() < 0.01,
@@ -189,12 +189,12 @@ mod tests {
             envelope.level()
         );
         for _ in 0..1000 {
-            envelope.next();
+            envelope.advance();
         }
         assert_eq!(envelope.level(), 0.5, "it holds");
         envelope.release();
         assert!(envelope.is_released());
-        let release: Vec<f32> = (0..300).map(|_| envelope.next()).collect();
+        let release: Vec<f32> = (0..300).map(|_| envelope.advance()).collect();
         assert!(release.windows(2).all(|w| w[1] <= w[0]), "it falls");
         assert!(envelope.is_idle(), "faded after {}", envelope.level());
         assert_eq!(envelope.level(), 0.0);
@@ -205,15 +205,15 @@ mod tests {
         let mut envelope = Adsr::new(RATE, shape(0.05, 0.1, 0.8, 1.0));
         envelope.start();
         for _ in 0..200 {
-            envelope.next();
+            envelope.advance();
         }
         envelope.release();
         for _ in 0..100 {
-            envelope.next();
+            envelope.advance();
         }
         let before = envelope.level();
         envelope.start();
-        let after = envelope.next();
+        let after = envelope.advance();
         assert!(
             after > before && after - before < 0.1,
             "{before} to {after}"
@@ -225,7 +225,7 @@ mod tests {
         let mut envelope = Adsr::new(RATE, shape(0.01, 1.0, 1.0, 0.1));
         envelope.start();
         for _ in 0..20 {
-            envelope.next();
+            envelope.advance();
         }
         assert_eq!(envelope.level(), 1.0);
     }
@@ -235,6 +235,6 @@ mod tests {
         let mut envelope = Adsr::new(RATE, shape(0.01, 0.1, 0.5, 0.1));
         envelope.release();
         assert!(envelope.is_idle());
-        assert_eq!(envelope.next(), 0.0);
+        assert_eq!(envelope.advance(), 0.0);
     }
 }

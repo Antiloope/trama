@@ -15,8 +15,10 @@ use crate::api::{
     ADD_PATH, AUTOSAVE_PATH, AddRequest, AutosaveRequest, CONNECT_PATH, CONNECTIONS_PATH,
     CONTROL_PATH, ConnectRequest, Connections, ControlRequest, DEVICES_PATH, DISCONNECT_PATH,
     Devices, DisconnectRequest, ErrorReply, LEARN_PATH, LOAD_PATH, LearnRequest, LoadRequest,
-    PORTS_PATH, Ports, REMOVE_PATH, REPLACE_PATH, RemoveRequest, ReplaceRequest, SAVE_PATH,
-    STATUS_PATH, SaveRequest, Status, UNLOAD_PATH, USE_PATH, UnloadRequest, UseRequest,
+    PORTS_PATH, PRESETS_PATH, Ports, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH,
+    RemoveRequest, ReplaceRequest, SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH, SavePresetRequest,
+    SaveRequest, Status, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH, UnloadRequest, UsePresetRequest,
+    UseRequest,
 };
 use crate::user_data::{Running, UserData};
 
@@ -147,6 +149,23 @@ impl Client {
 
     pub fn ports(&self, module: &str) -> anyhow::Result<Ports> {
         self.get(&format!("{PORTS_PATH}/{module}"))
+    }
+
+    pub fn presets(&self) -> anyhow::Result<PresetList> {
+        self.get(PRESETS_PATH)
+    }
+
+    /// The preset called `name`, with the module it describes.
+    pub fn preset(&self, name: &str) -> anyhow::Result<PresetReply> {
+        self.get(&format!("{PRESETS_PATH}/{name}"))
+    }
+
+    pub fn save_preset(&self, request: &SavePresetRequest) -> anyhow::Result<()> {
+        self.post(SAVE_PRESET_PATH, request)
+    }
+
+    pub fn use_preset(&self, request: &UsePresetRequest) -> anyhow::Result<()> {
+        self.post(USE_PRESET_PATH, request)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {

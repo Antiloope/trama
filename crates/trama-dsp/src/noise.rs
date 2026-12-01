@@ -19,7 +19,7 @@ impl Noise {
     }
 
     /// The next sample, from -1.0 to 1.0.
-    pub fn next(&mut self) -> f32 {
+    pub fn sample(&mut self) -> f32 {
         let mut x = self.state;
         x ^= x << 13;
         x ^= x >> 17;
@@ -37,7 +37,7 @@ mod tests {
     #[test]
     fn it_spreads_evenly_around_zero() {
         let mut noise = Noise::new(1);
-        let samples: Vec<f32> = (0..100_000).map(|_| noise.next()).collect();
+        let samples: Vec<f32> = (0..100_000).map(|_| noise.sample()).collect();
         assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)));
         let mean = samples.iter().sum::<f32>() / samples.len() as f32;
         assert!(mean.abs() < 0.01, "{mean}");
@@ -52,7 +52,7 @@ mod tests {
         let mut b = Noise::new(7);
         let mut c = Noise::new(8);
         let (a, b, c): (Vec<f32>, Vec<f32>, Vec<f32>) =
-            (0..16).map(|_| (a.next(), b.next(), c.next())).fold(
+            (0..16).map(|_| (a.sample(), b.sample(), c.sample())).fold(
                 (vec![], vec![], vec![]),
                 |(mut a, mut b, mut c), (x, y, z)| {
                     a.push(x);

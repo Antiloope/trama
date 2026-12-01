@@ -335,7 +335,7 @@ impl PreparedGraph {
                     let out = &mut buffers[node.first_output * MAX_FRAMES..][..len];
                     let ramp = &mut state.ramp;
                     for (out, sample) in out.iter_mut().zip(received) {
-                        *out = sample * ramp.next();
+                        *out = sample * ramp.advance();
                     }
                 }
                 Process::Looper(looper) => {

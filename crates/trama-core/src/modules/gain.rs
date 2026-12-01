@@ -121,6 +121,18 @@ impl Module for Gain {
         })
     }
 
+    fn take_preset(&mut self, state: &ModuleState, _out: &mut Effects) -> bool {
+        match state {
+            ModuleState::Gain(settings) if !settings.level_db.is_nan() => {
+                self.level_db = settings.level_db;
+                self.gain = gain_from_decibels(settings.level_db);
+                self.muted = settings.muted;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn shutdown(&mut self, out: &mut Effects) {
         self.set_muted(true, out);
     }

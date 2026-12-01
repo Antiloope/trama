@@ -10,7 +10,8 @@
 //!   as a message, so clients never touch the core and never wait for each
 //!   other;
 //! - the API's: an HTTP server, which turns requests into messages for the
-//!   project and sends its changes on to WebSocket clients;
+//!   project and sends its changes on to WebSocket clients; it reads and
+//!   writes the user's presets itself;
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
 //! - the sound card's audio threads, which run the engine's processor;
@@ -38,6 +39,7 @@ use crossbeam_channel::Sender;
 use tokio::sync::{oneshot, watch};
 
 use crate::api::Status;
+use crate::presets::Presets;
 use crate::user_data::{LockError, Running, ServerLock, UserData};
 use disk::Disk;
 use project::ToProject;
@@ -138,7 +140,8 @@ impl Server {
             .spawn(move || project::run(hardware, audio, scratch, disk, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
-        let api = http::start(listeners, port, to_project.clone(), api_stopping)
+        let presets = Presets::new(config.user_data.presets());
+        let api = http::start(listeners, port, to_project.clone(), presets, api_stopping)
             .map_err(io_error("starting the API's thread"))?;
         Ok(Server {
             port,

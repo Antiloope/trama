@@ -381,3 +381,71 @@ fn a_synth_is_built_again_as_it_was_described() {
         ));
     }
 }
+
+#[test]
+fn a_preset_changes_a_synth_while_it_plays() {
+    let mut core = core();
+    let node = core.node(module("bass")).unwrap();
+    core.take_engine_patch();
+    let preset = ModuleState::Synth(SynthSettings {
+        voices: 1,
+        cutoff: 300.0,
+        ..SynthSettings::default()
+    });
+    let out = core.use_preset(module("bass"), &preset).unwrap();
+    assert!(engine_commands(&out).is_empty(), "no note is cut: {out:?}");
+    assert_eq!(core.module_state(module("bass")), Some(preset));
+    let patch = core.take_engine_patch().unwrap();
+    let synth = patch.graph.nodes.iter().find(|n| n.id == node).unwrap();
+    assert!(matches!(synth.kind, NodeKind::Synth(settings) if settings.cutoff == 300.0));
+}
+
+#[test]
+fn a_preset_is_for_a_module_of_its_own_kind() {
+    let mut core = core();
+    let gain = ModuleState::Gain(GainSettings::default());
+    assert_eq!(
+        core.use_preset(module("bass"), &gain),
+        Err(PatchError::OtherKind {
+            module: module("bass"),
+            kind: "synth",
+            preset: "gain"
+        })
+    );
+    let sequencer = core.module_state(module("seq")).unwrap();
+    assert_eq!(
+        core.use_preset(module("seq"), &sequencer),
+        Err(PatchError::NoPreset {
+            module: module("seq"),
+            kind: "step-sequencer"
+        })
+    );
+}
+
+#[test]
+fn a_keyboard_given_a_preset_lets_go_of_its_notes_first() {
+    let mut core = core();
+    let node = core.node(module("bass")).unwrap();
+    core.start();
+    core.handle_input(&Input {
+        device: device("keys"),
+        control: Control::Key {
+            channel: Channel::ONE,
+            note: 60,
+        },
+        action: Action::Press { velocity: 1.0 },
+    });
+    let other = ModuleState::Keyboard(KeyboardSettings {
+        channel: Channel::from_number(2).unwrap(),
+    });
+    let out = core.use_preset(module("kb"), &other).unwrap();
+    assert!(engine_commands(&out).contains(&EngineCommand::PlayMidi {
+        node,
+        message: MidiMessage::NoteOff {
+            channel: Channel::ONE,
+            note: 60,
+            velocity: 0,
+        },
+    }));
+    assert_eq!(core.module_state(module("kb")), Some(other));
+}

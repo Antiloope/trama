@@ -5,10 +5,12 @@
 //!
 //! The server owns the open project; the command line, and anything else
 //! on this computer, sees and changes it only through the API. A project
-//! is a folder ([`project`]).
+//! is a folder ([`project`]); a preset ([`presets`]) carries a module's
+//! settings from one project to another.
 
 pub mod api;
 pub mod client;
+pub mod presets;
 pub mod project;
 pub mod server;
 pub mod user_data;

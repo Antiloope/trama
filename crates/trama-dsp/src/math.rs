@@ -8,7 +8,7 @@
 //! every sample. These polynomials give the same result everywhere, to
 //! within a few parts in ten million of the true value.
 
-use std::f32::consts::{LOG2_10, TAU};
+use std::f32::consts::{LN_2, LOG2_10, TAU};
 
 /// 2 to the power `x`. Below 2⁻¹²⁶ it stays at 2⁻¹²⁶, above 2¹²⁷ at 2¹²⁷.
 pub fn exp2(x: f32) -> f32 {
@@ -18,7 +18,7 @@ pub fn exp2(x: f32) -> f32 {
     let fraction = x - whole;
     let power = 1.0
         + fraction
-            * (0.693_147_2
+            * (LN_2
                 + fraction
                     * (0.240_226_5
                         + fraction

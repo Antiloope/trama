@@ -1066,7 +1066,7 @@ impl Voice {
 
     /// Adds one frame of the clip, at its level, to `sound`, and moves on.
     fn add_to(&mut self, pool: &Pool, clip: &Clip, sound: &mut [f32; 2]) {
-        let level = self.ramp.next();
+        let level = self.ramp.advance();
         let frames = self
             .frames
             .min(clip.chunks.len() as u64 * CHUNK_FRAMES as u64);

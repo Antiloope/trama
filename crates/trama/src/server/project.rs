@@ -36,7 +36,8 @@ use crossbeam_channel::{Receiver, select};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use trama_core::{
-    Connection, Core, Direction, Keys, Output, Point, PortKind, RowButtons, Shape, Zone,
+    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, Output, Point, PortKind, RowButtons,
+    Shape, Zone,
 };
 use trama_engine::{ClipAudio, ClipChanged, Engine, EngineConfig, EngineController};
 use trama_io::audio::{AudioOutput, InputDevice, OutputDevice};
@@ -54,7 +55,7 @@ use crate::api::{
     self, AddRequest, AutosaveRequest, Change, ConnectRequest, Connections, ControlRequest,
     DeviceInfo, DisconnectRequest, Event, LEARN_TIME, LearnRequest, LoadRequest, ModuleInfo,
     PortInfo, Ports, Project, RemoveRequest, ReplaceRequest, SaveRequest, SoundCard, SoundInput,
-    Status, UnloadRequest, UseRequest,
+    Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use crate::project::file::{DEFAULT_BPM, ModuleEntry, ProjectFile, transform};
 use crate::project::gear::{AUDIO_IN, AUDIO_OUT, Gear, SystemDevice};
@@ -98,6 +99,10 @@ pub(super) enum ToProject {
     Devices(oneshot::Sender<api::Devices>),
     Use(UseRequest, Reply<()>),
     Replace(ReplaceRequest, Reply<()>),
+    /// A module's entry as a preset keeps it.
+    Preset(String, Reply<ModuleEntry>),
+    /// Give the module of the request the preset's entry.
+    UsePreset(UsePresetRequest, ModuleEntry, Reply<()>),
     Quit,
 }
 
@@ -373,6 +378,12 @@ impl OpenProject {
             }
             ToProject::Use(request, reply) => {
                 let _ = reply.send(self.use_device(&request));
+            }
+            ToProject::Preset(module, reply) => {
+                let _ = reply.send(self.preset(&module));
+            }
+            ToProject::UsePreset(request, entry, reply) => {
+                let _ = reply.send(self.use_preset(&request, &entry));
             }
             ToProject::Replace(request, reply) => {
                 let _ = reply.send(self.replace(&request));
@@ -1122,6 +1133,41 @@ impl OpenProject {
         Ok(())
     }
 
+    /// Module `name`'s entry, as a preset keeps it: without the
+    /// recordings a looper holds, which belong to the project.
+    fn preset(&self, name: &str) -> Result<ModuleEntry, Refusal> {
+        let id = module_id(name).map_err(Refusal::Bad)?;
+        if id == MAIN_CLOCK {
+            return Err(bad(
+                "the main clock keeps no preset: its tempo is set with its tempo input",
+            ));
+        }
+        let state = self
+            .core
+            .module_state(id)
+            .ok_or_else(|| bad(format!("there is no module called {id}")))?;
+        let mut entry = ModuleEntry::from(&state);
+        if let ModuleEntry::Looper(looper) = &mut entry {
+            looper.clips.clear();
+        }
+        Ok(entry)
+    }
+
+    fn use_preset(
+        &mut self,
+        request: &UsePresetRequest,
+        entry: &ModuleEntry,
+    ) -> Result<(), Refusal> {
+        let id = module_id(&request.module).map_err(Refusal::Bad)?;
+        let state = entry
+            .state()
+            .map_err(|reason| bad(format!("preset {}: {reason}", request.preset)))?;
+        let out = self.core.use_preset(id, &state).map_err(bad)?;
+        self.dispatch(out);
+        log("module", format!("{id} plays preset {}", request.preset));
+        Ok(())
+    }
+
     fn remove(&mut self, request: &RemoveRequest) -> Result<Connections, Refusal> {
         if self.gear.get(&request.name).is_some() {
             return self.remove_device(request);
@@ -1648,6 +1694,11 @@ impl OpenProject {
                     },
                     keyboard: p.shape == Shape::Keyboard,
                     several: p.several,
+                    span: p.span.map(|span| format!("{}..{}", span.low, span.high)),
+                    curve: p
+                        .span
+                        .filter(|span| span.curve != Curve::Linear)
+                        .map(|span| span.curve.name().into()),
                 })
                 .collect()
         };

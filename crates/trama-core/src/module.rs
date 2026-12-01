@@ -214,4 +214,13 @@ pub(crate) trait Module {
 
     /// Before Trama stops, or the module is removed: leave nothing hanging.
     fn shutdown(&mut self, _out: &mut Effects) {}
+
+    /// Takes the settings of `state`, a module of its own kind, as a
+    /// preset, while it plays. The core then describes the engine patch
+    /// anew, which carries them to its engine half. `false` for a kind
+    /// whose settings change what the module is, which takes a preset
+    /// only when it is added.
+    fn take_preset(&mut self, _state: &ModuleState, _out: &mut Effects) -> bool {
+        false
+    }
 }

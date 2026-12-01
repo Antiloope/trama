@@ -116,6 +116,16 @@ impl Module for Synth {
         EngineHalf::Node(NodeKind::Synth(self.settings))
     }
 
+    fn take_preset(&mut self, state: &ModuleState, _out: &mut Effects) -> bool {
+        match state {
+            ModuleState::Synth(settings) if settings.is_valid() => {
+                self.settings = *settings;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn shutdown(&mut self, out: &mut Effects) {
         out.engine(EngineCommand::PlayMidi {
             node: self.node,

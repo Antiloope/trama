@@ -51,7 +51,7 @@ impl Ramp {
     }
 
     /// Moves one sample on, and returns where it is then.
-    pub fn next(&mut self) -> f32 {
+    pub fn advance(&mut self) -> f32 {
         if self.frames_left > 0 {
             self.frames_left -= 1;
             self.current = if self.frames_left == 0 {
@@ -72,7 +72,7 @@ mod tests {
     fn it_glides_in_a_straight_line_and_lands_exactly() {
         let mut ramp = Ramp::at(0.0);
         ramp.glide_to(1.0, 4);
-        let values: Vec<f32> = (0..6).map(|_| ramp.next()).collect();
+        let values: Vec<f32> = (0..6).map(|_| ramp.advance()).collect();
         assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
         assert_eq!(ramp.target(), 1.0);
     }

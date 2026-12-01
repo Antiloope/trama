@@ -73,7 +73,7 @@ fn noise_through_a_resonant_filter_sweeping_down() {
             .map(|i| {
                 let octaves = 10.0 * i as f32 / (RATE * seconds) as f32;
                 let cutoff = 20_000.0 * exp2(-octaves);
-                0.2 * filter.process(noise.next(), mode, cutoff, 0.85)
+                0.2 * filter.process(noise.sample(), mode, cutoff, 0.85)
             })
             .collect();
         render(&format!("dsp-noise-{name}-sweep"), &samples, 1.0);
@@ -98,7 +98,7 @@ fn a_note_rises_holds_and_fades() {
             if i == RATE {
                 envelope.release();
             }
-            0.3 * envelope.next() * oscillator.next(Waveform::Saw, 220.0, 0.5)
+            0.3 * envelope.advance() * oscillator.next(Waveform::Saw, 220.0, 0.5)
         })
         .collect();
     render("dsp-envelope", &samples, 0.35);

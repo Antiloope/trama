@@ -228,6 +228,40 @@ impl Core {
         Ok(out)
     }
 
+    /// Gives module `id` the settings of `state`, a preset for a module
+    /// of its kind, while it plays: a synth glides to its new sound and
+    /// keeps its notes, a gain glides to its level, a keyboard lets go of
+    /// its notes and plays on its new channel. The other kinds take a
+    /// preset only when they are added, with [`Core::restore_module`].
+    pub fn use_preset(
+        &mut self,
+        id: ModuleId,
+        state: &ModuleState,
+    ) -> Result<Vec<Output>, PatchError> {
+        let slot = self
+            .modules
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or(PatchError::UnknownModule(id))?;
+        let kind = slot.module.describe().kind();
+        if state.kind() != kind {
+            return Err(PatchError::OtherKind {
+                module: id,
+                kind,
+                preset: state.kind(),
+            });
+        }
+        let mut effects = Effects::default();
+        if !slot.module.take_preset(state, &mut effects) {
+            return Err(PatchError::NoPreset { module: id, kind });
+        }
+        let mut out = Vec::new();
+        self.route(id, effects, &mut out);
+        self.engine_patch_changed = true;
+        self.refresh_lights(&mut out);
+        Ok(out)
+    }
+
     /// Removes module `id` and every connection it has. It leaves nothing
     /// hanging first: no bent pitch, no lit control.
     pub fn remove_module(&mut self, id: ModuleId) -> Result<Vec<Output>, PatchError> {

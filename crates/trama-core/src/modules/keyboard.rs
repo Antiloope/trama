@@ -163,6 +163,17 @@ impl Module for Keyboard {
         out.midi("notes", MidiMessage::pitch_bend(self.settings.channel, 0.0));
     }
 
+    fn take_preset(&mut self, state: &ModuleState, out: &mut Effects) -> bool {
+        let ModuleState::Keyboard(settings) = state else {
+            return false;
+        };
+        // What sounds on the old channel would never be let go.
+        self.shutdown(out);
+        self.settings = *settings;
+        self.start(out);
+        true
+    }
+
     fn shutdown(&mut self, out: &mut Effects) {
         for note in 0..=127 {
             self.release(note, out);
