@@ -9,7 +9,7 @@
 //! - [`audio`]: opens the sound card's output, and its input when asked,
 //!   and hands every block to a render function (the engine);
 //! - [`midi`]: finding ports, grid controllers by model (the Launchpad X),
-//!   MIDI synths;
+//!   MIDI controllers of any model, MIDI synths;
 //! - [`gamepad`]: joysticks and gamepads.
 //!
 //! Adapters know nothing about the core or the engine: they only translate.

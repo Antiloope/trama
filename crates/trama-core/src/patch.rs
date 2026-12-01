@@ -5,8 +5,9 @@
 //! A connection goes from a [`Point`] that produces something to one that
 //! receives it:
 //!
-//! - a control of a device, a zone of a grid's pads, or buttons beside its
-//!   rows, to a control input of a module;
+//! - a control of a device, a zone of a grid's pads, buttons beside its
+//!   rows, or a range of a MIDI controller's keys, to a control input of a
+//!   module;
 //! - a light output of a module to a control, a zone of pads, or buttons
 //!   beside rows;
 //! - a notes or clock output of a module to a device's MIDI input;
@@ -20,7 +21,7 @@
 
 use std::fmt;
 
-use trama_protocol::{Cell, Control, DeviceId, ModuleId, Name};
+use trama_protocol::{Cell, Channel, Control, DeviceId, ModuleId, Name};
 
 use crate::device::DeviceKind;
 use crate::text::{self, ControlText, Span};
@@ -37,6 +38,11 @@ pub enum Point {
     /// output shaped like a grid of one column, the lowest button on cell
     /// (0, 0).
     RowButtons { device: DeviceId, rows: RowButtons },
+    /// A range of a MIDI controller's keys on one channel, which meets an
+    /// input shaped like a keyboard key by key, each on the cell of its
+    /// own note, and an input of one row or one column like buttons
+    /// beside rows, the lowest key on cell (0, 0).
+    Keys { device: DeviceId, keys: Keys },
     /// A device's MIDI input, where notes and MIDI clock go.
     Midi(DeviceId),
     /// A channel of the sound card's input, counting from 0.
@@ -64,6 +70,7 @@ impl Point {
             Point::Control { device, .. }
             | Point::Pads { device, .. }
             | Point::RowButtons { device, .. }
+            | Point::Keys { device, .. }
             | Point::Midi(device) => Some(device),
             _ => None,
         }
@@ -112,6 +119,7 @@ impl fmt::Display for Point {
                     count: rows.count
                 }
             ),
+            Point::Keys { device, keys } => write!(f, "{device}.keys:{keys}"),
             Point::Midi(device) => write!(f, "{device}.midi"),
             Point::AudioIn(channel) => write!(f, "audio-in.{}", u32::from(*channel) + 1),
             Point::AudioOut(channel) => write!(f, "audio-out.{}", u32::from(*channel) + 1),
@@ -182,6 +190,57 @@ impl RowButtons {
                 row: first.checked_add(row)?,
             })
         })
+    }
+}
+
+/// The keys of a MIDI controller on `channel`, from note `first` to note
+/// `last`, both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keys {
+    pub channel: Channel,
+    pub first: u8,
+    pub last: u8,
+}
+
+impl Keys {
+    /// Every key on `channel`, notes 0 to 127.
+    pub fn all(channel: Channel) -> Keys {
+        Keys {
+            channel,
+            first: 0,
+            last: 127,
+        }
+    }
+
+    /// The note `control` plays, if it is one of these keys.
+    pub fn note(&self, control: Control) -> Option<u8> {
+        match control {
+            Control::Key { channel, note }
+                if channel == self.channel && (self.first..=self.last).contains(&note) =>
+            {
+                Some(note)
+            }
+            _ => None,
+        }
+    }
+
+    /// How many keys there are, or `None` if `first` is above `last` or
+    /// `last` is not a MIDI note.
+    pub fn count(&self) -> Option<u8> {
+        (self.first <= self.last && self.last <= 127).then(|| self.last - self.first + 1)
+    }
+}
+
+impl fmt::Display for Keys {
+    /// The channel counts from 1, and notes are MIDI's own: `1` for every
+    /// key of channel 1, `1,60` for one key, `1,36-59` for a range.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let channel = self.channel.number();
+        match (self.first, self.last) {
+            (0, 127) => write!(f, "{channel}"),
+            (first, last) if first == last => write!(f, "{channel},{first}"),
+            (first, last) => write!(f, "{channel},{first}-{last}"),
+        }
     }
 }
 
@@ -330,7 +389,8 @@ pub enum PatchError {
     },
     /// The audio would go round in a circle.
     Loop,
-    /// An empty zone of pads, or no row buttons.
+    /// An empty zone of pads, no row buttons, or keys that are no range
+    /// of MIDI notes.
     InvalidZone,
     /// A transform on a connection that does not carry controls, or one
     /// whose ranges do not work.
@@ -375,7 +435,9 @@ impl fmt::Display for PatchError {
                 ControlText(*control)
             ),
             PatchError::Loop => f.write_str("the audio would go round in a circle"),
-            PatchError::InvalidZone => f.write_str("a zone needs at least one pad or button"),
+            PatchError::InvalidZone => {
+                f.write_str("a zone needs at least one pad, button or key, and keys are MIDI notes")
+            }
             PatchError::InvalidTransform => f.write_str(
                 "only connections that carry controls take a transform, and its ranges must work",
             ),
@@ -419,6 +481,31 @@ mod tests {
         assert_eq!(rows.cell(Control::Pad { row: 6, column: 0 }), None);
         assert_eq!(rows.buttons().count(), 4);
         assert_eq!(rows.buttons().last(), Some(Control::RowButton { row: 7 }));
+    }
+
+    #[test]
+    fn keys_find_their_notes() {
+        let channel = Channel::from_number(2).unwrap();
+        let keys = Keys {
+            channel,
+            first: 36,
+            last: 47,
+        };
+        assert_eq!(keys.note(Control::Key { channel, note: 40 }), Some(40));
+        assert_eq!(keys.note(Control::Key { channel, note: 48 }), None);
+        let other = Channel::ONE;
+        assert_eq!(
+            keys.note(Control::Key {
+                channel: other,
+                note: 40
+            }),
+            None
+        );
+        assert_eq!(keys.count(), Some(12));
+        assert_eq!(Keys::all(channel).count(), Some(128));
+        assert_eq!(Keys { first: 50, ..keys }.count(), None);
+        assert_eq!(keys.to_string(), "2,36-47");
+        assert_eq!(Keys::all(channel).to_string(), "2");
     }
 
     #[test]

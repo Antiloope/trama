@@ -16,8 +16,12 @@ use trama::api::{
     UseRequest, describe_devices, describe_ports,
 };
 use trama::client::{Client, Unsaved};
-use trama::project::file::{GainEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, Timing};
-use trama::project::gear::{AUDIO_IN, AUDIO_OUT, DeviceEntry, GridEntry, SynthEntry, SystemDevice};
+use trama::project::file::{
+    GainEntry, KeyboardEntry, LooperEntry, ModuleEntry, Press, SequencerEntry, Timing,
+};
+use trama::project::gear::{
+    AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
+};
 use trama_core::music::parse_note;
 
 /// What to do with unsaved changes when leaving what is open, or opening
@@ -104,6 +108,14 @@ pub enum AddModule {
         #[arg(long)]
         restart: bool,
     },
+    /// A keyboard: the keys connected to it played as notes on a MIDI
+    /// channel, as they are pressed.
+    Keyboard {
+        name: String,
+        /// The MIDI channel, 1 to 16.
+        #[arg(long)]
+        channel: Option<u8>,
+    },
 }
 
 /// A device to add to the project, with how to recognise it: part of the
@@ -120,6 +132,14 @@ pub enum UseDevice {
         /// model's ports usually have.
         #[arg(long)]
         port: Option<String>,
+    },
+    /// A MIDI controller of any model: keys, knobs, faders, pedals and a
+    /// pitch bend wheel, without lights.
+    MidiController {
+        name: String,
+        /// Part of the name of the MIDI port it sends on.
+        #[arg(long)]
+        port: String,
     },
     /// A synth with a MIDI input.
     MidiSynth {
@@ -254,6 +274,12 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
             };
             (name, ModuleEntry::Looper(entry))
         }
+        AddModule::Keyboard { name, channel } => (
+            name,
+            ModuleEntry::Keyboard(KeyboardEntry {
+                channel: channel.unwrap_or(KeyboardEntry::default().channel),
+            }),
+        ),
     };
     client.add(&AddRequest {
         name: name.clone(),
@@ -299,6 +325,11 @@ pub fn use_device(client: &Client, device: UseDevice) -> anyhow::Result<()> {
         } => (
             name,
             DeviceEntry::MidiSynth(SynthEntry { port, virtual_port }),
+            &none,
+        ),
+        UseDevice::MidiController { name, port } => (
+            name,
+            DeviceEntry::MidiController(ControllerEntry { port }),
             &none,
         ),
         UseDevice::Gamepad { name, device } => {
@@ -411,12 +442,15 @@ pub fn learn(
     });
     // Without such an input, the server says what is wrong.
     let seconds = LEARN_TIME.as_secs();
-    match input.map(|input| input.grid.is_some()) {
-        Some(true) => println!(
-            "Press two pads at opposite corners of the zone, or two buttons beside rows, within \
-             {seconds} seconds..."
+    match input {
+        Some(input) if input.keyboard => println!(
+            "Press a key to connect every key of its channel to {to} within {seconds} seconds..."
         ),
-        Some(false) => println!("Move the control to connect to {to} within {seconds} seconds..."),
+        Some(input) if input.grid.is_some() => println!(
+            "Press two pads at opposite corners of the zone, two buttons beside rows, or the \
+             first and last of a range of keys, within {seconds} seconds..."
+        ),
+        Some(_) => println!("Move the control to connect to {to} within {seconds} seconds..."),
         None => {}
     }
     let made = client.learn(&LearnRequest {
@@ -456,14 +490,9 @@ pub fn connections(client: &Client) -> anyhow::Result<()> {
 
 /// Presses and releases `target`, as a button would.
 pub fn press(client: &Client, target: &str) -> anyhow::Result<()> {
-    let (module, input, cell) = control_target(target)?;
+    let named = control_target(target)?;
     for action in [Action::Press { velocity: 1.0 }, Action::Release] {
-        client.control(&ControlRequest {
-            module: module.clone(),
-            input: input.clone(),
-            cell,
-            action,
-        })?;
+        client.control(&named.request(action))?;
     }
     println!("pressed {target}");
     Ok(())
@@ -474,44 +503,71 @@ pub fn set(client: &Client, target: &str, value: f32) -> anyhow::Result<()> {
     if !value.is_finite() {
         bail!("{value} is not a value an input takes");
     }
-    let (module, input, cell) = control_target(target)?;
-    client.control(&ControlRequest {
-        module,
-        input,
-        cell,
-        action: Action::Move { value },
-    })?;
+    client.control(&control_target(target)?.request(Action::Move { value }))?;
     println!("set {target} to {value}");
     Ok(())
 }
 
-/// The module, the input and the cell `target` names: `module.input`, or
-/// `module.input:row,column` for a cell of an input shaped like a grid.
-/// The server says whether the module has that input and the cell fits.
-fn control_target(target: &str) -> anyhow::Result<(String, String, Option<Cell>)> {
+/// A module's input, and the cell or note of it a command presses or sets.
+#[derive(Debug, PartialEq)]
+struct Target {
+    module: String,
+    input: String,
+    cell: Option<Cell>,
+    note: Option<u8>,
+}
+
+impl Target {
+    fn request(&self, action: Action) -> ControlRequest {
+        ControlRequest {
+            module: self.module.clone(),
+            input: self.input.clone(),
+            cell: self.cell,
+            note: self.note,
+            action,
+        }
+    }
+}
+
+/// What `target` names: `module.input`, `module.input:row,column` for a
+/// cell of an input shaped like a grid, or `module.input:note` for a key
+/// of one shaped like a keyboard. The server says whether the module has
+/// that input and the cell or note fits.
+fn control_target(target: &str) -> anyhow::Result<Target> {
     let written = || {
         anyhow!(
-            "{target:?}: a module's input is written module.input, such as clock.play, and a \
-             cell of a grid module.input:row,column, such as sequencer.grid:3,1"
+            "{target:?}: a module's input is written module.input, such as clock.play, a cell \
+             of a grid module.input:row,column, such as sequencer.grid:3,1, and a key of a \
+             keyboard module.input:note, such as kb.keys:60"
         )
     };
     let (module, rest) = target.split_once('.').ok_or_else(written)?;
-    let (input, cell) = match rest.split_once(':') {
-        None => (rest, None),
-        Some((input, cell)) => {
-            let (row, column) = cell.split_once(',').ok_or_else(written)?;
-            let number = |n: &str| n.trim().parse::<u8>().ok().filter(|n| *n >= 1);
-            let cell = Cell {
-                row: number(row).ok_or_else(written)?,
-                column: number(column).ok_or_else(written)?,
-            };
-            (input, Some(cell))
-        }
+    let (input, cell, note) = match rest.split_once(':') {
+        None => (rest, None, None),
+        Some((input, place)) => match place.split_once(',') {
+            Some((row, column)) => {
+                let number = |n: &str| n.trim().parse::<u8>().ok().filter(|n| *n >= 1);
+                let cell = Cell {
+                    row: number(row).ok_or_else(written)?,
+                    column: number(column).ok_or_else(written)?,
+                };
+                (input, Some(cell), None)
+            }
+            None => {
+                let note = place.trim().parse::<u8>().map_err(|_| written())?;
+                (input, None, Some(note))
+            }
+        },
     };
     if module.is_empty() || input.is_empty() {
         return Err(written());
     }
-    Ok((module.into(), input.into(), cell))
+    Ok(Target {
+        module: module.into(),
+        input: input.into(),
+        cell,
+        note,
+    })
 }
 
 /// Runs `request`, which leaves what is open, discarding its changes if it
@@ -600,26 +656,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inputs_are_written_module_dot_input_with_a_cell_from_one() {
+    fn inputs_are_written_module_dot_input_with_a_cell_from_one_or_a_note() {
+        let target = |module: &str, input: &str, cell, note| Target {
+            module: module.into(),
+            input: input.into(),
+            cell,
+            note,
+        };
         assert_eq!(
             control_target("clock.play").unwrap(),
-            ("clock".into(), "play".into(), None)
+            target("clock", "play", None, None)
         );
         assert_eq!(
             control_target("sequencer.grid:3,1").unwrap(),
-            (
-                "sequencer".into(),
-                "grid".into(),
-                Some(Cell { row: 3, column: 1 })
-            )
+            target("sequencer", "grid", Some(Cell { row: 3, column: 1 }), None)
+        );
+        assert_eq!(
+            control_target("kb.keys:0").unwrap(),
+            target("kb", "keys", None, Some(0))
         );
         for bad in [
             "clock",
             ".play",
             "clock.",
             "seq.grid:0,1",
-            "seq.grid:1",
             "seq.grid:a,b",
+            "kb.keys:C4",
+            "kb.keys:-1",
         ] {
             assert!(control_target(bad).is_err(), "{bad}");
         }

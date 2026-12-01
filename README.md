@@ -26,6 +26,7 @@ through Trama to its outputs.
 | Sound cards      | any output and input the system offers (PipeWire or ALSA on Linux, CoreAudio on macOS), with every channel they have; an input on another clock than the output is resampled (see below) |
 | Synths           | anything with a MIDI input: hardware, or a program on a virtual MIDI port |
 | Grid controllers | Novation Launchpad X                                                  |
+| MIDI controllers | any keyboard, pad box or box of knobs, faders and pedals that sends MIDI notes, control changes or pitch bend |
 | Gamepads         | those gilrs recognises (evdev on Linux, IOKit on macOS)               |
 
 ## Build
@@ -93,18 +94,24 @@ trama remove seq
 are written `device.control`, `device.pad:4,5`, `device.pads:1-4,1-8` (rows 1
 to 4, columns 1 to 8), `device.row_buttons:5-8`, `device.midi`,
 `audio-in.1`, `audio-out.2` or `module.port`, counting from 1 from the
-bottom-left. Connecting controls to a module's input also lights them with
-the module's light of the same name; `--no-lights` connects only the
-presses. `--map 0..1:60..180` and `--curve exponential` transform a moving
-value on its way. `trama connect --learn seq.play` waits for a control to
-move and connects it, so no one needs to know what it is called; for an
-input shaped like a grid, it waits for two pads at opposite corners of the
-zone.
+bottom-left. A MIDI controller's controls are written by their MIDI channel,
+from 1, and their MIDI number, 0 to 127 as every manual prints it:
+`keys.key:1,60` (key 60 on channel 1), `keys.keys:1,36-59` (keys 36 to 59;
+`keys.keys:1` is every key), `keys.knob:1,74` (control change 74) and
+`keys.bend:1` (the pitch bend wheel). Connecting controls to a module's
+input also lights them with the module's light of the same name, when they
+have lights; `--no-lights` connects only the presses. `--map 0..1:60..180`
+and `--curve exponential` transform a moving value on its way. `trama
+connect --learn seq.play` waits for a control to move and connects it, so
+no one needs to know what it is called; for an input shaped like a grid, it
+waits for two pads at opposite corners of the zone, or the first and last
+keys of a range.
 
 `trama press` presses and releases a module's input, and `trama set` gives
 one a value in its own range: BPM for a clock's `tempo`, decibels for a
 gain's `level`. An input shaped like a grid takes a cell, so `trama press
-seq.grid:3,1` puts the third scale degree on the first step.
+seq.grid:3,1` puts the third scale degree on the first step, and one shaped
+like a keyboard takes a MIDI note: `trama press kb.keys:60`.
 
 A project is a folder:
 
@@ -161,15 +168,19 @@ devices:
   mono:
     kind: midi-synth
     port: My Synth
+  keys:
+    kind: midi-controller
+    port: My Keyboard
   joy:
     kind: gamepad
 ```
 
-| Kind           | What it is                     | Recognised by                                         |
-|----------------|--------------------------------|-------------------------------------------------------|
-| `grid`         | pads in rows and columns, lit  | `model` (`launchpad-x`), and `port` to tell two apart |
-| `midi-synth`   | anything with a MIDI input     | `port`, or `virtual`: a port Trama creates            |
-| `gamepad`      | buttons and sticks, no lights  | `device`; without it, any gamepad                     |
+| Kind              | What it is                     | Recognised by                                         |
+|-------------------|--------------------------------|-------------------------------------------------------|
+| `grid`            | pads in rows and columns, lit  | `model` (`launchpad-x`), and `port` to tell two apart |
+| `midi-synth`      | anything with a MIDI input     | `port`, or `virtual`: a port Trama creates            |
+| `midi-controller` | keys, knobs, faders, pedals and a pitch bend wheel that send MIDI, no lights | `port` |
+| `gamepad`         | buttons and sticks, no lights  | `device`; without it, any gamepad                     |
 | `audio-output` | the sound card's output, `audio-out`, Trama's clock | `device`; without it, the system's default |
 | `audio-input`  | the sound card's input, `audio-in` | `device`; without it, the system's default        |
 
@@ -181,6 +192,7 @@ trama devices                                  # the project's devices, connecte
 trama use grid pads --model launchpad-x        # add a device, under the name its connections use
 trama use midi-synth mono --port "My Synth"
 trama use midi-synth soft --virtual "trama synth"
+trama use midi-controller keys --port "My Keyboard"
 trama use gamepad joy
 trama use audio-output --device "USB Audio"    # the project opens again with it
 trama replace pads "LPX MIDI 2"                # another grid as pads; every connection stays
@@ -195,11 +207,42 @@ one's place: `trama replace` does, with a device of the same kind, and
 saving writes it to `gear.yaml`. A device plugged in that the project does
 not use is listed by `trama devices`, and nothing is connected to it.
 
+A MIDI port has two sides: a synth with keys can be a `midi-controller` on
+the port it sends on and a `midi-synth` on the one it listens to, two
+devices of the project. Connections name a MIDI controller's keys and
+knobs by the notes and control numbers it sends, so another controller in
+its place keeps them only if it sends the same ones.
+
 The sound card is the engine's clock, so another sound card stops the music
 and opens the project again with it, after saving what saves itself. A
 named output that is not there gives way to the system's default, since
 without one nothing plays; once it is plugged in, `trama replace audio-out
 "USB Audio"` opens the project with it.
+
+### Playing a keyboard
+
+A `keyboard` module plays the keys connected to it as notes on its MIDI
+channel, the moment they are pressed, with the pitch bend and modulation
+wheels and a sustain pedal:
+
+```sh
+trama add keyboard kb --channel 1
+trama connect keys.keys:1 kb.keys        # every key of channel 1
+trama connect keys.bend:1 kb.pitch_bend
+trama connect keys.knob:1,1 kb.modulation
+trama connect keys.knob:1,64 kb.sustain  # the sustain pedal
+trama connect kb.notes mono.midi
+```
+
+Each key plays its own note, so two keyboard modules, each on a range of
+keys, split one keyboard in two: `keys.keys:1,0-59 -> low.keys` and
+`keys.keys:1,60-127 -> high.keys`. Any key or knob also reaches any other
+input: `keys.key:1,36` presses `clock.play`, `keys.knob:1,74` with `--map
+0..1:60..180` turns the tempo, and a range of keys meets an input of one
+row or one column, such as a looper's scenes, from its lowest key. A knob,
+a fader or a pedal presses when it goes past the middle, so a button or a
+pedal that sends a control change presses an input such as `play` or
+`mute`.
 
 ### The example projects
 

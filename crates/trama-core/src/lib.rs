@@ -42,15 +42,17 @@ pub use module::{Direction, Port, PortKind, Shape};
 use module::{Effect, Effects, EngineHalf, Module};
 use modules::clock::Clock;
 use modules::gain::Gain;
+use modules::keyboard::Keyboard;
 use modules::looper::Looper;
 use modules::step_sequencer::StepSequencer;
 pub use modules::{ModuleSettings, ModuleState};
-pub use patch::{Connection, Curve, PatchError, Point, RowButtons, Transform, Zone};
+pub use patch::{Connection, Curve, Keys, PatchError, Point, RowButtons, Transform, Zone};
 pub use text::TextError;
 use text::{Parsed, RESERVED_NAMES};
 use trama_protocol::{
-    Action, ClockDescription, Command, Control, DeviceId, EngineCommand, EngineEvent, EnginePatch,
-    Input, Jack, Light, ModuleId, Name, NodeId, NodeKind, Notification, StepPlayerDescription,
+    Action, Cell, ClockDescription, Command, Control, DeviceId, EngineCommand, EngineEvent,
+    EnginePatch, Input, Jack, Light, ModuleId, Name, NodeId, NodeKind, Notification,
+    StepPlayerDescription,
 };
 
 /// The project's main clock.
@@ -209,6 +211,7 @@ impl Core {
             }
             ModuleState::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
             ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
+            ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -460,6 +463,27 @@ impl Core {
                         None => continue,
                     }
                 }
+                Point::Keys { device, keys } if device == input.device => {
+                    let Some(note) = keys.note(input.control) else {
+                        continue;
+                    };
+                    let place = note - keys.first;
+                    match self.port(module, port, Direction::Input).map(|p| p.shape) {
+                        Ok(Shape::Keyboard) => Some(Cell {
+                            row: 0,
+                            column: note,
+                        }),
+                        Ok(Shape::Grid { columns: 1, .. }) => Some(Cell {
+                            row: place,
+                            column: 0,
+                        }),
+                        Ok(Shape::Grid { .. }) => Some(Cell {
+                            row: 0,
+                            column: place,
+                        }),
+                        Ok(Shape::One) | Err(_) => continue,
+                    }
+                }
                 _ => continue,
             };
             let action = match (connection.transform, input.action) {
@@ -702,9 +726,20 @@ impl Core {
                 (Shape::One, Shape::One) | (Shape::Grid { .. }, Shape::Grid { .. })
             )
         };
+        // Keys are in a line, so they meet a keyboard, a row or a column.
+        let takes_keys = |shape: Shape| match shape {
+            Shape::Keyboard => true,
+            Shape::Grid { rows, columns } => rows == 1 || columns == 1,
+            Shape::One => false,
+        };
         let kind = match (source, destination) {
             (End::Controls(shape), End::Port(input))
                 if input.kind == PortKind::Control && same_shape(shape, input.shape) =>
+            {
+                PortKind::Control
+            }
+            (End::Keys, End::Port(input))
+                if input.kind == PortKind::Control && takes_keys(input.shape) =>
             {
                 PortKind::Control
             }
@@ -790,6 +825,9 @@ impl Core {
             Point::RowButtons { rows, .. } if rows.count == 0 => {
                 return Err(PatchError::InvalidZone);
             }
+            Point::Keys { keys, .. } if keys.count().is_none() => {
+                return Err(PatchError::InvalidZone);
+            }
             _ => {}
         }
         let shape = |point: Point| match point {
@@ -819,11 +857,14 @@ impl Core {
                 Point::Control { .. } | Point::Pads { .. } | Point::RowButtons { .. },
                 Direction::Input,
             ) => End::Lit(shape(point)),
+            (Point::Keys { .. }, Direction::Output) => End::Keys,
             (Point::Midi(_), Direction::Input) => End::Midi,
             (Point::AudioIn(_), Direction::Output) | (Point::AudioOut(_), Direction::Input) => {
                 End::Audio
             }
-            (Point::Midi(_) | Point::AudioIn(_) | Point::AudioOut(_), _) => return Err(wrong_way()),
+            (Point::Keys { .. } | Point::Midi(_) | Point::AudioIn(_) | Point::AudioOut(_), _) => {
+                return Err(wrong_way());
+            }
         })
     }
 
@@ -983,29 +1024,39 @@ impl Core {
 /// What a device of `kind` lacks to be `point` at the end of a connection
 /// that goes in `direction`, if it lacks anything.
 fn lacking(kind: DeviceKind, point: Point, direction: Direction) -> Option<&'static str> {
-    let control = match point {
+    let (has, what) = match point {
         Point::Midi(_) => return (!kind.has_midi_input()).then_some("MIDI input"),
-        Point::Control { control, .. } => Some(control),
-        Point::Pads { .. } | Point::RowButtons { .. } => None,
+        Point::Pads { .. }
+        | Point::Control {
+            control: Control::Pad { .. },
+            ..
+        } => (kind.has_pads(), "pads"),
+        Point::RowButtons { .. }
+        | Point::Control {
+            control: Control::RowButton { .. },
+            ..
+        } => (kind.has_pads(), "buttons beside rows"),
+        Point::Control {
+            control: Control::Named(_),
+            ..
+        } => (kind.has_named_controls(), "controls by name"),
+        Point::Keys { .. }
+        | Point::Control {
+            control: Control::Key { .. },
+            ..
+        } => (kind.has_midi_controls(), "keys"),
+        Point::Control {
+            control: Control::Knob { .. },
+            ..
+        } => (kind.has_midi_controls(), "knobs"),
+        Point::Control {
+            control: Control::Bend { .. },
+            ..
+        } => (kind.has_midi_controls(), "pitch bend wheel"),
         _ => return None,
     };
-    let has = match control {
-        Some(Control::Named(_)) => kind.has_named_controls(),
-        Some(Control::Pad { .. } | Control::RowButton { .. }) | None => kind.has_pads(),
-    };
     if !has {
-        return Some(match point {
-            Point::RowButtons { .. }
-            | Point::Control {
-                control: Control::RowButton { .. },
-                ..
-            } => "buttons beside rows",
-            Point::Control {
-                control: Control::Named(_),
-                ..
-            } => "controls by name",
-            _ => "pads",
-        });
+        return Some(what);
     }
     (direction == Direction::Input && !kind.has_lights()).then_some("lights")
 }
@@ -1015,6 +1066,8 @@ fn lacking(kind: DeviceKind, point: Point, direction: Direction) -> Option<&'sta
 enum End {
     /// Controls of a device, which send presses and values.
     Controls(Shape),
+    /// A range of keys, which meets a keyboard, a row or a column.
+    Keys,
     /// Controls of a device, which are lit.
     Lit(Shape),
     Midi,

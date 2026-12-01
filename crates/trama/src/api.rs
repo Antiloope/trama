@@ -28,8 +28,8 @@
 //!
 //! Requests answer 204 when they have nothing to say, and 400 with an
 //! [`ErrorReply`] when they are refused. Everything counts from 1, as
-//! people do: cells, steps, channels. Points are written as
-//! [`trama_core::text`] says.
+//! people do: cells, steps, channels; MIDI notes are MIDI's own, 0 to 127.
+//! Points are written as [`trama_core::text`] says.
 //!
 //! The server listens on localhost only, and refuses requests that a web
 //! page of another origin sends.
@@ -132,7 +132,8 @@ pub struct SoundInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub name: String,
-    /// `grid`, `midi-synth`, `gamepad`, `audio-output` or `audio-input`.
+    /// `grid`, `midi-synth`, `midi-controller`, `gamepad`, `audio-output`
+    /// or `audio-input`.
     pub kind: String,
     /// What `gear.yaml` recognises it by, for people to read.
     pub looks_for: String,
@@ -257,6 +258,9 @@ pub struct ControlRequest {
     /// The cell, for an input shaped like a grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<Cell>,
+    /// The MIDI note, 0 to 127, for an input shaped like a keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<u8>,
     pub action: Action,
 }
 
@@ -351,8 +355,10 @@ pub struct ReplaceRequest {
 
 /// Wait for a control of a device of the project to move, and connect it
 /// to input `to`. For an input shaped like a grid, wait for two pads, or
-/// two buttons beside rows, at opposite corners. Answers the connections
-/// made, or 400 when nothing moved in time.
+/// two buttons beside rows, at opposite corners, or the first and last of
+/// a range of keys; for one shaped like a keyboard, a key, to connect
+/// every key of its channel. Answers the connections made, or 400 when
+/// nothing moved in time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LearnRequest {
     pub to: String,
@@ -416,6 +422,9 @@ pub struct PortInfo {
     /// The rows and columns of a port shaped like a grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid: Option<(u8, u8)>,
+    /// Shaped like a keyboard: a key for each MIDI note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyboard: bool,
     /// Whether it takes more than one connection.
     pub several: bool,
 }
@@ -587,6 +596,9 @@ pub fn describe_ports(ports: &Ports) -> String {
             let mut about = port.kind.clone();
             if let Some((rows, columns)) = port.grid {
                 let _ = write!(about, ", a grid of {rows} rows and {columns} columns");
+            }
+            if port.keyboard {
+                about.push_str(", a keyboard: a key for each MIDI note");
             }
             if !port.several {
                 about.push_str(", takes one connection");

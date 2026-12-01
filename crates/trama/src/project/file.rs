@@ -14,6 +14,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use trama_core::modules::gain::GainSettings;
+use trama_core::modules::keyboard::KeyboardSettings;
 use trama_core::modules::looper::{
     LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
 };
@@ -59,6 +60,7 @@ pub enum ModuleEntry {
     StepSequencer(SequencerEntry),
     Gain(GainEntry),
     Looper(LooperEntry),
+    Keyboard(KeyboardEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +105,19 @@ fn full_velocity() -> u8 {
 pub struct GainEntry {
     pub level_db: f32,
     pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyboardEntry {
+    /// 1 to 16.
+    pub channel: u8,
+}
+
+impl Default for KeyboardEntry {
+    fn default() -> KeyboardEntry {
+        KeyboardEntry { channel: 1 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -250,6 +265,9 @@ impl From<&ModuleState> for ModuleEntry {
                 muted: settings.muted,
             }),
             ModuleState::Looper(state) => ModuleEntry::Looper(state.into()),
+            ModuleState::Keyboard(settings) => ModuleEntry::Keyboard(KeyboardEntry {
+                channel: settings.channel.number(),
+            }),
         }
     }
 }
@@ -332,6 +350,10 @@ impl ModuleEntry {
                     .collect::<Result<_, &str>>()?;
                 ModuleState::Looper(LooperState { settings, clips })
             }
+            ModuleEntry::Keyboard(entry) => ModuleState::Keyboard(KeyboardSettings {
+                channel: Channel::from_number(entry.channel)
+                    .ok_or("the MIDI channel is 1 to 16")?,
+            }),
         })
     }
 }
@@ -574,6 +596,13 @@ mod tests {
             core.point("audio-out.2").unwrap(),
         );
         core.connect(right).unwrap();
+        core.add_module(
+            module("kb"),
+            ModuleSettings::Keyboard(KeyboardSettings {
+                channel: Channel::from_number(2).unwrap(),
+            }),
+        )
+        .unwrap();
         core
     }
 
@@ -599,6 +628,7 @@ mod tests {
             "kind: step-sequencer",
             "channel: 1",
             "- degree: 3\n      velocity: 64",
+            "  kb:\n    kind: keyboard\n    channel: 2",
             "- scene: 2\n      track: 1\n      bars: 2",
             "- loops.out_1_left -> monitor.in",
             "- monitor.out -> audio-out.1",
@@ -629,6 +659,36 @@ mod tests {
                 .unwrap()
                 .starts_with("connection \"seq.notes -> seq.pitch_bend\": ")
         );
+    }
+
+    #[test]
+    fn a_midi_controller_s_keys_and_knobs_read_back() {
+        let gear = Gear::from_yaml(
+            "version: 1\ndevices:\n  keys:\n    kind: midi-controller\n    port: My Keys\n  \
+             synth:\n    kind: midi-synth\n    port: My Synth\n",
+        )
+        .unwrap();
+        let yaml = "version: 1\n\
+                    autosave: true\n\
+                    modules:\n  \
+                      clock:\n    kind: clock\n    bpm: 120.0\n  \
+                      kb:\n    kind: keyboard\n    channel: 3\n\
+                    connections:\n\
+                    - keys.keys:1 -> kb.keys\n\
+                    - keys.knob:1,64 -> kb.sustain\n\
+                    - keys.bend:1 -> kb.pitch_bend\n\
+                    - kb.notes -> synth.midi\n\
+                    - cable: keys.knob:1,74 -> clock.tempo\n  map: 0..1:60..180\n";
+        let built = ProjectFile::from_yaml(yaml).unwrap().build(&gear).unwrap();
+        assert_eq!(ProjectFile::describe(&built, true).to_yaml(), yaml);
+        let bad_channel = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  kb:\n    kind: keyboard\n    channel: 17\n",
+        )
+        .unwrap()
+        .build(&Gear::default())
+        .err()
+        .unwrap();
+        assert!(bad_channel.contains("1 to 16"), "{bad_channel}");
     }
 
     #[test]

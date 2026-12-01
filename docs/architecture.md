@@ -9,7 +9,7 @@ threads and crates. The reasons behind the main choices are in
 
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
-do one job (a clock, a step sequencer, a gain, a looper), and connections
+do one job (a clock, a step sequencer, a gain, a looper, a keyboard), and connections
 between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
@@ -32,7 +32,7 @@ Trama does three jobs, and each job is a layer:
 | **Engine** | Keep time and place every event on an exact sample      | play        |
 
 ```
- grid controllers · gamepads · MIDI synths
+ grid controllers · MIDI controllers · gamepads · MIDI synths
         │  MIDI bytes, gamepad events            ▲  LED colors, MIDI
         ▼                                        │
  ┌────────────────────────────────────────────────────────────┐
@@ -100,10 +100,12 @@ a module of a patch never share a name, and `audio-in` and `audio-out` are
 the sound card's, so the text of a point (see "Writing points") can only
 mean one thing.
 
-Every device has a kind: a grid, a gamepad, a MIDI synth. The core knows
-the kind of each and what it has: pads, buttons beside rows and lights on
-a grid; buttons and sticks by name, without lights, on a gamepad; a MIDI
-input on a synth. A connection only uses what its device has.
+Every device has a kind: a grid, a gamepad, a MIDI synth, a MIDI
+controller. The core knows the kind of each and what it has: pads, buttons
+beside rows and lights on a grid; buttons and sticks by name, without
+lights, on a gamepad; a MIDI input on a synth; keys, knobs and a pitch bend
+wheel, without lights, on a MIDI controller. A connection only uses what
+its device has.
 
 Adapters name controls by kind, never by model: a pad on a grid
 (`Control::Pad`), the button beside a grid's row (`Control::RowButton`),
@@ -113,6 +115,16 @@ the Xbox layout (`south`, `left_stick_y`). Whether a control presses or
 moves is in what it sends, so a trigger that clicks sends both under one
 name. A connection made for one model works with every model of that kind.
 A control's name is a fixed-size name like a device's.
+
+A MIDI controller has no adapter of its own: one adapter reads any of
+them, and names its controls by what their MIDI says, on the channel they
+come on. A note is a key (`Control::Key`), pressed with its velocity and
+released by a note off or a note on with velocity 0; a control change is a
+knob (`Control::Knob`), which moves from 0.0 to 1.0, and is pressed when it
+reaches 64 and released below, so a button or a pedal that sends 127 and 0
+presses; pitch bend is a bend (`Control::Bend`), from -1.0 to 1.0. Another
+controller in its place keeps a connection when it sends the same note or
+control number.
 
 `MidiOut` goes from the engine straight to the synth's output, without the
 core, because notes and clock must land on the beat (see "Time").
@@ -154,7 +166,7 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do. What each control shows |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds. What each control shows |
 | Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
@@ -177,7 +189,8 @@ connection:
 | clock     | a tempo to follow; to a device, MIDI clock               |
 
 A control input or a light output can be shaped like a grid, rows ×
-columns, such as a sequencer's pattern.
+columns, such as a sequencer's pattern. A control input can also be shaped
+like a keyboard: a key for each MIDI note, 0 to 127.
 
 A module has two halves. Its **core half** keeps its state and decides:
 it receives what reaches its inputs, says how its light outputs light a
@@ -194,10 +207,17 @@ Trama's modules:
 | step sequencer | `grid` (rows × steps), `clear`, `octave_up`, `octave_down`, `pitch_bend`, `modulation`, `clock` | `notes`; lights of `grid`, `clear`, `octave_up`, `octave_down` | a step player |
 | gain           | `in` (audio), `level` (dB), `mute`                    | `out` (audio); light of `mute`  | a gain node |
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
+| keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
 
 A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
 channel. Any number of sequencers can play at once, each on its own
 channel and to its own devices.
+
+A keyboard plays the keys that reach it on its MIDI channel, its one
+setting, the moment they are pressed and released: nothing waits for the
+beat, so it has no engine half. `sustain`, held, sends the sustain pedal's
+control change. When it is removed or Trama stops, it releases every note
+it holds.
 
 A looper has settings too: tracks and scenes (1 to 16 each), the channels
 of every track (1, or 2 for stereo: `in_1_left`, `in_1_right`…), whether
@@ -217,7 +237,7 @@ A **connection** goes from what produces to what receives:
 
 | From                                       | To                                              |
 |--------------------------------------------|-------------------------------------------------|
-| a control of a device, a zone of a grid's pads, or the buttons beside some of its rows | a control input of a module |
+| a control of a device, a zone of a grid's pads, the buttons beside some of its rows, or a range of a MIDI controller's keys | a control input of a module |
 | a light output of a module                 | a control, a zone of pads, or buttons beside rows |
 | a notes or clock output                    | a device's MIDI input                           |
 | a channel of the sound card's input, or an audio output | an audio input, or a channel of the sound card's output |
@@ -229,13 +249,18 @@ A **connection** goes from what produces to what receives:
   the top four for another. The buttons beside consecutive rows meet an
   input or output shaped like a column the same way, the lowest on cell
   (0, 0), as a looper's scene buttons do.
+- A **range of keys** of a MIDI controller, on one channel, meets an input
+  shaped like a keyboard key by key, each on the cell of its own note, so
+  two keyboard modules on two ranges split a keyboard in two. It meets an
+  input of one row or one column like buttons beside rows, its lowest key
+  on cell (0, 0), and no other grid, since keys are in a line.
 - A connection to a control input can **transform** moving values: from
   one range to another, along a straight line or an exponential curve. A
   knob's 0.0 to 1.0 becomes 60 to 180 BPM; a stick's -1.0 to 1.0, turned
   upside down, becomes 1.0 to -1.0.
 - A control may feed any number of inputs, but **only one connection
   lights it**, so a button shows exactly one thing. A device without
-  lights, such as a gamepad, is never lit.
+  lights, such as a gamepad or a MIDI controller, is never lit.
 - An input that takes one connection refuses a second, and audio that
   would go round in a circle is refused.
 
@@ -251,10 +276,13 @@ those controls already.
 
 `trama connect --learn <input>` waits for a control of a device of the
 project to move, and connects it as `trama connect` would. A press counts,
-and a stick or trigger moved halfway from rest. An input shaped like a
-grid takes a zone, so it waits for two pads at opposite corners, or two
-buttons beside rows. What is pressed while learning never reaches the
-patch, its release included; after 30 seconds without a move, nothing is
+a stick, trigger or pitch bend wheel moved halfway from rest, and a knob as
+soon as it turns: it has no rest, and sends nothing unless it is turned.
+An input shaped like a grid takes a zone, so it waits for two pads at
+opposite corners, two buttons beside rows, or the first and last keys of a
+range. An input shaped like a keyboard takes a key, and connects every key
+of its channel. What is pressed while learning never reaches the patch,
+its release included; after 30 seconds without a move, nothing is
 connected.
 
 ### Writing points
@@ -269,6 +297,10 @@ connections the same way (`trama_core::text`):
 | `controller.pads:1-4,1-8`    | a zone: the pads of rows 1 to 4, columns 1 to 8   |
 | `controller.row_button:5`    | the button beside row 5                           |
 | `controller.row_buttons:5-8` | the buttons beside rows 5 to 8                    |
+| `keys.key:1,60`              | key 60 on MIDI channel 1                          |
+| `keys.keys:1,36-59`          | keys 36 to 59 on channel 1; `keys.keys:1` is every key |
+| `keys.knob:1,74`             | control change 74 on channel 1                    |
+| `keys.bend:1`                | the pitch bend wheel on channel 1                 |
 | `synth.midi`                 | a device's MIDI input                             |
 | `audio-in.1`, `audio-out.2`  | channels of the sound card                        |
 | `seq.grid`                   | an input or an output of a module                 |
@@ -276,6 +308,9 @@ connections the same way (`trama_core::text`):
 Everything a person types or reads counts from 1, from the bottom-left:
 rows, columns, channels, and in project files and the API also steps,
 scale degrees, scenes and tracks. Inside, `Point`s and cells count from 0.
+MIDI notes and control numbers are the one exception: they are MIDI's own,
+0 to 127, as every manual and every controller prints them, and as a
+sequencer's `root` is written; a MIDI channel still counts from 1.
 A connection is `from -> to`, and a transform's map `0..1:60..180`, the
 range the control sends and the range the input takes. Nothing in it is
 special to a shell, so it is typed without quotes.
@@ -508,10 +543,10 @@ under way included, so a clock keeps its place in the bar.
   queue, each message naming the device it is for, and the synth outputs
   in IO send it. This is the one path from the engine to IO that skips the
   core, because timing matters more than anything else there.
-- **Live controls** (pitch bend, the modulation wheel) do not wait for the
-  beat: the core addresses them to the devices the sequencer's `notes`
-  output is connected to, and the synth outputs send them the moment they
-  arrive.
+- **Live controls** (pitch bend, the modulation wheel) and a keyboard's
+  notes do not wait for the beat: the core addresses them to the devices
+  the module's `notes` output is connected to, and the synth outputs send
+  them the moment they arrive.
 
 ### From samples to MIDI
 
@@ -545,8 +580,8 @@ come out within a fraction of a millisecond of where they belong.
              │  channels
   ┌──────────┴──────────────────▼────────────┐
   │ IO threads                               │  Launchpad input and
-  │                                          │  lights, gamepads,
-  │                                          │  synth MIDI outputs
+  │                                          │  lights, MIDI controllers,
+  │                                          │  gamepads, synth MIDI outputs
   └──────────────────────────────────────────┘
 ```
 
@@ -589,7 +624,7 @@ trama/
 │   ├── trama-protocol/   the messages every layer speaks
 │   ├── trama-engine/     the real-time engine (no devices, no sound card)
 │   ├── trama-core/       the brain: the patch, modules, connections, scales
-│   ├── trama-io/         adapters: sound card in and out, Launchpad X, synths, gamepads
+│   ├── trama-io/         adapters: sound card in and out, Launchpad X, MIDI controllers, synths, gamepads
 │   └── trama/            the program and its server: wires everything together
 ├── docs/                 this document and the decision log
 └── scripts/              repository checks
@@ -701,7 +736,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | Request              | What it does                                                    |
 |----------------------|-----------------------------------------------------------------|
 | `GET /api/status`    | the status, as JSON: what is open, the sound card, the modules, what they show, warnings |
-| `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`); 204, or 400 with the reason. `trama press` sends a press and its release, `trama set` a value |
+| `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`), with a `cell` for an input shaped like a grid and a `note` for one shaped like a keyboard; 204, or 400 with the reason. `trama press` sends a press and its release, `trama set` a value |
 | `POST /api/add`      | add a module, as a project file describes one (`{"name": "seq", "module": {"kind": "step-sequencer", "steps": 16}}`) |
 | `POST /api/remove`   | remove a module, or a device of the project; answers the connections that went with it |
 | `POST /api/connect`  | connect two points, with `map`, `curve` and `lights`; answers the connections made |
@@ -824,8 +859,9 @@ file stays.
 devices in the order they were added, by the names the connections call
 them: each with its kind and part of the name the system gives it, its
 MIDI port's or its own, ignoring case. A grid also names its model, which
-picks the adapter in `trama-io` that talks to it. A project without
-devices has no `gear.yaml`.
+picks the adapter in `trama-io` that talks to it. A MIDI controller names
+no model, but always its port: any port would take in other programs',
+and Trama's own. A project without devices has no `gear.yaml`.
 
 ```yaml
 version: 1
@@ -843,6 +879,9 @@ devices:
   soft:
     kind: midi-synth
     virtual: trama synth
+  keys:
+    kind: midi-controller
+    port: My Keyboard
   joy:
     kind: gamepad
 ```
@@ -856,6 +895,11 @@ the project does not open.
 When a project opens, the devices that are there are connected, in the
 order `gear.yaml` lists them, each to a port or gamepad no other device of
 the project uses; a virtual port is always there, since Trama creates it.
+A MIDI port has two sides: a synth listens to its output, a MIDI controller
+sends on its input, and a grid uses both. So a synth with keys is two
+devices of the project on one port, a `midi-controller` and a `midi-synth`.
+A controller never listens to a virtual port Trama creates, which would
+play it back its own notes.
 The others are missing: each is a warning, in the log and the status, and
 their connections do nothing. Once a second the project looks at the MIDI
 ports again, and gamepads say when they come and go: a missing device that

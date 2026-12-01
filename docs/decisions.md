@@ -73,12 +73,48 @@ what has lights. A kind says what a device offers, never who made it. A
 project names a grid's model only so the program picks the adapter that
 talks to it.
 
-Apart from pads and the buttons beside rows, a control is a name, the same
-fixed-size name devices and modules have, rather than a button or an axis:
-whether it presses or moves is in what it sends. A project file or a
-command names controls as text, and the core cannot know, without the
-device, whether `right_trigger` is pressed or moved; a gamepad's trigger
-does both.
+Apart from pads, the buttons beside rows and a MIDI controller's keys,
+knobs and wheel, a control is a name, the same fixed-size name devices and
+modules have, rather than a button or an axis: whether it presses or moves
+is in what it sends. A project file or a command names controls as text,
+and the core cannot know, without the device, whether `right_trigger` is
+pressed or moved; a gamepad's trigger does both.
+
+## Any MIDI controller, through one adapter
+
+Keyboards, pad boxes and boxes of knobs and faders are too many to write an
+adapter for each, and their MIDI already says what each control is: a note,
+a control change, the pitch bend wheel. So one adapter reads them all and
+knows no model, and the kind `midi-controller` names each control by its
+MIDI channel and number: a key, a knob, a bend. Unlike a grid's pads, those
+numbers are the controller's own, so another controller in its place keeps
+a connection only if it sends the same note or control number; `trama
+replace` still keeps every connection as it is.
+
+A MIDI controller has no lights. Some light a button when they get its
+control change back, but each model does it its own way, which only an
+adapter for that model could know.
+
+A knob is pressed when it goes past the middle and released when it comes
+back, besides moving. Many buttons and every sustain pedal send a control
+change, 127 and 0, and modules take presses for `play`, `mute` or `delete`;
+a gamepad's trigger that clicks already does both. The press comes before
+the move, so learning `play` with a button takes the press and plays
+nothing.
+
+## A keyboard plays at once
+
+Notes from a keyboard are played, not placed on a beat: they go to the
+synth the moment the key is pressed, like the pitch bend wheel, and the
+`keyboard` module has no engine half. It plays on a MIDI channel of its
+own, so a keyboard on channel 1 plays a synth listening on another.
+
+A range of keys meets an input shaped like a keyboard key by key, each on
+its own note, wherever the range starts: two keyboard modules on two
+ranges split one keyboard, and each key still plays the note it is. Every
+other input meets a range from its lowest key, as zones of pads do, and
+only an input of one row or one column takes keys, since keys are in a
+line.
 
 ## Modules and connections, not layouts
 
@@ -236,6 +272,13 @@ scale's root is its first degree, the looper's ports are `in_1`. So
 everything a person types or reads counts from 1, the API's JSON included,
 which a person reading `curl`'s output reads too. The code counts from 0,
 and the line between them is the text and the API.
+
+MIDI notes and control numbers are the exception: they are MIDI's own
+numbers, 0 to 127. Every manual, every controller's editor and every
+DAW prints control change 74 and note 60 that way, and a sequencer's root
+is already a MIDI note, so `keys.knob:1,74` is the knob the manual calls
+74. MIDI channels count from 1, as MIDI people already count them:
+`keys.key:1,60` is key 60 on channel 1.
 
 ## Every gamepad is a device
 
@@ -396,6 +439,13 @@ the name the system gives it, ignoring case, the way `trama doctor` lists
 it, because full port names carry numbers that change from one plug to
 the next.
 
+A MIDI port has two sides, and devices of a project take them apart: a
+synth the output, a MIDI controller the input, a grid both. A synth with
+keys is then two devices, one for what it plays and one for what it
+sends. A MIDI controller always names its port, and never listens to a
+virtual port Trama creates: any port would take in Trama's own synth port,
+and Trama would hear its own notes.
+
 A missing device is a warning and not an error: the project opens, and
 that device's connections do nothing until it appears, so a forgotten
 cable never stops a rehearsal. Trama never puts another device in its
@@ -424,8 +474,12 @@ silence.
 ## Learning a connection
 
 `trama connect --learn` connects the next control that moves, so no one
-needs to know that a stick is `left_stick_y`. A press counts, and a stick
-or trigger moved halfway, so a gamepad resting on a table does not. An
+needs to know that a stick is `left_stick_y`. A press counts, and a stick,
+trigger or pitch bend wheel moved halfway, so a gamepad resting on a table
+does not. A knob counts as soon as it turns: it has no rest to measure
+from, and a MIDI controller sends nothing unless someone touches it. An
+input shaped like a keyboard takes the first key pressed, and connects
+every key of its channel. An
 input shaped like a grid needs a zone, which one press cannot say, so it
 takes two pads at opposite corners. What is pressed while learning never
 reaches the patch, its release included, so learning `clock.play` does not
