@@ -18,6 +18,7 @@ use trama_core::modules::keyboard::KeyboardSettings;
 use trama_core::modules::looper::{
     LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
 };
+use trama_core::modules::metronome::MetronomeSettings;
 use trama_core::modules::recorder::RecorderSettings;
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
@@ -77,6 +78,22 @@ pub enum ModuleEntry {
     Synth(SynthModuleEntry),
     Sampler(SamplerEntry),
     Recorder(RecorderEntry),
+    Metronome(MetronomeEntry),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetronomeEntry {
+    /// Whether the first beat of a bar is higher, louder and another color.
+    pub accent: bool,
+}
+
+impl Default for MetronomeEntry {
+    fn default() -> MetronomeEntry {
+        MetronomeEntry {
+            accent: MetronomeSettings::default().accent,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -598,6 +615,9 @@ impl From<&ModuleState> for ModuleEntry {
                 channels: settings.channels,
                 capture: settings.capture,
             }),
+            ModuleState::Metronome(settings) => ModuleEntry::Metronome(MetronomeEntry {
+                accent: settings.accent,
+            }),
         }
     }
 }
@@ -614,6 +634,7 @@ impl ModuleEntry {
             ModuleEntry::Synth(_) => "synth",
             ModuleEntry::Sampler(_) => "sampler",
             ModuleEntry::Recorder(_) => "recorder",
+            ModuleEntry::Metronome(_) => "metronome",
         }
     }
 
@@ -703,6 +724,9 @@ impl ModuleEntry {
             ModuleEntry::Recorder(entry) => ModuleState::Recorder(RecorderSettings {
                 channels: entry.channels,
                 capture: entry.capture,
+            }),
+            ModuleEntry::Metronome(entry) => ModuleState::Metronome(MetronomeSettings {
+                accent: entry.accent,
             }),
         })
     }
@@ -980,7 +1004,14 @@ mod tests {
             }),
         )
         .unwrap();
+        core.add_module(
+            module("click"),
+            ModuleSettings::Metronome(MetronomeSettings { accent: false }),
+        )
+        .unwrap();
         for (from, to) in [
+            ("clock.clock", "click.clock"),
+            ("click.out", "monitor.in"),
             ("kb.notes", "lead.notes"),
             ("lead.out", "monitor.in"),
             ("monitor.out", "mix.in"),
@@ -1015,6 +1046,8 @@ mod tests {
             "- degree: 3\n      velocity: 64",
             "  kb:\n    kind: keyboard\n    channel: 2",
             "  mix:\n    kind: recorder\n    channels: 1\n    capture: 60",
+            "  click:\n    kind: metronome\n    accent: false",
+            "- clock.clock -> click.clock",
             "- scene: 2\n      track: 1\n      bars: 2",
             "- loops.out_1_left -> monitor.in",
             "- monitor.out -> audio-out.1",

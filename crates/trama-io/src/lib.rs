@@ -10,13 +10,15 @@
 //!   and hands every block to a render function (the engine);
 //! - [`midi`]: finding ports, grid controllers by model (the Launchpad X),
 //!   MIDI controllers of any model, MIDI synths;
-//! - [`gamepad`]: joysticks and gamepads.
+//! - [`gamepad`]: joysticks and gamepads;
+//! - [`grouping`]: which ports and sound card devices are one piece of gear.
 //!
 //! Adapters know nothing about the core or the engine: they only translate.
 
 pub mod audio;
 mod error;
 pub mod gamepad;
+pub mod grouping;
 pub mod midi;
 
 pub use error::{Error, Result};

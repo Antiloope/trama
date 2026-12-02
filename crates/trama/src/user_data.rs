@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The user data folder: the scratch project, the user's presets, and the
-//! lock that keeps a second server from starting.
+//! The user data folder: the scratch project, the user's presets, the
+//! settings of this computer, and the lock that keeps a second server from
+//! starting.
 //!
 //! It is `$XDG_DATA_HOME/trama` (`~/.local/share/trama` by default) on
 //! Linux and `~/Library/Application Support/trama` on macOS. The running
@@ -21,6 +22,7 @@ use rustix::io::Errno;
 const LOCK_FILE: &str = "server.lock";
 const SCRATCH_PROJECT: &str = "scratch";
 const PRESETS: &str = "presets";
+const SETTINGS: &str = "settings.yaml";
 
 #[derive(Clone, Debug)]
 pub struct UserData {
@@ -56,6 +58,11 @@ impl UserData {
     /// The folder of the user's presets.
     pub fn presets(&self) -> PathBuf {
         self.root.join(PRESETS)
+    }
+
+    /// The file of this computer's settings (see [`crate::settings`]).
+    pub fn settings(&self) -> PathBuf {
+        self.root.join(SETTINGS)
     }
 
     /// The server running on this folder, if any.

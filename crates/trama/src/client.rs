@@ -18,9 +18,9 @@ use crate::api::{
     ImportReply, ImportRequest, LEARN_PATH, LOAD_PATH, LearnRequest, LoadRequest, PORTS_PATH,
     PRESETS_PATH, Ports, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH, RESAMPLE_PATH,
     RemoveRequest, ReplaceRequest, ResampleReply, ResampleRequest, SAMPLE_PATH, SAMPLES_PATH,
-    SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH, SampleList, SampleRequest, SavePresetRequest,
-    SaveRequest, Status, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH, UnloadRequest, UsePresetRequest,
-    UseRequest,
+    SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH, STATUS_PATH, SampleList, SampleRequest,
+    SavePresetRequest, SaveRequest, SettingsReply, SettingsRequest, Status, UNLOAD_PATH, USE_PATH,
+    USE_PRESET_PATH, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use crate::api::{FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, Place};
 use crate::user_data::{Running, UserData};
@@ -148,6 +148,17 @@ impl Client {
 
     pub fn replace(&self, request: &ReplaceRequest) -> anyhow::Result<()> {
         self.post(REPLACE_PATH, request)
+    }
+
+    pub fn settings(&self) -> anyhow::Result<SettingsReply> {
+        self.get(SETTINGS_PATH)
+    }
+
+    /// Changes the settings of this computer. Fails with [`Unsaved`] when
+    /// that opens the project again, the project has unsaved changes and
+    /// `discard` is false.
+    pub fn change_settings(&self, request: &SettingsRequest) -> anyhow::Result<()> {
+        self.post(SETTINGS_PATH, request)
     }
 
     pub fn connections(&self) -> anyhow::Result<Connections> {

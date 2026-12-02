@@ -181,6 +181,11 @@ pub(crate) enum EngineHalf {
         seconds: u32,
         synced: bool,
     },
+    /// A metronome node of the audio graph, with one output jack, which
+    /// follows the clock the module follows.
+    Metronome {
+        accent: bool,
+    },
 }
 
 pub(crate) trait Module {

@@ -11,7 +11,7 @@
 //!   other;
 //! - the API's: an HTTP server, which turns requests into messages for the
 //!   project and sends its changes on to WebSocket clients; it reads and
-//!   writes the user's presets itself;
+//!   writes the user's presets and the settings of this computer itself;
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
 //! - the reader's, which import samples and decode those samplers play;
@@ -45,6 +45,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::api::Status;
 use crate::presets::Presets;
+use crate::settings::DEFAULT_BLOCK_SIZE;
 use crate::user_data::{LockError, Running, ServerLock, UserData};
 use disk::Disk;
 use project::{ToProject, Workers};
@@ -63,15 +64,25 @@ pub struct ServerConfig {
 }
 
 /// How this computer runs the sound card, whatever project is open.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioOptions {
-    /// Frames per block, instead of the system's choice. Smaller blocks
-    /// shorten the delay between input and output and cost more CPU.
-    pub block_size: Option<u32>,
+    /// Frames per block. Smaller blocks shorten the delay between input
+    /// and output and cost more CPU. The page changes it while the server
+    /// runs, and the server keeps it in the settings of this computer.
+    pub block_size: u32,
     /// Seconds added to the round trip Trama measures between output and
     /// input, which loops are recorded that much later by: negative when
     /// loops sound late, positive when early.
     pub latency_trim: f64,
+}
+
+impl Default for AudioOptions {
+    fn default() -> AudioOptions {
+        AudioOptions {
+            block_size: DEFAULT_BLOCK_SIZE,
+            latency_trim: 0.0,
+        }
+    }
 }
 
 /// A running server. Dropping it stops it, as [`Server::stop`] does.
@@ -153,8 +164,16 @@ impl Server {
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let presets = Presets::new(config.user_data.presets());
-        let api = http::start(listeners, port, to_project.clone(), presets, api_stopping)
-            .map_err(io_error("starting the API's thread"))?;
+        let settings = config.user_data.settings();
+        let api = http::start(
+            listeners,
+            port,
+            to_project.clone(),
+            presets,
+            settings,
+            api_stopping,
+        )
+        .map_err(io_error("starting the API's thread"))?;
         Ok(Server {
             port,
             to_project,

@@ -5,7 +5,8 @@
 //! [`prepare`] checks a [`GraphDescription`] and works out, off the audio
 //! thread, everything running it needs: the order of the nodes, a buffer for
 //! every output jack, the buffers every input jack sums, the memory of each
-//! looper and the voices of each synth and sampler. A recorder gets its
+//! looper, the voices of each synth and sampler, and the clock each
+//! looper and metronome follows. A recorder gets its
 //! tape apart, from the controller. Running a prepared graph never
 //! allocates, locks or blocks.
 
@@ -22,6 +23,7 @@ use trama_protocol::{
 use crate::EngineError;
 use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
+use crate::metronome::Metronome;
 use crate::patch::Outbox;
 use crate::recorder::{Recorder, TapeMark, TapePiece};
 use crate::sampler::{PadTable, Sampler};
@@ -64,6 +66,7 @@ enum Process {
     Synth(Box<Synth>),
     Sampler(Box<Sampler>),
     Recorder(Box<Recorder>),
+    Metronome(Box<Metronome>),
 }
 
 struct GainState {
@@ -139,7 +142,8 @@ impl PreparedGraph {
     /// frames, so swapping graphs does not click; every looper that `old`
     /// also has takes over its memory, loops and all; every synth that
     /// `old` also has plays on with its voices, every sampler with its
-    /// samples and voices, and every recorder with its tape.
+    /// samples and voices, every recorder with its tape, and every
+    /// metronome with its click.
     pub(crate) fn continue_from(&mut self, old: &mut PreparedGraph, ramp: u32) {
         for node in &mut self.nodes {
             match &mut node.process {
@@ -168,6 +172,11 @@ impl PreparedGraph {
                 Process::Recorder(recorder) => {
                     if let Some(previous) = old.recorder_mut(node.id) {
                         recorder.continue_from(previous);
+                    }
+                }
+                Process::Metronome(metronome) => {
+                    if let Some(previous) = old.metronome(node.id) {
+                        metronome.continue_from(previous);
                     }
                 }
                 _ => {}
@@ -368,6 +377,14 @@ impl PreparedGraph {
         }
     }
 
+    fn metronome(&self, id: NodeId) -> Option<&Metronome> {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        match &self.nodes[self.by_id[found].1].process {
+            Process::Metronome(metronome) => Some(metronome),
+            _ => None,
+        }
+    }
+
     fn looper_mut(&mut self, id: NodeId) -> Option<&mut Looper> {
         let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
         match &mut self.nodes[self.by_id[found].1].process {
@@ -454,6 +471,10 @@ impl PreparedGraph {
                     let outputs = &mut buffers[node.first_output * MAX_FRAMES..][..jacks];
                     recorder.run(&gathered[..], outputs, len, moment.piece_start, out);
                 }
+                Process::Metronome(metronome) => {
+                    let jack = &mut buffers[node.first_output * MAX_FRAMES..][..len];
+                    metronome.run(jack, moment, out);
+                }
                 &mut Process::AudioOutput { channel } if channel < output_channels => {
                     let start = offset * output_channels + channel;
                     let samples = output
@@ -536,6 +557,14 @@ pub(crate) fn prepare(
             }
             NodeKind::Recorder { channels } if !(1..=2).contains(&channels) => {
                 return Err(EngineError::InvalidRecorder(node.id));
+            }
+            NodeKind::Metronome {
+                clock: Some(clock), ..
+            } if !clocks.contains(&clock) => {
+                return Err(EngineError::UnknownMetronomeClock {
+                    metronome: node.id,
+                    clock,
+                });
             }
             NodeKind::Looper {
                 tracks,
@@ -644,6 +673,15 @@ pub(crate) fn prepare(
                 }
                 NodeKind::Recorder { channels } => {
                     Process::Recorder(Box::new(Recorder::new(channels)))
+                }
+                NodeKind::Metronome { accent, clock } => {
+                    let clock = clock.and_then(|clock| clocks.iter().position(|&c| c == clock));
+                    Process::Metronome(Box::new(Metronome::new(
+                        node.id,
+                        accent,
+                        clock,
+                        sample_rate,
+                    )))
                 }
             },
             inputs: first_jack..input_jacks.len(),

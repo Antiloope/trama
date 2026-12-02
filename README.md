@@ -7,8 +7,8 @@ its own. It is free software written in Rust, and runs on Linux and macOS.
 Trama runs as a server with one project open, a folder that holds
 everything a song needs, which commands in other terminals build, play,
 save and open through its API. A project is a patch: modules such as a step
-sequencer, a looper, a gain, a synth, a sampler or a recorder, connected to
-the devices the way a patchbay connects gear; [the
+sequencer, a looper, a gain, a synth, a sampler, a recorder or a metronome,
+connected to the devices the way a patchbay connects gear; [the
 architecture](docs/architecture.md) explains modules and connections.
 
 Three example projects come with it. In one, an 8-step sequencer and a
@@ -91,9 +91,9 @@ trama set clock.tempo 96     # as a knob would
 trama remove seq
 ```
 
-A step sequencer, and a looper on a clock, play only with a clock connected
-to their `clock` input, as `trama connect clock.clock seq.clock` does;
-`trama status` warns about one without.
+A step sequencer, a metronome, and a looper on a clock, play only with a
+clock connected to their `clock` input, as `trama connect clock.clock
+seq.clock` does; `trama status` warns about one without.
 
 `trama connect` takes what produces first and what receives second. Points
 are written `device.control`, `device.pad:4,5`, `device.pads:1-4,1-8` (rows 1
@@ -153,8 +153,9 @@ whatever its port. One server runs at a time. [The
 architecture](docs/architecture.md#the-server) describes the API.
 
 Two more options say how this computer runs the sound card, whatever
-project is open: `--block-size` and `--latency-trim` (see "Playing the
-sound card's inputs" and "Looping"):
+project is open: `--block-size`, which takes the place of the block size
+the computer has set (256 frames until the page's Settings change it), and
+`--latency-trim` (see "Playing the sound card's inputs" and "Looping"):
 
 ```sh
 cargo run --release -- --block-size 128 --latency-trim -2
@@ -175,11 +176,26 @@ once see the same project and its changes.
 - Dragging from what produces to what receives connects them; an input of
   a module can also learn the next control that moves. Dragging across a
   grid's pads marks a zone, or one pad. A cable's panel sets its map and
-  curve, and disconnects it.
+  curve, and disconnects it; so does Delete, with the cable selected.
+  Dragging the bare background pans the canvas.
+- Many audio cables go in one drag. A folded group of audio ports (`audio
+  out ×16`) is one end: dropped on another folded group it connects them in
+  order; dropped on a channel of the sound card it goes on from there, one
+  channel after another, and comes round to the first after the last, so
+  a sampler's outputs spread over left and right; one cable dropped on a
+  folded group feeds every port of it. Shift+click picks rows, in the
+  order they are clicked, and dragging one of the picked rows makes all
+  their cables the same way; Escape or a click on the background drops
+  the picks. An unfolded group works one row at a time.
 - It adds modules, from their settings or a preset, and the devices plugged
   in; replaces a missing device with another of its kind; removes them.
 - It plays and stops the main clock, sets its tempo, and saves, opens and
   closes projects, choosing folders with a browser of this computer's.
+- Settings, in the top bar, are what belongs to this computer and not to the
+  project, and are kept for the next time Trama runs on it. The block size
+  of the sound card is chosen there, from 64 to 1024 frames. A new block
+  size opens the project again with the sound card, so the music stops, and
+  the page asks first if that would lose unsaved changes.
 
 Where each box sits is saved in the project's `trama.yaml`, so moving one is
 a change like any other. A project without places is laid out in columns:
@@ -241,7 +257,11 @@ anyway, and that device's connections do nothing until it is plugged in,
 when it connects by itself. Trama never puts another device in a missing
 one's place: `trama replace` does, with a device of the same kind, and
 saving writes it to `gear.yaml`. A device plugged in that the project does
-not use is listed by `trama devices`, and nothing is connected to it.
+not use is listed by `trama devices`, and nothing is connected to it. In
+the web page, "+ Device" lists them with the ports and sound card devices
+of one piece of gear together, such as a card's outputs and inputs; the
+system's own ports (the MIDI loopback, Trama's ports, the sound card's
+default) stay out of the list until "Show all".
 
 A MIDI port has two sides: a synth with keys can be a `midi-controller` on
 the port it sends on and a `midi-synth` on the one it listens to, two
@@ -398,6 +418,31 @@ trama set drums.level -6
 part of one by its frames. Saving the project in another folder copies its
 samples; a pad whose file is missing when the project opens is left empty,
 with a warning. A sampler's preset keeps its settings, not its samples.
+
+### The metronome
+
+A clock keeps time but makes no sound and shows nothing. A `metronome`
+module follows a clock and lets you hear and see it: a click on every
+beat, out of its `out`, and a light, `beat`, that flashes with it.
+
+```sh
+trama add metronome click
+trama connect clock.clock click.clock    # the clock to follow
+trama connect click.out audio-out.1      # or through a gain, for its volume
+trama connect click.beat pads.row_button:8
+trama press clock.play
+```
+
+- **Click**: a short high tone, on the exact sample of each beat, so it
+  lines up with the notes and the loops of the same clock. Its volume is a
+  `gain`'s: connect `click.out` to one to turn it down or mute it.
+- **Accent**: the first beat of each bar is higher and louder, and its
+  light is green where the others are white. `--no-accent` makes every beat
+  alike.
+- **Light**: dim between beats, so a control shows where the light is.
+  Only one connection lights a control, as with any light.
+- **Several**: any number of metronomes can follow the clock. One with no
+  clock connected is silent, and `trama status` warns about it.
 
 ### Recording
 
@@ -562,10 +607,16 @@ macOS also asks whether the terminal may use the microphone; until it may,
 the input is silent, and the server's log says so.
 
 Between input and output there is a delay of a few blocks, and about one
-more when the input is resampled. At 48 kHz a block of 1024 frames lasts
-21 ms; the server's `--block-size 128` asks for blocks of under 3 ms, at
-the cost of more CPU. The log reports underruns and overruns (input that
-came too late or too early) as they happen.
+more when the input is resampled. At 48 kHz a block of 256 frames, the
+default, lasts 5.3 ms and one of 1024 frames 21 ms. The block size is a
+setting of the computer, from 64 to 1024 frames, which the page's Settings
+change; smaller blocks shorten the delay and cost more CPU, and the
+server's `--block-size` takes their place for as long as it runs. A sound
+card that will not open with the blocks asked for opens with the system's
+choice, and the status warns. Once the measure has settled, which takes
+fifty blocks, the log says how long the round trip from output to input
+is, and it reports underruns and overruns (input that came too late or too
+early) as they happen.
 
 ### Without hardware
 

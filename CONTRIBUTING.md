@@ -66,7 +66,9 @@ From fastest to slowest:
    sequencer as the example sequencer project does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
    what connections accept, refuse and carry, that connecting again
-   changes a transform, and that a sequencer plays only with a clock; `synth.rs` plays a synth from
+   changes a transform, and that a sequencer plays only with a clock;
+   `metronome.rs` follows a clock and flashes its light with the engine's
+   reports of each beat; `synth.rs` plays a synth from
    a sequencer and a keyboard, moves its settings with knobs and sticks
    over their spans and gives it presets; `sampler.rs` plays a sampler
    from a grid and a sequencer, lights its pads and checks the samples put
@@ -84,7 +86,10 @@ From fastest to slowest:
    in is the clip; `synth.rs` checks on which sample a synth plays its
    notes, that the block size does not change its sound, and what a swap
    and a stopped clock do to it; `sampler.rs` does the same for a
-   sampler's pads, on both of its sides, and checks the pads it is given.
+   sampler's pads, on both of its sides, and checks the pads it is given;
+   `metronome.rs` checks on which sample each beat's click starts, that
+   the first beat of a bar is told apart, and what a new tempo, a stopped
+   clock and a swap do to it.
    The renders of these tests, and of `trama-dsp`'s blocks and Trama's
    presets, are written to `target/renders/` as WAV files to listen to.
    Two of the synth's are **snapshots**: they are compared, sample by
@@ -124,8 +129,9 @@ From fastest to slowest:
    processor runs under `assert_no_alloc`, which aborts the test if the
    audio path allocates, with step players, gains and loopers recording,
    playing, being swapped and having their clips copied out, synths
-   playing more notes than they have voices and room for, and samplers
-   given new samples while they play them. `clocks_apart.rs` does the same for the input's
+   playing more notes than they have voices and room for, samplers
+   given new samples while they play them, and metronomes following a
+   clock that changes tempo, stops and starts. `clocks_apart.rs` does the same for the input's
    resampler and the cushion.
 6. **End to end, without hardware**: `cargo run -p trama-io --example
    fake_gear` creates a pretend Launchpad on virtual MIDI ports (Linux and

@@ -658,6 +658,84 @@ fn samplers_never_allocate() {
     assert!(output.iter().any(|&s| s != 0.0));
 }
 
+/// Two metronomes on the clock, one with an accent, and, every other
+/// round, a third that follows no clock.
+fn metronome_patch(round: u32) -> EnginePatch {
+    let mut graph = GraphDescription::new();
+    let output = graph.add(NodeId(100), NodeKind::AudioOutput { channel: 0 });
+    for (id, accent) in [(700, true), (701, false)] {
+        let click = graph.add(
+            NodeId(id),
+            NodeKind::Metronome {
+                accent,
+                clock: Some(module("clock")),
+            },
+        );
+        graph.connect(click.jack(0), output.jack(0));
+    }
+    if round.is_multiple_of(2) {
+        let alone = graph.add(
+            NodeId(702),
+            NodeKind::Metronome {
+                accent: true,
+                clock: None,
+            },
+        );
+        graph.connect(alone.jack(0), output.jack(0));
+    }
+    EnginePatch {
+        graph,
+        clocks: vec![ClockDescription {
+            id: module("clock"),
+            bpm: 300.0,
+            beats_per_bar: 4,
+            midi_to: Vec::new(),
+        }],
+        step_players: Vec::new(),
+    }
+}
+
+#[test]
+fn metronomes_never_allocate() {
+    let mut engine = Engine::new(EngineConfig::new(48_000));
+    let mut output = vec![0.0_f32; 256];
+    let mut long_output = vec![0.0_f32; 5000];
+    engine.controller.set_patch(&metronome_patch(0)).unwrap();
+    for round in 0..6_u32 {
+        for command in [
+            EngineCommand::Play {
+                clock: module("clock"),
+            },
+            EngineCommand::SetTempo {
+                clock: module("clock"),
+                bpm: 60.0 + 40.0 * f64::from(round),
+            },
+            EngineCommand::Stop {
+                clock: module("clock"),
+            },
+            EngineCommand::Play {
+                clock: module("clock"),
+            },
+        ] {
+            engine.controller.send(command).unwrap();
+        }
+        engine
+            .controller
+            .set_patch(&metronome_patch(round))
+            .unwrap();
+        let processor = &mut engine.processor;
+        assert_no_alloc(|| {
+            for _ in 0..200 {
+                processor.process(&[], 0, &mut output, 1, Instant::now());
+            }
+            processor.process(&[], 0, &mut long_output, 1, Instant::now());
+        });
+        while engine.controller.next_event().is_some() {}
+    }
+    assert!(output.iter().all(|s| s.is_finite()));
+    assert!(long_output.iter().any(|&s| s != 0.0));
+}
+
 /// A stereo recorder between the inputs and the outputs, and, every other
 /// round, a mono one listening to the first input, which then leaves.
 fn recorder_patch(round: u32) -> EnginePatch {

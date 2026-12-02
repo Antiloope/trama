@@ -9,8 +9,8 @@ threads and crates. The reasons behind the main choices are in
 
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
-do one job (a clock, a step sequencer, a gain, a looper, a keyboard, a
-synth, a sampler, a recorder), and connections between them. The example sequencer project in `examples/` is one: an
+do one job (a clock, a step sequencer, a metronome, a gain, a looper, a
+keyboard, a synth, a sampler, a recorder), and connections between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
 the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
@@ -172,8 +172,8 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does. What each control shows |
-| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does; a metronome's accent and whether its light is flashing. What each control shows |
+| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape, each metronome's click and the beat it was on |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
 The core is the single source of truth for the patch and for every
@@ -221,6 +221,7 @@ Trama's modules:
 |----------------|-------------------------------------------------------|---------------------------------|-------------|
 | clock          | `play`, `tempo_up`, `tempo_down`, `tempo` (BPM)       | `clock`; lights of `play`, `tempo_up`, `tempo_down` | a clock |
 | step sequencer | `grid` (rows × steps), `clear`, `octave_up`, `octave_down`, `pitch_bend`, `modulation`, `clock` | `notes`; lights of `grid`, `clear`, `octave_up`, `octave_down` | a step player |
+| metronome      | `clock`                                               | `out` (audio); light of `beat`  | a metronome node |
 | gain           | `in` (audio), `level` (dB), `mute`                    | `out` (audio); light of `mute`  | a gain node |
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
 | keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
@@ -231,6 +232,14 @@ Trama's modules:
 A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
 channel. Any number of sequencers can play at once, each on its own
 channel and to its own devices.
+
+A metronome follows a clock, like a sequencer, and makes the clock heard
+and seen: it clicks on every beat of the clock connected to its `clock`
+input, out of `out`, and its `beat` light flashes with the click. Its one
+setting is whether it accents: the first beat of each bar is then higher and
+louder, and its light is green where the others are white. It is dim
+between beats. A metronome with no clock connected is silent, and any
+number of them can follow the clock. Its volume is a gain's, downstream.
 
 A keyboard plays the keys that reach it on its MIDI channel, its one
 setting, the moment they are pressed and released: nothing waits for the
@@ -393,7 +402,9 @@ Trama plays:
 - a synth in both, by node id, keeps its voices, and every setting glides
   from where it was to where it goes;
 - a sampler in both, by node id, keeps its samples and its voices;
-- a recorder in both, by node id, keeps its tape, so a take goes on.
+- a recorder in both, by node id, keeps its tape, so a take goes on;
+- a metronome in both, by node id, keeps its click and the beat it was on,
+  so a swap neither repeats nor loses a beat.
 
 ## The audio graph
 
@@ -405,7 +416,8 @@ them:
   channel of its output (`AudioOutput`), a gain (`Gain`), a looper
   (`Looper`), whose jacks are its tracks' channels, a synth (`Synth`), with
   one output jack, a sampler (`Sampler`), with two, left and right, a
-  recorder (`Recorder`), with an input and an output jack per channel;
+  recorder (`Recorder`), with an input and an output jack per channel, a
+  metronome (`Metronome`), with one output jack and the clock it follows;
 - **cables**: from an output jack of a node to an input jack of another.
   Every cable carries one channel, so stereo is two cables. An output jack
   can feed any number of cables, cables that reach the same input jack are
@@ -413,7 +425,8 @@ them:
 
 The core writes it from the audio connections: each gain module is a gain
 node, each looper a looper node, each synth a synth node, each sampler a
-sampler node, each recorder a recorder node, and each channel of the sound
+sampler node, each recorder a recorder node, each metronome a metronome
+node, and each channel of the sound
 card in use an input or output node.
 The description is plain data and knows nothing about who wrote it. The
 engine's controller checks it and **prepares** it off the audio thread:
@@ -514,11 +527,13 @@ come back to it without crossing the core:
 A sound played along with what the speakers play reaches the engine
 later: the time the output takes to be heard, the time the input takes to
 arrive, and the cushion between them. The sound card adapter adds up what
-the system reports for each and what waits in the cushion, smoothed over a
-second or so, and the server hands that round trip to the engine
-(`SetLatency`), plus its `--latency-trim`. A looper starts and ends every
-recording that much later than the bar, so the loop holds what was played
-on the beat.
+the system reports for each and what waits in the cushion. It measures once
+the cushion has filled, takes the mean of the first fifty blocks, which are
+taken before the system has settled, and reports it from then on, smoothed
+over as many blocks. The server hands that round trip to the engine
+(`SetLatency`), plus its `--latency-trim`, and logs it once. A looper starts
+and ends every recording that much later than the bar, so the loop holds
+what was played on the beat.
 
 ## The synth
 
@@ -613,6 +628,30 @@ sample the first time a pad holds it and convert it to the engine's sample
 rate with rubato's sinc resampler, and the project thread gives each
 sampler its pads whenever what they hold, or the patch, changes.
 
+## The metronome
+
+A metronome module's engine half is a node of the audio graph that follows
+a clock, as a looper does. It never waits for the clock to tell it a pulse
+has come: every block it takes where its clock is (the pulses since it
+started, with the fraction under way, and how many pulses a sample is) and
+finds the samples where a beat of 24 pulses begins. The click starts on
+that sample.
+
+- **The click** is a sine of 1000 Hz that dies away in about a tenth of a
+  second, starting at zero so it never pops. An accented first beat is
+  1500 Hz and louder. It is made of `trama-dsp`'s oscillator and
+  arithmetic, so it sounds the same everywhere, at any block size.
+- **No beat is repeated or lost.** The node remembers the last beat it
+  clicked on. A clock that went back to its start, stopped and played
+  again, begins a new count; a stopped clock makes the node silent.
+- **The light.** At each beat the node reports `EngineEvent::Beat`, with
+  whether it is the first of a bar, and 80 ms later `EngineEvent::BeatEnded`;
+  the core's half of the module turns the first into a lit `beat` light
+  and the second, or a stopped clock, into a dim one. Reports reach the
+  core when the project thread reads them, so the light follows the click
+  by a few milliseconds and, on a device, by what the device adds; it
+  shows the beat, and the click keeps the time.
+
 ## Recording
 
 A recorder module's engine half is a node of the audio graph that sends
@@ -698,10 +737,13 @@ the devices. Elsewhere only the input of the output device itself does.
 PipeWire also offers each output as an input that records what plays on
 it; Trama leaves those out, so it never records itself.
 
-The input opens with every channel the device offers and the output's
-block size. `--block-size` asks the system for smaller blocks, which
-shortens the delay between input and output. On the output's clock it
-opens at the output's sample rate, and the cushion is all there is.
+The input opens with every channel the device offers and the block size
+of the output it starts with. The block size is a setting of the computer
+(256 frames unless it says otherwise), and smaller blocks shorten the delay
+between input and output. The server asks the system for them, and if the
+sound card will not open with that size it opens with the system's choice
+and warns in its status. On the output's clock the input opens at the
+output's sample rate, and the cushion is all there is.
 
 ### An input on a clock of its own
 
@@ -753,7 +795,7 @@ under way included, so a clock keeps its place in the bar.
 
 - **Everything on the beat is decided inside the engine**, in samples: the
   MIDI clock, step starts, note ons and note offs, on devices and on
-  synths, and when loops start, stop and record.
+  synths, the clicks of metronomes, and when loops start, stop and record.
 - **Engine commands take effect at the start of the next block.**
 - **MIDI to hardware**: the engine writes time-stamped MIDI into its own
   queue, each message naming the device it is for, and the synth outputs
@@ -922,10 +964,18 @@ project, as it was left, whose folder is `scratch/` in the user data folder
 `~/Library/Application Support/trama` on macOS), laid out like a project's.
 The server opens the sound card and the devices the open project uses
 (see "Projects"). Without a sound card it runs all the same, and its
-status warns that nothing plays. Two options of the server say how this
-computer runs the sound card, whatever project is open: `--block-size`
-asks for blocks of that many frames instead of the system's choice, and
-`--latency-trim` adds milliseconds to the round trip (see "Latency").
+status warns that nothing plays. How this computer runs the sound card,
+whatever project is open, is not in the project. The block size is a
+setting of the computer, kept in `settings.yaml` in the user data folder
+(`version: 1`, then `block_size`, from 16 to 8192 frames, 256 without the
+file or the setting), which the server reads when it starts and the page
+changes while it runs. `--block-size` takes its place for as long as that
+server runs, and `--latency-trim` adds milliseconds to the round trip (see
+"Latency"). A file that cannot be read is reported and the defaults apply.
+Another block size is another engine: the server opens what is open again
+with the sound card, as it does for another sound card, and refuses with
+409 when that would lose unsaved changes, unless the request says to
+discard them. It keeps the setting once that has worked.
 
 ```
   ┌──────────────────────────────────────────┐
@@ -988,9 +1038,11 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/load`     | open the project in a `folder`; 409 if what is open would lose changes, unless `discard` |
 | `POST /api/unload`   | go back to an empty scratch project; 409 like `load`            |
 | `POST /api/autosave` | turn autosave `on` or off                                       |
-| `GET /api/devices`   | the project's devices, connected or missing, and the others there are |
+| `GET /api/devices`   | the project's devices, connected or missing, and the others there are, each with its `group` (the gear it belongs to), its `part` of it, and whether it is `system` plumbing; those of one group come together, system ones last |
 | `POST /api/use`      | add a `device` to the project, as `gear.yaml` describes one, called `name` |
 | `POST /api/replace`  | use, as device `name`, the one the system calls `with`, of the same kind |
+| `GET /api/settings`  | the settings of this computer: the `block_size` now, and the `block_sizes` offered (64, 128, 256, 512, 1024 frames) |
+| `POST /api/settings` | set the `block_size`, one of those offered, and keep it; 400 for any other, 409 like `load` when it would lose changes, unless `discard` |
 | `POST /api/layout`   | where the box of the device or module `name` sits on the web page's canvas, `x` and `y` |
 | `GET /api/folders`   | the folders in `?path=`, an absolute path, hidden ones left out, marking those that hold a project; without `path`, in the folder that holds the open project, or the home folder |
 | `GET /api/changes`   | a WebSocket of changes                                          |
@@ -1051,11 +1103,31 @@ from framing it.
   without a place goes in a column: devices that send, then modules by
   how far they are from them, then devices that receive.
 - Dragging from what produces to what receives connects them; dragging
-  across a grid's pads marks a zone. The form to add a module comes from
+  across a grid's pads marks a zone, and dragging the bare background
+  scrolls the canvas. A folded group of audio ports, or the rows picked
+  with Shift+click, is one end that brings many points, and the page makes
+  one `POST /api/connect` for each cable: many outputs to many inputs go
+  in order, one output feeds every input, and many outputs dropped on one
+  input go on from it, round the channels of the sound card or to the
+  next inputs of its kind in a module. The form to add a module comes from
   `GET /api/kinds`, and folders to open and save projects from
   `GET /api/folders`.
+- The form to add a device lists what `GET /api/devices` says is there,
+  with the ports and sound card devices of one piece of gear under one
+  heading, in a list that scrolls above the name and the buttons. The
+  system's plumbing (Trama's own MIDI ports, the MIDI loopback, the sound
+  card's default and unnamed devices) is left out until "Show all" asks for
+  it. `trama-io` decides what belongs together and what is plumbing, from
+  the names alone: the client of an ALSA port, the words that a card's
+  outputs and inputs share.
 - Warnings are in the status, not in the changes, so the page asks for the
   status again when the patch or the devices change.
+- Settings, in the top bar, open a dialog with the settings of this computer
+  from `GET /api/settings`. Its block size is a choice among those the
+  server offers, and applying it is a `POST /api/settings`; the page
+  explains that the project opens again with the sound card, and asks what
+  to do with unsaved changes the way it does when a project is opened over
+  them. The top bar shows the block size the sound card runs with.
 
 **One server at a time.** The server holds `server.lock` in the user data
 folder locked, with its port written in it. A second server finds it

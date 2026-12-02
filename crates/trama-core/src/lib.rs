@@ -47,6 +47,7 @@ use modules::clock::Clock;
 use modules::gain::Gain;
 use modules::keyboard::Keyboard;
 use modules::looper::Looper;
+use modules::metronome::Metronome;
 use modules::recorder::Recorder;
 use modules::sampler::{Region, Sampler};
 use modules::step_sequencer::StepSequencer;
@@ -224,6 +225,7 @@ impl Core {
             ModuleState::Recorder(settings) => {
                 Box::new(Recorder::new(id, node, settings).map_err(invalid)?)
             }
+            ModuleState::Metronome(settings) => Box::new(Metronome::new(node, settings)),
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -361,7 +363,7 @@ impl Core {
         let slot = self.slot(id)?;
         matches!(
             slot.module.engine_half(),
-            EngineHalf::Node(_) | EngineHalf::Looper { .. }
+            EngineHalf::Node(_) | EngineHalf::Looper { .. } | EngineHalf::Metronome { .. }
         )
         .then_some(slot.node)
     }
@@ -688,7 +690,9 @@ impl Core {
             EngineEvent::StepStarted { player, .. } => vec![player],
             EngineEvent::Track { node, .. }
             | EngineEvent::Clip { node, .. }
-            | EngineEvent::Take { node, .. } => self
+            | EngineEvent::Take { node, .. }
+            | EngineEvent::Beat { node, .. }
+            | EngineEvent::BeatEnded { node, .. } => self
                 .modules
                 .iter()
                 .filter(|s| s.node == node)
@@ -1149,6 +1153,12 @@ impl Core {
                             clock,
                         },
                     );
+                }
+                EngineHalf::Metronome { accent } => {
+                    let clock = self.clock_of(slot.id);
+                    patch
+                        .graph
+                        .add(slot.node, NodeKind::Metronome { accent, clock });
                 }
             }
         }

@@ -51,6 +51,7 @@ mod clips;
 mod error;
 mod graph;
 mod looper;
+mod metronome;
 mod patch;
 mod processor;
 mod recorder;

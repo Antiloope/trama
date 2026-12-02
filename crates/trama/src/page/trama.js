@@ -43,6 +43,7 @@
     zone: null,
     learning: null,
     unfolded: new Set(),
+    picked: { sends: [], receives: [] }, // rows chosen with Shift, in the order they were chosen
     typed: new Map(), // device -> points typed for a MIDI controller
     arranged: new Map(), // where unplaced boxes go
     live: false,
@@ -123,6 +124,7 @@
     for (const change of status.state) state(change);
     V.selected = null;
     V.zone = null;
+    V.picked = { sends: [], receives: [] };
     V.arranged = new Map();
     render();
     Promise.all([...S.modules.keys()].map(fetchPorts)).then(() => {
@@ -495,7 +497,7 @@
     $('#play').textContent = clock.playing ? '■ Stop' : '▶ Play';
     if (document.activeElement !== $('#bpm')) $('#bpm').value = clock.bpm;
     const card = S.card;
-    $('#card').textContent = card ? `${card.name} · ${card.sample_rate / 1000} kHz · out ${card.channels}${card.input ? ` · in ${card.input.channels}` : ''}` : 'no sound card: nothing plays';
+    $('#card').textContent = card ? `${card.name} · ${card.sample_rate / 1000} kHz${card.block_size ? ` · ${card.block_size} frames` : ''} · out ${card.channels}${card.input ? ` · in ${card.input.channels}` : ''}` : 'no sound card: nothing plays';
     const warnings = $('#warnings');
     warnings.hidden = S.warnings.length === 0;
     warnings.textContent = `⚠ ${S.warnings.length} warning${S.warnings.length === 1 ? '' : 's'}`;
@@ -518,6 +520,7 @@
   }
 
   const selectedPoint = () => (V.selected && V.selected.point) || null;
+  const pickedClass = (point, side) => (V.picked[side].includes(point) ? ' picked' : '');
 
   function inputRow(module, port, lights) {
     const point = `${module.name}.${port.name}`;
@@ -528,21 +531,23 @@
     if (!port.several) tags.push('one');
     if (lights.has(port.name)) tags.push('light');
     const needsClock = port.kind === 'clock' && !S.connections.some((c) => c.to.text === point);
-    const classes = ['row', 'in', selectedPoint() === point ? 'on' : '', V.learning && V.learning.to === point ? 'learning' : ''].join(' ');
+    const classes = ['row', 'in', selectedPoint() === point ? 'on' : '', V.learning && V.learning.to === point ? 'learning' : '', pickedClass(point, 'receives')].join(' ');
     return `<div class="${classes}" data-receives="${esc(point)}"><i class="dot${needsClock ? ' need' : ''}" data-anchor="in:${esc(point)}" style="--kind:${KIND[port.kind]}"></i>`
       + `<span class="name">${esc(port.name)}</span>${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}`
       + (needsClock ? '<span class="need">needs a clock: does not play</span>' : '') + '</div>';
   }
   function outputRow(module, port) {
     const point = `${module.name}.${port.name}`;
-    return `<div class="row out ${selectedPoint() === point ? 'on' : ''}" data-sends="${esc(point)}"><span class="tag">${esc(port.kind)}</span><span class="name">${esc(port.name)}</span><i class="dot" data-anchor="out:${esc(point)}" style="--kind:${KIND[port.kind]}"></i></div>`;
+    return `<div class="row out ${selectedPoint() === point ? 'on' : ''}${pickedClass(point, 'sends')}" data-sends="${esc(point)}"><span class="tag">${esc(port.kind)}</span><span class="name">${esc(port.name)}</span><i class="dot" data-anchor="out:${esc(point)}" style="--kind:${KIND[port.kind]}"></i></div>`;
   }
   function groupRows(module, group, ports, side, lights) {
     const key = `${module.name}:${group}`;
     const open = V.unfolded.has(key);
     const anchor = open ? '' : `data-anchor="group-${side === 'inputs' ? 'in' : 'out'}:${esc(key)}"`;
     const dot = `<i class="dot ${open ? 'folded' : ''}" ${anchor} style="--kind:${KIND[ports[0].kind]}"></i>`;
-    const head = `<div class="row ${side === 'inputs' ? 'in' : 'out'}" data-fold="${esc(key)}">${side === 'inputs' ? dot : ''}<span class="name">${open ? '▾' : '▸'} ${esc(group)}</span><span class="tag">×${ports.length}</span>${side === 'outputs' ? dot : ''}</div>`;
+    // A folded group of audio is one end for a cable that carries all of it.
+    const whole = !open && ports[0].kind === 'audio' ? ` data-group-${side === 'inputs' ? 'receives' : 'sends'}="${esc(key)}"` : '';
+    const head = `<div class="row ${side === 'inputs' ? 'in' : 'out'}" data-fold="${esc(key)}"${whole}>${side === 'inputs' ? dot : ''}<span class="name">${open ? '▾' : '▸'} ${esc(group)}</span><span class="tag">×${ports.length}</span>${side === 'outputs' ? dot : ''}</div>`;
     return head + (open ? ports.map((p) => (side === 'inputs' ? inputRow(module, p, lights) : outputRow(module, p))).join('') : '');
   }
 
@@ -616,7 +621,7 @@
     const place = placeOf(device.name);
     const colours = device.offers && device.offers.pads ? zoneColours(device) : new Map();
     const audio = device.kind === 'audio-input';
-    const sourceRow = (text, pending) => `<div class="row out ${selectedPoint() === text ? 'on' : ''}${pending ? ' pending' : ''}" data-sends="${esc(text)}">`
+    const sourceRow = (text, pending) => `<div class="row out ${selectedPoint() === text ? 'on' : ''}${pending ? ' pending' : ''}${pickedClass(text, 'sends')}" data-sends="${esc(text)}">`
       + (colours.get(text) ? `<span class="swatch" style="background:${colours.get(text)}"></span>` : '')
       + `<span class="name">${esc(partOf(text))}</span>${pending ? '<span class="tag">new: drag me</span>' : ''}`
       + `<i class="dot" data-anchor="device:${esc(text)}" style="--kind:${audio ? KIND.audio : KIND.control}"></i></div>`;
@@ -625,7 +630,7 @@
     if (zone && !sources.some(([text]) => text === zone)) rows += sourceRow(zone, true);
     for (const text of sinks) {
       const kind = device.kind === 'audio-output' ? 'audio' : 'notes';
-      rows += `<div class="row in ${selectedPoint() === text ? 'on' : ''}" data-receives="${esc(text)}"><i class="dot" data-anchor="sink:${esc(text)}" style="--kind:${KIND[kind]}"></i>`
+      rows += `<div class="row in ${selectedPoint() === text ? 'on' : ''}${pickedClass(text, 'receives')}" data-receives="${esc(text)}"><i class="dot" data-anchor="sink:${esc(text)}" style="--kind:${KIND[kind]}"></i>`
         + `<span class="name">${esc(partOf(text))}</span><span class="tag">${kind === 'audio' ? 'audio' : 'notes, clock'}</span></div>`;
     }
     let chips = '';
@@ -701,9 +706,15 @@
     return null;
   }
 
+  function showSide(shown) {
+    side.hidden = !shown;
+    $('#patch').classList.toggle('bare', !shown);
+  }
+
   function renderSide() {
     const s = V.selected;
     let html = '';
+    showSide(true);
     if (V.learning) {
       const L = V.learning;
       html = `<h3>Learning ${esc(L.to)}</h3><div class="sub">Waiting <b id="learn-left">${L.left}</b> s for a control of the project to move.</div>`
@@ -714,16 +725,8 @@
       return;
     }
     if (!s) {
-      html = `<h3>${esc(S.project.folder ? S.project.folder.split('/').pop() : 'Scratch project')}</h3><div class="sub mono">${esc(S.project.folder || 'scratch/ in the user data folder')}</div>`
-        + table([['modules', S.modules.size], ['devices', deviceList().length], ['connections', S.connections.length], ['autosave', S.project.autosave ? 'on' : 'off'], ['unsaved changes', S.project.unsaved ? 'yes' : 'no']])
-        + (S.warnings.length ? `<h4>Warnings</h4>${S.warnings.map((w) => `<div class="warning">${esc(w)}</div>`).join('')}` : '')
-        + '<div class="note"><b>How to use it</b><ul>'
-        + '<li>Drag a box by its title to move it.</li>'
-        + '<li>Drag from a row with ● on its right (what produces) to a row with ● on its left (what receives) to connect them, or the other way round.</li>'
-        + '<li>On a grid, drag across its pads to mark a zone, or click one pad.</li>'
-        + '<li>Click a cable, a row or a title to see it. An input of a module can <b>learn</b> the next control that moves.</li>'
-        + '</ul></div>';
-      side.innerHTML = html;
+      side.innerHTML = '';
+      showSide(false);
       return;
     }
     if (s.type === 'module') html = moduleSide(s);
@@ -884,6 +887,29 @@
     }
   }
 
+  // One request for each cable, so the server refuses each on its own; the
+  // page says how many went through and why the others did not.
+  async function connectMany(pairs) {
+    const lights = $('#lights-back').checked;
+    const made = [];
+    let refused = 0;
+    let why = '';
+    for (const [from, to] of pairs) {
+      try {
+        const answer = await post('/api/connect', { from, to, lights });
+        learnConnections(answer.connections);
+        made.push(...answer.connections);
+      } catch (error) {
+        refused++;
+        why = why || error.message;
+      }
+    }
+    if (made.length) V.selected = { type: 'cable', text: made[0].text };
+    render();
+    if (refused) toast(`${made.length} connected, ${refused} refused: ${why}`, true);
+    else toast(`Connected ${made.length} cables`);
+  }
+
   async function disconnect(cable) {
     for (const c of cable.connections) {
       if (!S.connections.some((x) => x.text === c.text)) continue;
@@ -940,6 +966,99 @@
     await attempt(() => post('/api/layout', { name, x: Math.round(place.x), y: Math.round(place.y) }));
   }
 
+  // ---------- cables in bundles ----------
+
+  const ENDS = '[data-sends], [data-receives], [data-group-sends], [data-group-receives]';
+
+  // What a row or a folded group of ports stands for.
+  function endOf(element) {
+    const d = element.dataset;
+    if (d.sends) return { side: 'sends', point: d.sends };
+    if (d.receives) return { side: 'receives', point: d.receives };
+    if (d.groupSends) return { side: 'sends', group: d.groupSends };
+    return { side: 'receives', group: d.groupReceives };
+  }
+
+  function groupPoints(key, side) {
+    const cut = key.lastIndexOf(':');
+    const module = key.slice(0, cut);
+    const group = key.slice(cut + 1);
+    const found = S.modules.get(module);
+    if (!found || !found.ports) return [];
+    const list = side === 'sends' ? 'outputs' : 'inputs';
+    return found.ports[list].filter((p) => groupOf(module, p, list) === group).map((p) => `${module}.${p.name}`);
+  }
+
+  // The points an end brings to a cable: all of a folded group, or every
+  // row chosen with Shift when this row is one of them.
+  function reach(end) {
+    if (end.group) return { points: groupPoints(end.group, end.side), many: true };
+    const picked = V.picked[end.side];
+    if (picked.length > 1 && picked.includes(end.point)) return { points: [...picked], many: true };
+    return { points: [end.point], many: false };
+  }
+
+  function pick(end, element) {
+    const list = V.picked[end.side];
+    const at = list.indexOf(end.point);
+    if (at >= 0) list.splice(at, 1);
+    else list.push(end.point);
+    element.classList.toggle('picked', at < 0);
+  }
+
+  function clearPicks() {
+    V.picked = { sends: [], receives: [] };
+    for (const element of $$('.picked', world)) element.classList.remove('picked');
+  }
+
+  // Where a run of cables goes on from an input: the inputs of its kind
+  // that follow in its module, or the channels of the sound card, which
+  // come round to the first after the last.
+  function inputsFrom(point) {
+    const owner = ownerOf(point);
+    if (isDevice(owner)) {
+      const device = deviceInfo(owner);
+      const channels = device && device.kind === 'audio-output' ? (device.offers && device.offers.channels) || 0 : 0;
+      const list = Array.from({ length: channels }, (_, i) => `${owner}.${i + 1}`);
+      return list.includes(point) ? { list, wrap: true } : { list: [point], wrap: false };
+    }
+    const port = portOf(owner, partOf(point), 'inputs');
+    if (!port) return { list: [point], wrap: false };
+    const same = S.modules.get(owner).ports.inputs.filter((p) => p.kind === port.kind);
+    return { list: same.map((p) => `${owner}.${p.name}`), wrap: false };
+  }
+
+  // Many outputs to many inputs go in order; one output feeds every input;
+  // many outputs to one input go on from it, so a stereo pair dropped on
+  // the sound card's first channel lands on left and right.
+  function pairsOf(outs, ins) {
+    if (!outs.many) return ins.points.map((to) => [outs.points[0], to]);
+    if (ins.many) return outs.points.slice(0, ins.points.length).map((from, i) => [from, ins.points[i]]);
+    const { list, wrap } = inputsFrom(ins.points[0]);
+    const start = list.indexOf(ins.points[0]);
+    const pairs = [];
+    outs.points.forEach((from, i) => {
+      const at = wrap ? (start + i) % list.length : start + i;
+      if (at < list.length) pairs.push([from, list[at]]);
+    });
+    return pairs;
+  }
+
+  function drop(origin, target) {
+    const [outs, ins] = origin.side === 'sends' ? [reach(origin), reach(target)] : [reach(target), reach(origin)];
+    const pairs = pairsOf(outs, ins);
+    if (outs.many || ins.many) clearPicks();
+    if (pairs.length === 1) connect(pairs[0][0], pairs[0][1]);
+    else if (pairs.length) connectMany(pairs);
+    else toast('Nothing to connect there', true);
+  }
+
+  function toggleFold(key) {
+    if (V.unfolded.has(key)) V.unfolded.delete(key);
+    else V.unfolded.add(key);
+    render();
+  }
+
   // ---------- pointer: boxes, cables, pads ----------
 
   let drag = null;
@@ -969,17 +1088,22 @@
       drag = { type: 'box', name, x0: event.clientX, y0: event.clientY, ox: place.x, oy: place.y, moved: false, element: head.parentElement };
       return;
     }
-    const end = t.closest('[data-sends], [data-receives]');
-    if (end) {
+    const element = t.closest(ENDS);
+    if (element) {
       event.preventDefault();
-      const dot = end.querySelector('[data-anchor]');
+      const end = endOf(element);
+      if (event.shiftKey && end.point) {
+        pick(end, element);
+        return;
+      }
+      const dot = element.querySelector('[data-anchor]');
       const from = dot ? anchors().get(dot.dataset.anchor) : null;
-      const r = end.getBoundingClientRect();
+      const r = element.getBoundingClientRect();
       const origin = world.getBoundingClientRect();
       drag = {
         type: 'wire',
-        sends: end.dataset.sends || null,
-        receives: end.dataset.receives || null,
+        end,
+        count: reach(end).points.length,
         from: from || { x: r.left + r.width / 2 - origin.left, y: r.top + r.height / 2 - origin.top },
         x0: event.clientX,
         y0: event.clientY,
@@ -988,9 +1112,31 @@
     }
   });
 
+  stage.addEventListener('pointerdown', (event) => {
+    if (drag || event.button !== 0) return;
+    const t = event.target;
+    if (t !== stage && t !== world && t !== wires && t !== boxes) return;
+    // The scrollbars belong to the stage too: leave them to the browser.
+    const area = stage.getBoundingClientRect();
+    if (event.clientX >= area.left + stage.clientWidth || event.clientY >= area.top + stage.clientHeight) return;
+    event.preventDefault();
+    drag = { type: 'pan', x0: event.clientX, y0: event.clientY, left: stage.scrollLeft, top: stage.scrollTop, moved: false };
+  });
+
   window.addEventListener('pointermove', (event) => {
     if (!drag) return;
-    if (drag.type === 'box') {
+    if (drag.type === 'pan') {
+      const dx = event.clientX - drag.x0;
+      const dy = event.clientY - drag.y0;
+      if (Math.abs(dx) + Math.abs(dy) > 3) {
+        drag.moved = true;
+        stage.classList.add('panning');
+      }
+      if (drag.moved) {
+        stage.scrollLeft = drag.left - dx;
+        stage.scrollTop = drag.top - dy;
+      }
+    } else if (drag.type === 'box') {
       const dx = event.clientX - drag.x0;
       const dy = event.clientY - drag.y0;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
@@ -1003,8 +1149,9 @@
       if (Math.abs(event.clientX - drag.x0) + Math.abs(event.clientY - drag.y0) > 5) drag.moved = true;
       if (drag.moved) {
         const q = local(event);
-        const points = drag.sends ? curve(drag.from, q) : curve(q, drag.from);
-        drawing.innerHTML = `<path d="${pathOf(points)}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4"/>`;
+        const points = drag.end.side === 'sends' ? curve(drag.from, q) : curve(q, drag.from);
+        drawing.innerHTML = `<path d="${pathOf(points)}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4"/>`
+          + (drag.count > 1 ? `<text x="${q.x + 12}" y="${q.y - 8}" fill="currentColor" font-size="12" font-weight="600">×${drag.count}</text>` : '');
       }
     } else if (drag.type === 'zone') {
       const element = document.elementFromPoint(event.clientX, event.clientY);
@@ -1024,7 +1171,9 @@
     const d = drag;
     drag = null;
     drawing.innerHTML = '';
-    swallow = true;
+    stage.classList.remove('panning');
+    // A click on the bare background still deselects; a pan must not.
+    swallow = d.type !== 'pan' || d.moved;
     setTimeout(() => { swallow = false; }, 0);
     if (d.type === 'box') {
       if (d.moved) savePlace(d.name);
@@ -1035,8 +1184,8 @@
     } else if (d.type === 'wire') {
       if (d.moved) {
         const element = document.elementFromPoint(event.clientX, event.clientY);
-        const other = element && element.closest(d.sends ? '[data-receives]' : '[data-sends]');
-        if (other) connect(d.sends || other.dataset.sends, d.receives || other.dataset.receives);
+        const other = element && element.closest(d.end.side === 'sends' ? '[data-receives], [data-group-receives]' : '[data-sends], [data-group-sends]');
+        if (other) drop(d.end, endOf(other));
         else {
           const fold = element && element.closest('[data-fold]');
           if (fold) {
@@ -1045,7 +1194,8 @@
             render();
           }
         }
-      } else clicked(d.sends, d.receives);
+      } else if (d.end.group) toggleFold(d.end.group);
+      else clicked(d.end.side === 'sends' ? d.end.point : null, d.end.side === 'receives' ? d.end.point : null);
     } else if (d.type === 'zone') {
       V.selected = { type: 'point', point: zoneText() };
       render();
@@ -1071,22 +1221,22 @@
     }
     const fold = event.target.closest('[data-fold]');
     if (fold) {
-      const key = fold.dataset.fold;
-      if (V.unfolded.has(key)) V.unfolded.delete(key);
-      else V.unfolded.add(key);
-      render();
+      toggleFold(fold.dataset.fold);
       return;
     }
     if (event.target === world || event.target === wires) {
       V.selected = null;
       V.zone = null;
+      clearPicks();
       render();
     }
   });
   stage.addEventListener('click', (event) => {
+    if (swallow) return;
     if (event.target === stage) {
       V.selected = null;
       V.zone = null;
+      clearPicks();
       render();
     }
   });
@@ -1182,12 +1332,23 @@
     if (event.target === modal || event.target.dataset.cancel !== undefined) closeDialog();
   });
   document.addEventListener('keydown', (event) => {
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      const typing = event.target.closest && event.target.closest('input, select, textarea, [contenteditable]');
+      const s = V.selected;
+      if (typing || !modal.hidden || !s || s.type !== 'cable') return;
+      const cable = cableOf(s.text);
+      if (!cable) return;
+      event.preventDefault();
+      disconnect(cable);
+      return;
+    }
     if (event.key !== 'Escape') return;
     if (!modal.hidden) closeDialog();
     else if (V.learning) V.learning.abort.abort();
     else {
       V.selected = null;
       V.zone = null;
+      clearPicks();
       render();
     }
   });
@@ -1310,16 +1471,16 @@
     const presetsOf = (kind) => presets.filter((p) => p.kind === kind.kind);
     const show = (kind) => {
       const own = presetsOf(kind);
-      $('#settings').innerHTML = fields(kind);
+      $('#module-settings').innerHTML = fields(kind);
       $('#preset-field').hidden = own.length === 0;
       $('#preset').innerHTML = '<option value="">none: the settings below</option>' + own.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}${p.factory ? ' (Trama\'s)' : ''}</option>`).join('');
-      $('#settings').hidden = false;
+      $('#module-settings').hidden = false;
     };
     openDialog('<h3>Add a module</h3><form id="add"><div class="two">'
       + `<div class="field"><label for="kind">kind</label><select id="kind">${kinds.map((k) => `<option>${esc(k.kind)}</option>`).join('')}</select></div>`
       + `<div class="field"><label for="module-name">name</label><input id="module-name" spellcheck="false" value="${esc(free(kinds[0].kind.split('-').pop()))}"></div></div>`
       + '<div class="field" id="preset-field"><label for="preset">from a preset</label><select id="preset"></select></div>'
-      + '<div id="settings" class="two"></div>'
+      + '<div id="module-settings" class="two"></div>'
       + '<p class="hint">Nothing is connected to it: a module that follows a tempo needs a clock connected to play.</p>'
       + '<div class="actions"><button type="button" data-cancel>Cancel</button><button class="primary" type="submit">Add</button></div></form>');
     const kindOf = () => kinds.find((k) => k.kind === $('#kind').value);
@@ -1328,7 +1489,7 @@
       show(kindOf());
       $('#module-name').value = free(kindOf().kind.split('-').pop());
     });
-    $('#preset').addEventListener('change', () => { $('#settings').hidden = Boolean($('#preset').value); });
+    $('#preset').addEventListener('change', () => { $('#module-settings').hidden = Boolean($('#preset').value); });
     $('#add').addEventListener('submit', async (event) => {
       event.preventDefault();
       const kind = kindOf();
@@ -1374,18 +1535,60 @@
       for (let i = 2; S.modules.has(name) || isDevice(name); i++) name = `${b}-${i}`;
       return name;
     };
-    openDialog(`<h3>Add a device</h3><p class="hint">Plugged in, and not in the project.</p><form id="use">${others.map((o, i) => `<label class="option"><input type="radio" name="other" value="${i}" ${i === 0 ? 'checked' : ''}><span style="flex:1">${esc(o.name)}</span><span class="tag">${esc(o.kind)}${o.model ? ` · ${esc(o.model)}` : ''}</span></label>`).join('')}`
-      + `<div class="field"><label for="device-name">name in the project</label><input id="device-name" spellcheck="false" value="${esc(SOUND_CARD.includes(base[others[0].kind]) ? base[others[0].kind] : free(base[others[0].kind] || 'device'))}"></div>`
+    const nameFor = (kind) => {
+      const b = base[kind] || 'device';
+      return SOUND_CARD.includes(b) ? b : free(b);
+    };
+    const plumbing = others.filter((o) => o.system).length;
+    let showAll = plumbing === others.length;
+    let chosen = others.findIndex((o) => showAll || !o.system);
+    const option = (o, i, label, alone) => `<label class="option${alone ? ' alone' : ''}"><input type="radio" name="other" value="${i}" ${i === chosen ? 'checked' : ''}><span style="flex:1">${esc(label)}</span>${o.system ? '<span class="tag">system</span>' : ''}<span class="tag">${esc(o.kind)}${o.model ? ` · ${esc(o.model)}` : ''}</span></label>`;
+    const choices = () => {
+      const groups = [];
+      others.forEach((o, i) => {
+        if (!showAll && o.system) return;
+        const last = groups[groups.length - 1];
+        if (last && last.name === o.group) last.items.push([o, i]);
+        else groups.push({ name: o.group, items: [[o, i]] });
+      });
+      // A device on its own is a title row. One with several ports keeps a
+      // heading, so a following device is never read as one of its ports.
+      return groups.map((g) => {
+        const [only, index] = g.items[0];
+        return g.items.length === 1 && !only.part
+          ? option(only, index, only.name, true)
+          : `<div class="gear" role="group" aria-label="${esc(g.name)}"><div class="gear-name">${esc(g.name)}</div>${g.items.map(([o, i]) => option(o, i, o.part || o.name, false)).join('')}</div>`;
+      }).join('');
+    };
+    openDialog('<h3>Add a device</h3><p class="hint">Plugged in, and not in the project.</p><form id="use"><div class="choices" id="choices"></div>'
+      + (plumbing && plumbing < others.length ? '<div class="more"><button type="button" id="show-all"></button></div>' : '')
+      + `<div class="field"><label for="device-name">name in the project</label><input id="device-name" spellcheck="false" value="${esc(nameFor(others[chosen].kind))}"></div>`
       + '<div class="actions"><button type="button" data-cancel>Cancel</button><button class="primary" type="submit">Add</button></div></form>');
-    for (const radio of $$('input[name=other]', card)) {
-      radio.addEventListener('change', () => {
-        const b = base[others[Number(radio.value)].kind] || 'device';
-        $('#device-name').value = SOUND_CARD.includes(b) ? b : free(b);
+    const list = $('#choices', card);
+    const draw = () => {
+      list.innerHTML = choices();
+      const toggle = $('#show-all', card);
+      if (toggle) toggle.textContent = showAll ? 'Hide system ports' : `Show all (${plumbing} more)`;
+    };
+    draw();
+    list.addEventListener('change', (event) => {
+      chosen = Number(event.target.value);
+      $('#device-name').value = nameFor(others[chosen].kind);
+    });
+    const toggle = $('#show-all', card);
+    if (toggle) {
+      toggle.addEventListener('click', () => {
+        showAll = !showAll;
+        if (!showAll && others[chosen].system) {
+          chosen = others.findIndex((o) => !o.system);
+          $('#device-name').value = nameFor(others[chosen].kind);
+        }
+        draw();
       });
     }
     $('#use').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const other = others[Number($('input[name=other]:checked', card).value)];
+      const other = others[chosen];
       const name = $('#device-name').value.trim();
       const device = other.kind === 'grid' ? { kind: 'grid', model: other.model, port: other.name }
         : ['gamepad', 'audio-output', 'audio-input'].includes(other.kind) ? { kind: other.kind, device: other.name }
@@ -1431,6 +1634,43 @@
     });
   }
 
+  // The settings of the computer Trama runs on.
+  async function settingsDialog() {
+    const settings = await attempt(() => get('/api/settings'));
+    if (!settings) return;
+    const sizes = settings.block_sizes.includes(settings.block_size)
+      ? settings.block_sizes
+      : [...settings.block_sizes, settings.block_size].sort((a, b) => a - b);
+    const rate = S.card ? S.card.sample_rate : null;
+    const hint = (frames) => `${rate ? `${(frames / rate * 1000).toFixed(1)} ms a block at ${rate / 1000} kHz. ` : ''}Smaller blocks shorten the delay between playing and hearing, and cost more CPU.`;
+    openDialog('<h3>Settings</h3><form id="settings-form"><h4>Sound card</h4>'
+      + '<div class="field"><label for="block-size">block size</label><select id="block-size">'
+      + sizes.map((frames) => `<option value="${frames}"${frames === settings.block_size ? ' selected' : ''}>${frames} frames${frames === settings.block_size ? ' (now)' : ''}</option>`).join('')
+      + `</select></div><p class="hint" id="block-hint">${esc(hint(settings.block_size))}</p>`
+      + '<p class="hint">A new block size opens the project again with the sound card, so the music stops. It is kept for the next time Trama runs on this computer.</p>'
+      + '<div class="actions"><button type="button" data-cancel>Close</button><button class="primary" type="submit">Apply</button></div></form>');
+    $('#block-size').addEventListener('change', (event) => { $('#block-hint').textContent = hint(Number(event.target.value)); });
+    $('#settings-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      applySettings(Number($('#block-size').value), settings.block_size, false);
+    });
+  }
+
+  async function applySettings(blockSize, now, discard) {
+    if (blockSize === now) {
+      closeDialog();
+      return;
+    }
+    try {
+      await post('/api/settings', { block_size: blockSize, discard });
+      closeDialog();
+      toast(`Blocks of ${blockSize} frames`);
+    } catch (error) {
+      if (error.unsaved) askToLeave(error.message, () => applySettings(blockSize, now, true));
+      else toast(error.message, true);
+    }
+  }
+
   // ---------- the top bar and the toolbar ----------
 
   $('#play').addEventListener('click', () => press('clock', 'play'));
@@ -1447,9 +1687,10 @@
   $('#open').addEventListener('click', () => browse('Open a project', 'open', (folder) => open(folder, false)));
   $('#close').addEventListener('click', () => close(false));
   $('#warnings').addEventListener('click', () => {
-    V.selected = null;
-    renderSide();
+    openDialog(`<h3>Warnings</h3>${S.warnings.map((w) => `<div class="warning">${esc(w)}</div>`).join('')}`
+      + '<div class="actions"><button type="button" data-cancel>Close</button></div>');
   });
+  $('#settings').addEventListener('click', settingsDialog);
   $('#add-module').addEventListener('click', addModuleDialog);
   $('#add-device').addEventListener('click', addDeviceDialog);
   $('#arrange').addEventListener('click', async () => {

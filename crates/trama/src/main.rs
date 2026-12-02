@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 use trama::api::{self, DEFAULT_PORT};
 use trama::client::Client;
 use trama::server::{AudioOptions, Server, ServerConfig};
+use trama::settings::{BLOCK_SIZE_RANGE, Settings};
 use trama::user_data::UserData;
 
 #[derive(Parser)]
@@ -37,10 +38,16 @@ struct Cli {
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
 
-    /// Frames per audio block, instead of the system's choice. Smaller
-    /// blocks shorten the delay between input and output and cost more
-    /// CPU.
-    #[arg(long, value_name = "FRAMES", value_parser = clap::value_parser!(u32).range(16..=8192))]
+    /// Frames per audio block, instead of the computer's setting (256 until
+    /// the page changes it). Smaller blocks shorten the delay between input
+    /// and output and cost more CPU.
+    #[arg(
+        long,
+        value_name = "FRAMES",
+        value_parser = clap::value_parser!(u32).range(
+            i64::from(*BLOCK_SIZE_RANGE.start())..=i64::from(*BLOCK_SIZE_RANGE.end())
+        )
+    )]
     block_size: Option<u32>,
 
     /// Milliseconds to add to the round trip between the sound card's
@@ -236,13 +243,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        None => serve(
-            cli.port,
-            AudioOptions {
-                block_size: cli.block_size,
-                latency_trim: cli.latency_trim / 1000.0,
-            },
-        ),
+        None => serve(cli.port, cli.block_size, cli.latency_trim / 1000.0),
         Some(Command::Status) => status(),
         Some(Command::Load { folder, leaving }) => commands::load(&client()?, &folder, &leaving),
         Some(Command::Unload { leaving }) => commands::unload(&client()?, &leaving),
@@ -320,12 +321,20 @@ fn parse_milliseconds(text: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("\"{text}\" is not a number of milliseconds, such as -2.5"))
 }
 
-fn serve(port: u16, audio: AudioOptions) -> anyhow::Result<()> {
+fn serve(port: u16, block_size: Option<u32>, latency_trim: f64) -> anyhow::Result<()> {
+    let user_data = UserData::find()?;
+    let settings = Settings::load(&user_data.settings()).unwrap_or_else(|reason| {
+        eprintln!("settings: {reason}; using the defaults");
+        Settings::default()
+    });
     let server = Server::start(ServerConfig {
         port,
-        user_data: UserData::find()?,
+        user_data,
         hardware: true,
-        audio,
+        audio: AudioOptions {
+            block_size: block_size.unwrap_or(settings.block_size),
+            latency_trim,
+        },
     })?;
     let status = server.status()?;
     print!("{}", api::describe(&status, server.port()));

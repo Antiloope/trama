@@ -292,6 +292,23 @@ The engine runs any number of clocks, each step player names the one it
 follows, and nothing assumes there is only one. MIDI clock to a synth is a
 connection, like notes.
 
+## A clock is heard and seen through a metronome
+
+A clock keeps time and nothing else: it has no sound and no light for its
+beats. To hear and see it, a `metronome` module follows it through its
+`clock` input, as a sequencer does, and has an audio output and a light.
+The sound and the light are not outputs of the clock because they bring
+settings the clock has no reason to have (whether the first beat of a bar
+stands out, which sound), and because a project may want none, or several,
+each connected where it is wanted: the click through a gain to the sound
+card's output, the light to a pad of a grid.
+
+The click is generated in the engine, on the exact sample of each beat, as
+the notes and the loops of the same clock are, so what is heard lines up
+with them. The light is the core's, driven by reports from the engine, as a
+sequencer's playhead is; it follows the click by the time those reports
+take, which is fine for seeing a beat and would not be for keeping one.
+
 ## Bars have four beats
 
 A clock counts bars of four beats from the pulse it starts on, and loopers
@@ -362,8 +379,33 @@ A project names its sound card in `gear.yaml`, so it opens on another
 computer and says what is missing. How that card runs best, the block size
 this computer keeps up with and the latency its converters add, belongs to
 the computer and not to the song, and a project carried elsewhere would
-bring settings that cut out there. So `--block-size` and `--latency-trim`
-are options of the server, for whatever project it opens.
+bring settings that cut out there. So the block size is a setting of the
+computer, and `--latency-trim` an option of the server, for whatever
+project it opens.
+
+## The block size is chosen on the page, kept in a file, and 256 by default
+
+Monitoring and playing live feel the block size more than anything else:
+at 48 kHz a block of 1024 frames lasts 21 ms and one of 256 lasts 5.3 ms,
+and what the system chooses is often the larger. So Trama asks for 256
+frames, small enough to play along with and with room to spare on the CPU
+of an ordinary computer, and the page offers 64, 128, 256, 512 and 1024,
+so a computer that cuts out can take more and one that keeps up can take
+less, without restarting the server or knowing a command line.
+
+The choice is kept in `settings.yaml` in the user data folder, which the
+server reads when it starts, so it belongs to the computer like the user's
+presets do, and not to a project. The server's `--block-size` is for one
+run and does not write to the file. A block size is part of the stream the
+sound card opens, so changing it opens what is open again, as another sound
+card does, with the same refusal when that would lose unsaved changes. A
+sound card that will not open with the size asked for opens with the
+system's choice and says so, so a default never leaves a computer without
+sound.
+
+The settings the page edits are one resource of the API, with the values
+the page may offer in the same answer, so the server decides which are
+valid and the page only draws them.
 
 ## Names are fixed-size
 
@@ -493,8 +535,18 @@ callback runs before the input one, and grows by a block at each underrun,
 up to four, so a system that needs more gets it and one that does not
 keeps the shortest delay. A resampled input is kept an input block and a
 quarter above the cushion, because its blocks arrive at moments that
-slide past the reads. Monitoring also feels the block size itself:
-`--block-size` asks for smaller blocks.
+slide past the reads. Monitoring also feels the block size itself, which
+is a setting of the computer.
+
+## The round trip is reported once it has settled
+
+The sound card reports the output's delay, and the input's, only as blocks
+go by: the first measures come before the system has settled, and can be
+far from the rest. The round trip is measured once the
+cushion has filled, the first fifty measures are averaged evenly, and the
+estimate is reported, and logged, from then on, smoothed over as many
+blocks. It is the figure loops are delayed by, so a log that says it too
+early would be wrong where it matters.
 
 ## Inputs stay closed and monitoring starts muted
 

@@ -15,12 +15,13 @@ use trama::api::{
     ControlRequest, DeviceInfo, DisconnectRequest, Event, GridSize, ImportRequest, LEARN_PATH,
     LoadRequest, ModuleInfo, Note, Offers, PadSample, Part, Place, Project, RemoveRequest,
     ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest, SavePresetRequest, SaveRequest,
-    Status, UnloadRequest, UsePresetRequest, UseRequest,
+    SettingsRequest, Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use trama::client::{Client, Unsaved};
-use trama::project::file::{GainEntry, ModuleEntry, SamplerEntry, SequencerEntry};
+use trama::project::file::{GainEntry, MetronomeEntry, ModuleEntry, SamplerEntry, SequencerEntry};
 use trama::project::gear::{DeviceEntry, GridEntry, SynthEntry, SystemDevice};
 use trama::server::{AudioOptions, Server, ServerConfig, StartError};
+use trama::settings::Settings;
 use trama::user_data::{Running, UserData};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
@@ -979,6 +980,44 @@ fn a_synth_from_a_preset_plays_a_sequencer_and_its_settings_are_inputs() {
 }
 
 #[test]
+fn the_block_size_is_changed_and_kept_for_this_computer() {
+    let test = start();
+    let client = Client::at(test.server.port());
+    let now = client.settings().unwrap();
+    assert_eq!(now.block_size, 256);
+    assert_eq!(now.block_sizes, [64, 128, 256, 512, 1024]);
+    assert!(!test.data.settings().exists());
+
+    client
+        .change_settings(&SettingsRequest {
+            block_size: 128,
+            discard: false,
+        })
+        .unwrap();
+    assert_eq!(client.settings().unwrap().block_size, 128);
+    assert_eq!(
+        Settings::load(&test.data.settings()).unwrap(),
+        Settings { block_size: 128 }
+    );
+
+    let refused = client
+        .change_settings(&SettingsRequest {
+            block_size: 100,
+            discard: false,
+        })
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("choose from 64, 128"),
+        "{refused}"
+    );
+    assert_eq!(client.settings().unwrap().block_size, 128);
+    assert_eq!(
+        Settings::load(&test.data.settings()).unwrap().block_size,
+        128
+    );
+}
+
+#[test]
 fn presets_are_saved_listed_and_given_to_modules() {
     let test = start();
     let client = Client::at(test.server.port());
@@ -1285,6 +1324,38 @@ fn a_module_without_a_clock_is_a_warning() {
     assert!(warned(&client));
     connect(&client, "clock.clock", "seq.clock");
     assert!(!warned(&client));
+}
+
+#[test]
+fn a_metronome_follows_the_clock_connected_to_it_and_sounds_through_a_gain() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    client
+        .add(&AddRequest {
+            name: "click".into(),
+            module: ModuleEntry::Metronome(MetronomeEntry::default()),
+        })
+        .unwrap();
+    add_gain(&client, "volume");
+    let warned = |client: &Client| {
+        client
+            .status()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w == "click has no clock connected, so it does not play")
+    };
+    assert!(warned(&client));
+    connect(&client, "clock.clock", "click.clock");
+    assert!(!warned(&client));
+    assert_eq!(
+        connect(&client, "click.out", "volume.in"),
+        ["click.out -> volume.in"]
+    );
+    connect(&client, "volume.out", "audio-out.1");
+    client.control(&press("clock", "play")).unwrap();
+    let status = client.status().unwrap();
+    assert!(status.modules.contains(&module("click", "metronome")));
 }
 
 #[test]

@@ -37,9 +37,14 @@ use super::drift::DriftControl;
 
 pub(crate) const MAX_CUSHION_BLOCKS: u32 = 4;
 
-/// How much of each new measure of the round trip goes into its estimate,
-/// which then follows changes over a second or so.
-const ROUND_TRIP_SMOOTHING: f64 = 0.02;
+/// How many measures of the round trip are averaged evenly before the
+/// estimate is reported. The first ones are taken before the system has
+/// settled, and one alone says little.
+const ROUND_TRIP_MEASURES: u32 = 50;
+
+/// How much of each new measure of the round trip goes into its estimate
+/// once it has settled, so it follows changes over as many blocks.
+const ROUND_TRIP_SMOOTHING: f64 = 1.0 / ROUND_TRIP_MEASURES as f64;
 
 /// What the two ends of the cushion share, and what it has been through,
 /// readable from any thread.
@@ -64,7 +69,7 @@ pub(crate) struct Counters {
     /// seconds.
     input_delay: AtomicU64,
     /// The bits of an `f64`: the estimate of the round trip, in seconds.
-    /// NaN until the output has read input.
+    /// NaN until it has settled.
     round_trip: AtomicU64,
 }
 
@@ -85,7 +90,8 @@ pub struct InputStats {
     /// How long after the output computes a block a sound played along
     /// with it reaches the render function: the time to be heard, plus the
     /// time back through the input and the cushion. An estimate from what
-    /// the system reports, smoothed; `None` before the first block.
+    /// the system reports, smoothed; `None` until the output has played
+    /// the input for as many blocks as it takes to settle.
     pub round_trip: Option<Duration>,
 }
 
@@ -161,6 +167,7 @@ fn build(
             filling: true,
             cushion_blocks: 1,
             round_trip: None,
+            round_trip_measures: 0,
             counters: counters.clone(),
             steering: steered_at.map(|rate| Steering {
                 clock: StreamClock::new(start, rate),
@@ -272,6 +279,8 @@ pub(crate) struct CushionReader {
     cushion_blocks: u32,
     /// The estimate of the round trip, in seconds.
     round_trip: Option<f64>,
+    /// The measures in it, up to [`ROUND_TRIP_MEASURES`].
+    round_trip_measures: u32,
     counters: Arc<Counters>,
     /// Present when the input runs on a clock of its own.
     steering: Option<Steering>,
@@ -305,21 +314,32 @@ impl CushionReader {
 
     /// Before a read: adds to the estimate of the round trip the output's
     /// latency, `output_delay` seconds, what waits in the cushion, at
-    /// `sample_rate`, and the input's latency.
+    /// `sample_rate`, and the input's latency. While the cushion fills it
+    /// holds less than it will, so nothing is measured.
+    ///
+    /// The estimate is the mean of the first [`ROUND_TRIP_MEASURES`]
+    /// measures, and is reported from then on, smoothed.
     pub(crate) fn note_round_trip(&mut self, output_delay: f64, sample_rate: f64) {
+        if self.filling {
+            return;
+        }
         let input_delay = f64::from_bits(self.counters.input_delay.load(Ordering::Relaxed));
         let measured = output_delay + input_delay + self.queued_frames() as f64 / sample_rate;
         if !measured.is_finite() {
             return;
         }
+        self.round_trip_measures = (self.round_trip_measures + 1).min(ROUND_TRIP_MEASURES);
+        let weight = (1.0 / f64::from(self.round_trip_measures)).max(ROUND_TRIP_SMOOTHING);
         let estimate = match self.round_trip {
-            Some(estimate) => estimate + (measured - estimate) * ROUND_TRIP_SMOOTHING,
+            Some(estimate) => estimate + (measured - estimate) * weight,
             None => measured,
         };
         self.round_trip = Some(estimate);
-        self.counters
-            .round_trip
-            .store(estimate.to_bits(), Ordering::Relaxed);
+        if self.round_trip_measures == ROUND_TRIP_MEASURES {
+            self.counters
+                .round_trip
+                .store(estimate.to_bits(), Ordering::Relaxed);
+        }
     }
 
     /// Fills `out`, interleaved, with the oldest input, or with silence
@@ -464,21 +484,74 @@ mod tests {
         writer.write(samples, Instant::now());
     }
 
+    /// One block of 480 frames in, one out, with the output `output_delay`
+    /// seconds from being heard: a measure is that, the input's 1 ms and
+    /// the 10 ms the block in the cushion lasts.
+    fn play_a_block(writer: &mut CushionWriter, reader: &mut CushionReader, output_delay: f64) {
+        write(writer, &frames(0, 480));
+        reader.note_round_trip(output_delay, 48_000.0);
+        read(reader, 480);
+    }
+
+    fn round_trip(counters: &Counters) -> Option<f64> {
+        counters.stats().round_trip.map(|d| d.as_secs_f64())
+    }
+
     #[test]
     fn the_round_trip_adds_both_latencies_and_the_cushion() {
         let (mut writer, mut reader, counters) = cushion(1, 1024);
-        assert_eq!(counters.stats().round_trip, None);
         writer.set_input_delay(0.001);
-        write(&mut writer, &frames(0, 480));
-        reader.note_round_trip(0.004, 48_000.0);
-        let round_trip = counters.stats().round_trip.unwrap().as_secs_f64();
-        assert!((round_trip - 0.015).abs() < 1e-9, "{round_trip}");
-        // With the cushion empty a measure is 5 ms, and the estimate moves
-        // a fiftieth of the way there.
-        read(&mut reader, 480);
-        reader.note_round_trip(0.004, 48_000.0);
-        let smoothed = counters.stats().round_trip.unwrap().as_secs_f64();
-        assert!((smoothed - 0.0148).abs() < 1e-9, "{smoothed}");
+        // The first block only fills the cushion; then 50 measures settle.
+        for _ in 0..51 {
+            play_a_block(&mut writer, &mut reader, 0.004);
+        }
+        let settled = round_trip(&counters).unwrap();
+        assert!((settled - 0.015).abs() < 1e-9, "{settled}");
+        // A measure of 11 ms moves the estimate a fiftieth of the way.
+        play_a_block(&mut writer, &mut reader, 0.0);
+        let smoothed = round_trip(&counters).unwrap();
+        assert!((smoothed - 0.01492).abs() < 1e-9, "{smoothed}");
+    }
+
+    #[test]
+    fn the_round_trip_is_reported_once_it_has_settled() {
+        let (mut writer, mut reader, counters) = cushion(1, 1024);
+        writer.set_input_delay(0.001);
+        for _ in 0..50 {
+            play_a_block(&mut writer, &mut reader, 0.004);
+        }
+        assert_eq!(round_trip(&counters), None);
+        play_a_block(&mut writer, &mut reader, 0.004);
+        assert!(round_trip(&counters).is_some());
+    }
+
+    #[test]
+    fn early_measures_weigh_as_much_as_later_ones() {
+        let (mut writer, mut reader, counters) = cushion(1, 1024);
+        writer.set_input_delay(0.001);
+        // The system reports no delay at first: 11 ms measures, then 15.
+        for _ in 0..11 {
+            play_a_block(&mut writer, &mut reader, 0.0);
+        }
+        for _ in 0..40 {
+            play_a_block(&mut writer, &mut reader, 0.004);
+        }
+        let settled = round_trip(&counters).unwrap();
+        assert!((settled - 0.0142).abs() < 1e-9, "{settled}");
+    }
+
+    #[test]
+    fn nothing_is_measured_while_the_cushion_fills() {
+        let (mut writer, mut reader, counters) = cushion(1, 4096);
+        writer.set_input_delay(0.001);
+        // The output wants 480 frames and only 100 ever wait, so the
+        // cushion never fills.
+        write(&mut writer, &frames(0, 100));
+        for _ in 0..100 {
+            reader.note_round_trip(0.004, 48_000.0);
+            read(&mut reader, 480);
+        }
+        assert_eq!(round_trip(&counters), None);
     }
 
     #[test]

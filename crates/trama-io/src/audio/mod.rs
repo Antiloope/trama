@@ -85,6 +85,20 @@ pub fn list_devices() -> Result<AudioReport> {
     })
 }
 
+/// Whether `name` is not a device but what the audio system calls the
+/// default one, or a device it could not name.
+pub fn is_alias(name: &str) -> bool {
+    [
+        "default",
+        "default_sink",
+        "default_output",
+        "default_input",
+        "unknown",
+    ]
+    .iter()
+    .any(|alias| alias.eq_ignore_ascii_case(name))
+}
+
 /// Whether the audio system runs every stream on one clock, whatever the
 /// devices.
 fn one_clock_for_all(host: &Host) -> bool {
@@ -117,6 +131,7 @@ fn matching(mut devices: impl Iterator<Item = Device>, pattern: &str) -> Option<
 }
 
 /// An output device that has been chosen but not started.
+#[derive(Clone)]
 pub struct OutputDevice {
     device: Device,
     config: StreamConfig,
@@ -172,8 +187,8 @@ impl OutputDevice {
     }
 
     /// Asks for blocks of `frames` frames, for the output and for any input
-    /// opened with it, instead of the system's choice. Opening fails if the
-    /// device cannot use that size.
+    /// started with it, instead of the system's choice. Starting fails if
+    /// the device cannot use that size.
     pub fn set_block_size(&mut self, frames: u32) {
         self.config.buffer_size = BufferSize::Fixed(frames);
     }
@@ -188,7 +203,8 @@ impl OutputDevice {
         R: FnMut(&[f32], usize, &mut [f32], usize, Instant) + Send + 'static,
     {
         let (input_stream, mut reader, counters) = match input {
-            Some(input) => {
+            Some(mut input) => {
+                input.config.buffer_size = self.config.buffer_size;
                 let (stream, reader, counters) = input.start()?;
                 (Some(stream), Some(reader), Some(counters))
             }
@@ -247,9 +263,11 @@ impl OutputDevice {
 }
 
 /// An input device that has been chosen but not started. It opens with
-/// every channel the device offers and the output's block size. On the
-/// output's clock it opens at the output's sample rate; on a clock of its
-/// own, at the rate its device runs at, and it is resampled.
+/// every channel the device offers and the block size of the output it
+/// starts with. On the output's clock it opens at the output's sample rate;
+/// on a clock of its own, at the rate its device runs at, and it is
+/// resampled.
+#[derive(Clone)]
 pub struct InputDevice {
     device: Device,
     config: StreamConfig,
@@ -288,7 +306,7 @@ impl InputDevice {
         let config = StreamConfig {
             channels: supported.channels(),
             sample_rate,
-            buffer_size: output.config.buffer_size,
+            buffer_size: BufferSize::Default,
         };
         Ok(InputDevice {
             device,
@@ -393,5 +411,18 @@ impl AudioOutput {
     /// trip with the output takes.
     pub fn input_stats(&self) -> Option<InputStats> {
         self.counters.as_ref().map(|counters| counters.stats())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_alias;
+
+    #[test]
+    fn the_names_of_the_default_device_are_aliases() {
+        for name in ["default_sink", "Default_Output", "default_input", "unknown"] {
+            assert!(is_alias(name), "{name}");
+        }
+        assert!(!is_alias("Studio Card Input 1"));
     }
 }
