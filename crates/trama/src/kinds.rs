@@ -18,8 +18,8 @@ use trama_protocol::{
 
 use crate::api::{KindInfo, KindList, SettingInfo};
 use crate::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, ModuleEntry, RecorderEntry, SamplerEntry,
-    SequencerEntry, SynthModuleEntry,
+    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, ModuleEntry, RecorderEntry,
+    SamplerEntry, SequencerEntry, SynthModuleEntry,
 };
 
 /// Every kind of module but the clock, of which a project has one.
@@ -32,6 +32,7 @@ pub fn list() -> KindList {
         ModuleEntry::Synth(SynthModuleEntry::default()),
         ModuleEntry::Sampler(SamplerEntry::default()),
         ModuleEntry::Recorder(RecorderEntry::default()),
+        ModuleEntry::Metronome(MetronomeEntry::default()),
     ];
     KindList {
         kinds: entries.iter().map(kind).collect(),
@@ -103,6 +104,7 @@ fn setting(kind: &str, name: String, default: Value) -> SettingInfo {
             unit(&mut info, "dB");
         }
         ("gain", "muted") => choices(&mut info, &[json!(false), json!(true)]),
+        ("metronome", "accent") => choices(&mut info, &[json!(false), json!(true)]),
         ("sampler", "rows" | "columns") => range(&mut info, 1.0, MAX_PADS as f64),
         ("sampler", "mode") => choices(&mut info, &[json!("pads"), json!("melodic")]),
         ("sampler", "play") => choices(&mut info, &[json!("one-shot"), json!("held")]),
@@ -167,7 +169,8 @@ mod tests {
                 "keyboard",
                 "synth",
                 "sampler",
-                "recorder"
+                "recorder",
+                "metronome"
             ]
         );
     }

@@ -44,6 +44,13 @@ pub fn port_matches(name: &str, pattern: &str) -> bool {
     name.to_lowercase().contains(&pattern.to_lowercase())
 }
 
+/// Whether the port called `name` is the system's plumbing, not a device:
+/// the loopback the MIDI service offers, or a port of Trama itself.
+pub fn is_system_port(name: &str) -> bool {
+    let group = crate::grouping::midi_port(name).group;
+    group.eq_ignore_ascii_case("Midi Through") || group.eq_ignore_ascii_case(CLIENT_NAME)
+}
+
 /// The port called `pattern`, or else the first `pattern` names.
 fn find(names: &[String], pattern: &str) -> Option<usize> {
     names
@@ -128,4 +135,17 @@ pub(crate) fn create_virtual_output(_name: &str) -> Result<MidiOutputConnection>
     Err(Error::new(
         "virtual MIDI ports only exist on Linux and macOS",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_system_port;
+
+    #[test]
+    fn the_loopback_and_trama_own_ports_are_the_systems() {
+        assert!(is_system_port("Midi Through:Midi Through Port-0 14:0"));
+        assert!(is_system_port("trama:trama-out 128:0"));
+        assert!(!is_system_port("Synth Box:Synth Box MIDI 1 20:0"));
+        assert!(!is_system_port("Bus 1"));
+    }
 }

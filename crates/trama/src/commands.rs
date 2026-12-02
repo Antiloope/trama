@@ -20,8 +20,8 @@ use trama::api::{
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, Mode, ModuleEntry, Play, Press, RecorderEntry,
-    SamplerEntry, SequencerEntry, SynthModuleEntry, Timing,
+    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, Mode, ModuleEntry, Play, Press,
+    RecorderEntry, SamplerEntry, SequencerEntry, SynthModuleEntry, Timing,
 };
 use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
@@ -192,6 +192,17 @@ pub enum AddModule {
         /// none.
         #[arg(long)]
         capture: Option<u32>,
+    },
+    /// A metronome: a click on every beat of the clock connected to its
+    /// `clock`, out of `out`, and a light, `beat`, that flashes with it.
+    Metronome {
+        name: String,
+        #[command(flatten)]
+        from: FromPreset,
+        /// Click and light every beat alike, instead of standing out the
+        /// first beat of each bar.
+        #[arg(long)]
+        no_accent: bool,
     },
 }
 
@@ -450,6 +461,20 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
                 capture: capture.unwrap_or(base.capture),
             };
             (name, ModuleEntry::Recorder(entry))
+        }
+        AddModule::Metronome {
+            name,
+            from,
+            no_accent,
+        } => {
+            let base = match preset(client, &from, "metronome")? {
+                Some(ModuleEntry::Metronome(entry)) => entry,
+                _ => MetronomeEntry::default(),
+            };
+            let entry = MetronomeEntry {
+                accent: base.accent && !no_accent,
+            };
+            (name, ModuleEntry::Metronome(entry))
         }
     };
     client.add(&AddRequest {

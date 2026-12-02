@@ -73,13 +73,14 @@ use crate::api::{
     Connections, ControlRequest, DeviceInfo, DisconnectRequest, Event, ImportReply, ImportRequest,
     LEARN_TIME, LearnRequest, LoadRequest, ModuleInfo, Offers, Place, PortInfo, Ports, Project,
     RemoveRequest, ReplaceRequest, ResampleReply, ResampleRequest, SampleFile, SampleList,
-    SampleRequest, SaveRequest, Skipped, SoundCard, SoundInput, Status, UnloadRequest,
-    UsePresetRequest, UseRequest,
+    SampleRequest, SaveRequest, SettingsReply, SettingsRequest, Skipped, SoundCard, SoundInput,
+    Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use crate::project::file::{DEFAULT_BPM, Layout, ModuleEntry, ProjectFile, transform};
 use crate::project::gear::{AUDIO_IN, AUDIO_OUT, Gear, SystemDevice};
 use crate::project::{self, ClipKey, Opened};
 use crate::samples::{self, SAMPLES, SampleInfo};
+use crate::settings::BLOCK_SIZES;
 
 /// How often the engine's events are read while a sound card plays.
 const ENGINE_POLL: Duration = Duration::from_millis(1);
@@ -119,6 +120,8 @@ pub(super) enum ToProject {
     Devices(oneshot::Sender<api::Devices>),
     Use(UseRequest, Reply<()>),
     Replace(ReplaceRequest, Reply<()>),
+    Settings(oneshot::Sender<SettingsReply>),
+    ChangeSettings(SettingsRequest, Reply<()>),
     /// A module's entry as a preset keeps it.
     Preset(String, Reply<ModuleEntry>),
     /// Give the module of the request the preset's entry.
@@ -269,6 +272,7 @@ struct CardFor {
     input: Option<SystemDevice>,
     output_found: bool,
     input_found: bool,
+    block_size: u32,
 }
 
 /// A connection waiting for a control to move.
@@ -493,6 +497,12 @@ impl OpenProject {
             }
             ToProject::Replace(request, reply) => {
                 let _ = reply.send(self.replace(&request));
+            }
+            ToProject::Settings(reply) => {
+                let _ = reply.send(self.settings());
+            }
+            ToProject::ChangeSettings(request, reply) => {
+                let _ = reply.send(self.change_settings(&request));
             }
             ToProject::Import(request, reply) => self.import(&request, reply),
             ToProject::Samples(reply) => {
@@ -1702,13 +1712,14 @@ impl OpenProject {
         }
     }
 
-    /// Opens what is open again with the sound card `gear` names: another
-    /// sound card is another engine. What saves itself is saved first; the
-    /// unsaved changes of what does not are refused, unless `discard`.
+    /// Opens what is open again with the sound card `gear` names and the
+    /// block size now set: another sound card, or another block size, is
+    /// another engine. What saves itself is saved first; the unsaved
+    /// changes of what does not are refused, unless `discard`.
     fn change_card(&mut self, gear: Gear, discard: bool) -> Result<(), Refusal> {
         if !discard && !self.saves_itself() && self.unsaved() {
             return Err(Refusal::Unsaved(format!(
-                "{} has unsaved changes, and another sound card opens it again",
+                "{} has unsaved changes, and a change of the sound card opens it again",
                 self.place().display()
             )));
         }
@@ -1723,6 +1734,40 @@ impl OpenProject {
         };
         let folder = self.folder.clone();
         self.open(folder, opened, Some(gear));
+        Ok(())
+    }
+
+    fn settings(&self) -> SettingsReply {
+        SettingsReply {
+            block_size: self.audio_options.block_size,
+            block_sizes: BLOCK_SIZES.to_vec(),
+        }
+    }
+
+    /// Runs the sound card with blocks of another size, which opens what is
+    /// open again, as `change_card` does. The server's settings file is
+    /// the API's to write, once this has answered.
+    fn change_settings(&mut self, request: &SettingsRequest) -> Result<(), Refusal> {
+        let frames = request.block_size;
+        if !BLOCK_SIZES.contains(&frames) {
+            let sizes: Vec<String> = BLOCK_SIZES.iter().map(u32::to_string).collect();
+            return Err(bad(format!(
+                "a block of {frames} frames is not offered: choose from {}",
+                sizes.join(", ")
+            )));
+        }
+        let previous = self.audio_options.block_size;
+        if frames == previous {
+            return Ok(());
+        }
+        self.audio_options.block_size = frames;
+        if self.hardware {
+            if let Err(refusal) = self.change_card(self.gear.clone(), request.discard) {
+                self.audio_options.block_size = previous;
+                return Err(refusal);
+            }
+        }
+        log("settings", format!("blocks of {frames} frames"));
         Ok(())
     }
 
@@ -1923,6 +1968,7 @@ impl OpenProject {
                 && c.input == input
                 && (c.output.is_none() || c.output_found)
                 && (c.input.is_none() || c.input_found)
+                && c.block_size == self.audio_options.block_size
         });
         if open && self.engine.is_some() {
             return;
@@ -1934,6 +1980,7 @@ impl OpenProject {
             input: input.clone(),
             output_found: false,
             input_found: false,
+            block_size: self.audio_options.block_size,
         };
         let named = output.as_ref().and_then(|o| o.device.as_deref());
         let device = match OutputDevice::find(named) {
@@ -1950,7 +1997,7 @@ impl OpenProject {
             Err(error) => Err(error),
         };
         self.card_for = Some(card_for);
-        let mut device = match device {
+        let device = match device {
             Ok(device) => device,
             Err(error) => {
                 self.card_warnings
@@ -1958,9 +2005,6 @@ impl OpenProject {
                 return;
             }
         };
-        if let Some(frames) = self.audio_options.block_size {
-            device.set_block_size(frames);
-        }
         let input_device = input.as_ref().and_then(|wanted| {
             match InputDevice::find(wanted.device.as_deref(), &device) {
                 Ok(found) => Some(found),
@@ -1970,46 +2014,68 @@ impl OpenProject {
                 }
             }
         });
-        let card = SoundCard {
+        let mut card = SoundCard {
             name: device.name().into(),
             sample_rate: device.sample_rate(),
             channels: device.channels(),
-            block_size: self.audio_options.block_size,
+            block_size: None,
             input: input_device.as_ref().map(|input| SoundInput {
                 name: input.name().into(),
                 channels: input.channels(),
                 resampled: input.is_resampled(),
             }),
         };
-        let Engine {
-            controller,
-            mut processor,
-            midi,
-        } = Engine::new(EngineConfig::new(card.sample_rate));
-        match device.start(
-            input_device,
-            move |input, input_channels, output, output_channels, now| {
-                processor.process(input, input_channels, output, output_channels, now);
-            },
-        ) {
-            Ok(audio) => {
-                if let Some(card_for) = &mut self.card_for {
-                    card_for.input_found = card.input.is_some();
-                }
-                log("sound card", api::describe_card(&card));
-                self.input_report = card
-                    .input
-                    .is_some()
-                    .then(|| InputReport::new(Instant::now()));
-                self.devices.set_engine(midi, card.sample_rate);
-                self.engine = Some(controller);
-                self.audio = Some(audio);
-                self.sound_card = Some(card);
+        // A sound card that would not open with the blocks asked for opens
+        // with the system's choice, and says so.
+        let mut asked = Some(self.audio_options.block_size);
+        let started = loop {
+            let mut output = device.clone();
+            if let Some(frames) = asked {
+                output.set_block_size(frames);
             }
-            Err(error) => self
-                .card_warnings
-                .push(format!("no sound card ({error}), so nothing plays")),
+            let Engine {
+                controller,
+                mut processor,
+                midi,
+            } = Engine::new(EngineConfig::new(card.sample_rate));
+            let render = move |input: &[f32],
+                               input_channels: usize,
+                               output: &mut [f32],
+                               output_channels: usize,
+                               now: Instant| {
+                processor.process(input, input_channels, output, output_channels, now);
+            };
+            match output.start(input_device.clone(), render) {
+                Ok(audio) => break Some((audio, controller, midi)),
+                Err(error) => match asked.take() {
+                    Some(frames) => self.card_warnings.push(format!(
+                        "the sound card would not open with blocks of {frames} frames \
+                         ({error}), so Trama uses the system's choice"
+                    )),
+                    None => {
+                        self.card_warnings
+                            .push(format!("no sound card ({error}), so nothing plays"));
+                        break None;
+                    }
+                },
+            }
+        };
+        let Some((audio, controller, midi)) = started else {
+            return;
+        };
+        card.block_size = asked;
+        if let Some(card_for) = &mut self.card_for {
+            card_for.input_found = card.input.is_some();
         }
+        log("sound card", api::describe_card(&card));
+        self.input_report = card
+            .input
+            .is_some()
+            .then(|| InputReport::new(Instant::now()));
+        self.devices.set_engine(midi, card.sample_rate);
+        self.engine = Some(controller);
+        self.audio = Some(audio);
+        self.sound_card = Some(card);
     }
 
     /// Tells clients `gone` are disconnected, and answers them.
@@ -3529,6 +3595,41 @@ mod tests {
 
     fn connected(project: &OpenProject, name: &str) -> Option<String> {
         project.devices.info(device(name)).unwrap().connected
+    }
+
+    #[test]
+    fn the_devices_there_are_come_together_by_gear_with_the_systems_last() {
+        let data = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.plug("Midi Through:Midi Through Port-0 14:0");
+        fake.plug("Synth Box:Synth Box MIDI 1 20:0");
+        fake.plug("Alpha Pad:Alpha Pad Port 21:0");
+        let mut project = scratch_with(data.path(), &fake);
+        let listing: Vec<_> = project
+            .devices
+            .others()
+            .into_iter()
+            .map(|o| (o.group, o.part, o.kind, o.system))
+            .collect();
+        let of = |group: &str, part: &str, kind: &str, system: bool| {
+            (
+                group.to_string(),
+                part.to_string(),
+                kind.to_string(),
+                system,
+            )
+        };
+        assert_eq!(
+            listing,
+            [
+                of("Alpha Pad", "Port", "midi-controller", false),
+                of("Alpha Pad", "Port", "midi-synth", false),
+                of("Synth Box", "MIDI 1", "midi-controller", false),
+                of("Synth Box", "MIDI 1", "midi-synth", false),
+                of("Midi Through", "Port-0", "midi-controller", true),
+                of("Midi Through", "Port-0", "midi-synth", true),
+            ]
+        );
     }
 
     #[test]

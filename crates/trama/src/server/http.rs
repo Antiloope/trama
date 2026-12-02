@@ -5,7 +5,7 @@
 //! message for the project, and each WebSocket client gets the project's
 //! changes through a queue of its own. Presets are files of the user's,
 //! which the handlers read and write themselves, off the project's
-//! thread.
+//! thread, as they do the settings of this computer.
 //!
 //! It listens on 127.0.0.1 and ::1 only. Any page open in a browser on the
 //! same computer can send requests to localhost, so a request whose `Host`
@@ -41,11 +41,12 @@ use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
     CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
     PORTS_PATH, PRESETS_PATH, PresetInfo, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH,
-    RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH,
-    UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
+    RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH,
+    STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
 use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH};
 use crate::presets::{Preset, Presets};
+use crate::settings::Settings;
 
 const PAGE: &str = include_str!("../page/index.html");
 const PAGE_CSS: &str = include_str!("../page/trama.css");
@@ -102,6 +103,7 @@ pub(super) fn start(
     port: u16,
     to_project: Sender<ToProject>,
     presets: Presets,
+    settings: PathBuf,
     stopping: watch::Receiver<bool>,
 ) -> io::Result<JoinHandle<()>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -113,6 +115,7 @@ pub(super) fn start(
             to_project,
             port,
             presets,
+            settings,
         };
         if let Err(error) = runtime.block_on(serve(listeners, api, stopping)) {
             log("api", error);
@@ -157,6 +160,7 @@ async fn serve(
         .route(SAMPLE_PATH, post(sample))
         .route(CHOP_PATH, post(chop))
         .route(RESAMPLE_PATH, post(resample))
+        .route(SETTINGS_PATH, get(get_settings).post(change_settings))
         .route(CHANGES_PATH, get(changes))
         .layer(middleware::from_fn_with_state(
             api.clone(),
@@ -192,6 +196,8 @@ struct Api {
     to_project: Sender<ToProject>,
     port: u16,
     presets: Presets,
+    /// The file of this computer's settings.
+    settings: PathBuf,
 }
 
 impl Api {
@@ -637,6 +643,51 @@ async fn resample(
     body: Result<Json<api::ResampleRequest>, JsonRejection>,
 ) -> Response {
     answered(&api, body, ToProject::Resample).await
+}
+
+async fn get_settings(State(api): State<Api>) -> Response {
+    match api.ask(ToProject::Settings).await {
+        Some(settings) => Json(settings).into_response(),
+        None => stopping(),
+    }
+}
+
+/// The project makes the change, and then the settings file keeps it.
+async fn change_settings(
+    State(api): State<Api>,
+    body: Result<Json<api::SettingsRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match body {
+        Ok(body) => body,
+        Err(rejection) => return error(rejection.status(), rejection.body_text()),
+    };
+    let block_size = request.block_size;
+    match api
+        .ask(|reply| ToProject::ChangeSettings(request, reply))
+        .await
+    {
+        Some(Ok(())) => {}
+        Some(Err(refusal)) => return refused(refusal),
+        None => return stopping(),
+    }
+    let path = api.settings.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        let mut settings = Settings::load(&path)?;
+        settings.block_size = block_size;
+        settings.save(&path)
+    })
+    .await;
+    match kept {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(reason)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the settings were not kept ({reason}), so they hold until the server stops"),
+        ),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the settings could not be kept",
+        ),
+    }
 }
 
 async fn changes(State(api): State<Api>, upgrade: WebSocketUpgrade) -> Response {

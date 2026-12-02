@@ -82,13 +82,23 @@ pub enum NodeKind {
     /// of the output jack of the same number, as it came, and copies it to
     /// a tape that is read outside the engine.
     Recorder { channels: u8 },
+    /// A click on every beat of `clock`, out of its one jack, while that
+    /// clock plays. With `accent`, the first beat of each bar is higher and
+    /// louder. It has no input jacks. Without a clock it is silent.
+    Metronome {
+        accent: bool,
+        clock: Option<ModuleId>,
+    },
 }
 
 impl NodeKind {
     /// How many input jacks a node of this kind has.
     pub fn inputs(self) -> u16 {
         match self {
-            NodeKind::AudioInput { .. } | NodeKind::Synth(_) | NodeKind::Sampler(_) => 0,
+            NodeKind::AudioInput { .. }
+            | NodeKind::Synth(_)
+            | NodeKind::Sampler(_)
+            | NodeKind::Metronome { .. } => 0,
             NodeKind::AudioOutput { .. } | NodeKind::Gain { .. } => 1,
             NodeKind::Looper {
                 tracks, channels, ..
@@ -101,7 +111,10 @@ impl NodeKind {
     pub fn outputs(self) -> u16 {
         match self {
             NodeKind::AudioOutput { .. } => 0,
-            NodeKind::AudioInput { .. } | NodeKind::Gain { .. } | NodeKind::Synth(_) => 1,
+            NodeKind::AudioInput { .. }
+            | NodeKind::Gain { .. }
+            | NodeKind::Synth(_)
+            | NodeKind::Metronome { .. } => 1,
             NodeKind::Sampler(_) => 2,
             NodeKind::Looper {
                 tracks, channels, ..
@@ -200,6 +213,12 @@ mod tests {
         assert!(sampler.takes_notes());
         let recorder = NodeKind::Recorder { channels: 2 };
         assert_eq!((recorder.inputs(), recorder.outputs()), (2, 2));
+        let metronome = NodeKind::Metronome {
+            accent: true,
+            clock: None,
+        };
+        assert_eq!((metronome.inputs(), metronome.outputs()), (0, 1));
+        assert!(!metronome.takes_notes());
     }
 
     #[test]

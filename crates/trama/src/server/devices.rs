@@ -21,10 +21,13 @@
 //! Everything asked of the system goes through [`System`], so tests stand
 //! in for the hardware.
 
+use std::collections::HashMap;
+
 use crossbeam_channel::{Receiver, Sender};
 use rtrb::Consumer;
 use trama_io::audio;
 use trama_io::gamepad::{self, GamepadEvent, Gamepads};
+use trama_io::grouping::{self, Membership};
 use trama_io::midi::controller::MidiController;
 use trama_io::midi::grid::{Grid, GridModel};
 use trama_io::midi::synth::{SynthOutputs, SynthPort};
@@ -270,6 +273,37 @@ impl System for NoHardware {
     fn close(&mut self) {}
 }
 
+/// Puts the devices of one piece of gear together. Gear with a known model
+/// comes first, then the rest by name, and gear that is only the system's
+/// plumbing comes last. The kinds of one piece of gear keep a fixed order.
+fn arrange(others: &mut [OtherDevice]) {
+    const KINDS: [&str; 6] = [
+        "grid",
+        "midi-controller",
+        "midi-synth",
+        "gamepad",
+        "audio-output",
+        "audio-input",
+    ];
+    let mut groups: HashMap<String, (bool, bool)> = HashMap::new();
+    for other in others.iter() {
+        let (plumbing, known) = groups.entry(other.group.clone()).or_insert((true, false));
+        *plumbing &= other.system;
+        *known |= other.model.is_some();
+    }
+    others.sort_by_cached_key(|other| {
+        let (plumbing, known) = groups[&other.group];
+        let kind = KINDS.iter().position(|k| *k == other.kind);
+        (
+            plumbing,
+            !known,
+            other.group.to_lowercase(),
+            other.group.clone(),
+            kind,
+        )
+    });
+}
+
 fn no_ports() -> MidiPorts {
     MidiPorts {
         inputs: Vec::new(),
@@ -497,7 +531,8 @@ impl Devices {
     }
 
     /// The devices that are there and that no device of the project is
-    /// connected as.
+    /// connected as, with those of one piece of gear together: the real
+    /// gear first, the system's plumbing last.
     pub(super) fn others(&mut self) -> Vec<OtherDevice> {
         let ports = self.ports();
         let taken = self.taken_outputs(None);
@@ -506,34 +541,33 @@ impl Devices {
             .iter()
             .filter(|p| !taken.contains(p))
             .collect();
+        let midi = |kind: &str, model: Option<&str>, port: &str| {
+            let Membership { group, part } = grouping::midi_port(port);
+            OtherDevice {
+                kind: kind.into(),
+                model: model.map(Into::into),
+                name: port.into(),
+                group,
+                part,
+                system: midi::is_system_port(port),
+            }
+        };
         let mut others = Vec::new();
         for model in GridModel::ALL {
             for port in free.iter().filter(|p| port_matches(p, model.port())) {
-                others.push(OtherDevice {
-                    kind: "grid".into(),
-                    model: Some(model.name().into()),
-                    name: (*port).clone(),
-                });
+                others.push(midi("grid", Some(model.name()), port));
             }
         }
         let is_grid = |port: &str| GridModel::ALL.iter().any(|m| port_matches(port, m.port()));
         for port in &free {
             if !is_grid(port) {
-                others.push(OtherDevice {
-                    kind: "midi-synth".into(),
-                    model: None,
-                    name: (*port).clone(),
-                });
+                others.push(midi("midi-synth", None, port));
             }
         }
         let taken = self.taken_inputs(None);
         for port in &ports.inputs {
             if !taken.contains(port) && !is_grid(port) && !self.is_own(port) {
-                others.push(OtherDevice {
-                    kind: "midi-controller".into(),
-                    model: None,
-                    name: port.clone(),
-                });
+                others.push(midi("midi-controller", None, port));
             }
         }
         let taken = self.taken_gamepads(None);
@@ -543,20 +577,32 @@ impl Devices {
                     kind: "gamepad".into(),
                     model: None,
                     name: name.clone(),
+                    group: name.clone(),
+                    part: String::new(),
+                    system: false,
                 });
             }
         }
         let audio = self.system.audio_devices();
-        for (kind, names) in [
-            ("audio-output", audio.outputs),
-            ("audio-input", audio.inputs),
-        ] {
-            others.extend(names.into_iter().map(|name| OtherDevice {
+        let named: Vec<(&str, String)> = audio
+            .outputs
+            .into_iter()
+            .map(|name| ("audio-output", name))
+            .chain(audio.inputs.into_iter().map(|name| ("audio-input", name)))
+            .collect();
+        let members =
+            grouping::audio_devices(&named.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>());
+        for ((kind, name), Membership { group, part }) in named.into_iter().zip(members) {
+            others.push(OtherDevice {
                 kind: kind.into(),
                 model: None,
+                system: audio::is_alias(&name),
                 name,
-            }));
+                group,
+                part,
+            });
         }
+        arrange(&mut others);
         others
     }
 

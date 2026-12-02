@@ -40,6 +40,12 @@
 //!   project and the others there are; `POST /api/use` ([`UseRequest`])
 //!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
 //!   another in its place. `/api/remove` takes one out.
+//! - The settings of this computer: `GET /api/settings` answers
+//!   [`SettingsReply`], and `POST /api/settings` ([`SettingsRequest`])
+//!   changes them and keeps them for the next time the server runs. Another
+//!   block size opens the project again with another sound card stream, so
+//!   it is refused with 409 when that would lose unsaved changes, as
+//!   leaving a project is.
 //! - `GET /api/changes` is a WebSocket. Each message is an [`Event`]: a
 //!   snapshot first, then every change, with none lost between them. Every
 //!   client gets a new snapshot when another project opens.
@@ -101,6 +107,7 @@ pub const SAMPLES_PATH: &str = "/api/samples";
 pub const SAMPLE_PATH: &str = "/api/sample";
 pub const CHOP_PATH: &str = "/api/chop";
 pub const RESAMPLE_PATH: &str = "/api/resample";
+pub const SETTINGS_PATH: &str = "/api/settings";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
@@ -139,7 +146,7 @@ pub struct Project {
 pub struct ModuleInfo {
     pub name: String,
     /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`,
-    /// `sampler` or `recorder`.
+    /// `sampler`, `recorder` or `metronome`.
     pub kind: String,
 }
 
@@ -149,8 +156,9 @@ pub struct SoundCard {
     pub name: String,
     pub sample_rate: u32,
     pub channels: u16,
-    /// Frames per block, when the server asks for a size instead of the
-    /// system's choice.
+    /// Frames per block, as the server asked for them. Absent when the
+    /// sound card would not open with that size and the system's choice
+    /// is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_size: Option<u32>,
     /// The input, when the project uses one and it is there.
@@ -383,6 +391,18 @@ pub struct OtherDevice {
     pub model: Option<String>,
     /// What the system calls it: its MIDI port, or its own name.
     pub name: String,
+    /// The piece of gear it belongs to: the ports and sound card devices
+    /// with the same group are one device.
+    #[serde(default)]
+    pub group: String,
+    /// What of the group it is: a port, or a pair of channels. Empty when
+    /// the name has nothing besides the group.
+    #[serde(default)]
+    pub part: String,
+    /// Whether it is the system's plumbing, not a device: Trama's own
+    /// ports, the MIDI loopback, the sound card's default.
+    #[serde(default)]
+    pub system: bool,
 }
 
 /// The project's devices and the others there are.
@@ -571,6 +591,27 @@ pub enum Action {
 pub struct LoadRequest {
     pub folder: String,
     /// Leave what is open even if it has unsaved changes, which are lost.
+    #[serde(default)]
+    pub discard: bool,
+}
+
+/// How this computer runs the sound card, and what the page offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsReply {
+    /// Frames per audio block now.
+    pub block_size: u32,
+    /// The block sizes `POST /api/settings` takes.
+    pub block_sizes: Vec<u32>,
+}
+
+/// Change the settings of this computer. The music stops when that opens
+/// the project again with the sound card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRequest {
+    /// Frames per audio block: one of [`SettingsReply::block_sizes`].
+    pub block_size: u32,
+    /// Open the project again even if it has unsaved changes, which are
+    /// lost.
     #[serde(default)]
     pub discard: bool,
 }

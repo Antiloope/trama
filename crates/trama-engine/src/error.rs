@@ -39,6 +39,11 @@ pub enum EngineError {
         looper: NodeId,
         clock: ModuleId,
     },
+    /// A metronome follows a clock the patch does not have.
+    UnknownMetronomeClock {
+        metronome: NodeId,
+        clock: ModuleId,
+    },
     /// Two clocks or step players with the same name.
     DuplicateModule(ModuleId),
     /// A clock whose tempo is not a number, or whose bars have no beats.
@@ -102,6 +107,10 @@ impl fmt::Display for EngineError {
             EngineError::UnknownLooperClock { looper, clock } => write!(
                 f,
                 "looper {looper} follows clock {clock}, which is not in the patch"
+            ),
+            EngineError::UnknownMetronomeClock { metronome, clock } => write!(
+                f,
+                "metronome {metronome} follows clock {clock}, which is not in the patch"
             ),
             EngineError::DuplicateModule(id) => {
                 write!(f, "two clocks or step players are called {id}")

@@ -48,6 +48,7 @@ input[type=checkbox], input[type=radio] { min-height: 0; }
 #live.off { color: var(--bad); }
 
 #patch { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
+#patch.bare { grid-template-columns: minmax(0, 1fr); }
 #stage-wrap { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 #toolbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--mute); font-size: 12px; }
@@ -59,7 +60,8 @@ input[type=checkbox], input[type=radio] { min-height: 0; }
 .legend .lights { border-color: var(--lights); border-top-style: dotted; }
 
 #stage { overflow: auto; position: relative; user-select: none; -webkit-user-select: none; background-color: var(--bg); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
-#world { position: relative; width: 1200px; height: 1000px; }
+#stage.panning, #stage.panning * { cursor: grabbing; }
+#world { position: relative; width: 1200px; height: 1000px; cursor: grab; }
 #wires, #drawing { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 #drawing { z-index: 5; }
 #wires path { fill: none; pointer-events: none; }
@@ -85,6 +87,7 @@ input[type=checkbox], input[type=radio] { min-height: 0; }
 .row:hover { background: var(--soft); }
 .row.out { justify-content: flex-end; text-align: right; }
 .row.on { background: color-mix(in srgb, var(--control) 16%, transparent); }
+.row.picked { box-shadow: inset 3px 0 0 var(--ink); background: color-mix(in srgb, var(--ink) 12%, transparent); }
 .row.pending { background: color-mix(in srgb, var(--lights) 22%, transparent); }
 .row.learning { background: color-mix(in srgb, var(--lights) 35%, transparent); }
 .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
@@ -135,8 +138,18 @@ input[type=checkbox], input[type=radio] { min-height: 0; }
 #modal { position: fixed; inset: 0; z-index: 35; background: rgba(0, 0, 0, .35); display: grid; place-items: center; padding: 16px; }
 #modal .card { background: var(--panel); border-radius: 10px; padding: 16px 18px; width: min(480px, 100%); max-height: 90vh; overflow: auto; }
 #modal h3 { margin: 0 0 8px; font-size: 18px; }
+#modal h4 { margin: 12px 0 2px; font-size: 13px; }
 .hint { color: var(--mute); font-size: 12.5px; }
 .option { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.choices { border: 1px solid var(--line); border-radius: 8px; max-height: min(340px, 42vh); overflow: auto; margin-bottom: 8px; }
+.choices .option { padding: 6px 10px; }
+.choices > .alone, .choices > .gear { margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.choices > :first-child { margin-top: 0; }
+.alone { font-weight: 600; background: var(--soft); }
+.gear-name { font-size: 12px; font-weight: 600; padding: 6px 10px 2px; background: var(--soft); }
+.gear .option { padding-left: 22px; font-weight: 400; }
+.more { margin-bottom: 4px; }
+.more button { min-height: 26px; padding: 1px 8px; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; margin-bottom: 6px; }
 .crumbs button { min-height: 26px; padding: 1px 6px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
 .folders { border: 1px solid var(--line); border-radius: 8px; max-height: min(300px, 45vh); overflow: auto; margin-bottom: 8px; }
@@ -150,5 +163,6 @@ input[type=checkbox], input[type=radio] { min-height: 0; }
   body { overflow: auto; }
   #app { height: auto; min-height: 100%; }
   #patch { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(360px, 62vh) auto; }
+  #patch.bare { grid-template-rows: minmax(360px, 62vh); }
   #side { border-left: 0; border-top: 1px solid var(--line); }
 }

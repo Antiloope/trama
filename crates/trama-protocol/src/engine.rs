@@ -212,6 +212,19 @@ pub enum EngineEvent {
         action: TakeAction,
         at_sample: u64,
     },
+    /// A beat of the clock the metronome `node` follows began at sample
+    /// `at_sample` of the master clock; `downbeat` for the first of a bar.
+    Beat {
+        node: NodeId,
+        downbeat: bool,
+        at_sample: u64,
+    },
+    /// The click of the metronome `node` that [`EngineEvent::Beat`]
+    /// reported ended at sample `at_sample`: what shows the beat goes dark.
+    BeatEnded {
+        node: NodeId,
+        at_sample: u64,
+    },
 }
 
 /// Sent through its own queue, straight to the MIDI outputs.
