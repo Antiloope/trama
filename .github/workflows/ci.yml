@@ -17,14 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Audio, MIDI and gamepad libraries (macOS ships its own). The action
-      # caches the installed packages, so most runs skip the download.
+      # Audio, MIDI and gamepad libraries (macOS ships its own).
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
-        uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: libasound2-dev libpipewire-0.3-dev libudev-dev libclang-dev
-          version: 1.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libudev-dev libclang-dev
 
       # rustup reads rust-toolchain.toml and installs the right toolchain.
       # Compiling the dependencies takes minutes and they rarely change, so
