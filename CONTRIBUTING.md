@@ -65,7 +65,8 @@ From fastest to slowest:
    notifications and the engine patch out. `step_sequencer.rs` connects the
    sequencer as the example sequencer project does; `looper.rs` presses clips, scenes, stop
    and delete and feeds back what the engine reports; `patch.rs` checks
-   what connections accept, refuse and carry; `synth.rs` plays a synth from
+   what connections accept, refuse and carry, that connecting again
+   changes a transform, and that a sequencer plays only with a clock; `synth.rs` plays a synth from
    a sequencer and a keyboard, moves its settings with knobs and sticks
    over their spans and gives it presets; `sampler.rs` plays a sampler
    from a grid and a sequencer, lights its pads and checks the samples put
@@ -79,7 +80,7 @@ From fastest to slowest:
    the audio graph synthetic input and checks exactly what comes out;
    `looper.rs` records loops and checks on which sample they start, what
    they play back, at which speed, and what a full memory, a stopped clock,
-   the latency and a swap do to them, and that a clip copied out or loaded
+   a clock that goes, the latency and a swap do to them, and that a clip copied out or loaded
    in is the clip; `synth.rs` checks on which sample a synth plays its
    notes, that the block size does not change its sound, and what a swap
    and a stopped clock do to it; `sampler.rs` does the same for a
@@ -103,6 +104,15 @@ From fastest to slowest:
    and put on pads,
    devices join a project, missing, and are saved in its `gear.yaml`, and
    the monitor example, turned up, is saved elsewhere and stays as it was.
+   For the web page: it is served with headers that keep it to this
+   server, connections come in parts, connecting again changes a
+   transform, a pad taken out of its zone keeps the zone's light, a module
+   without a clock is a warning, boxes keep their places in the project,
+   every kind of module is described with what `POST /api/add` takes,
+   folders are listed with the projects among them, and a learn whose
+   client goes stops waiting. The page's JavaScript stays thin, with
+   nothing to decide, so these tests of the API cover what it relies on;
+   no browser runs in CI.
    `crates/trama/tests/examples.rs` opens the examples, checks that they
    read back as they are written and do not save themselves, and plays
    them offline: the sequencer shares the grid with the looper and plays

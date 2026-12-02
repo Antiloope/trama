@@ -105,6 +105,11 @@ fn core_at(bpm: f64, gamepad: bool) -> Core {
         Point::Midi(synth()),
     ))
     .unwrap();
+    core.connect(Connection::new(
+        Point::module(MAIN_CLOCK, "clock"),
+        Point::module(seq, "clock"),
+    ))
+    .unwrap();
     core
 }
 

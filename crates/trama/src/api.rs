@@ -15,8 +15,14 @@
 //!   `/api/disconnect` ([`DisconnectRequest`]), which answer the
 //!   [`Connections`] they made or removed; `GET /api/connections` answers
 //!   every connection, and `GET /api/ports/<module>` a module's [`Ports`].
+//!   Connecting what is connected already changes its transform.
 //!   `POST /api/learn` ([`LearnRequest`]) waits for a control to move and
-//!   connects it.
+//!   connects it; a client that cuts the request stops it waiting.
+//!   `GET /api/kinds` answers every kind of module with its settings
+//!   ([`KindList`]).
+//! - The canvas of the web page: `POST /api/layout` ([`Place`]) says where a
+//!   box sits; `GET /api/folders?path=` answers the folders in a folder of
+//!   this computer ([`FolderList`]), to open and save projects.
 //! - Presets: `GET /api/presets` answers [`PresetList`], and
 //!   `GET /api/presets/<name>` a [`PresetReply`], whose module `POST
 //!   /api/add` takes; `POST /api/save-preset` ([`SavePresetRequest`])
@@ -37,7 +43,8 @@
 //! - `GET /api/changes` is a WebSocket. Each message is an [`Event`]: a
 //!   snapshot first, then every change, with none lost between them. Every
 //!   client gets a new snapshot when another project opens.
-//! - `GET /` answers what `trama status` prints, as plain text.
+//! - `GET /` is the web page, which is made of `/trama.css` and
+//!   `/trama.js`.
 //!
 //! Requests answer 204 when they have nothing to say, and 400 with an
 //! [`ErrorReply`] when they are refused. Everything counts from 1, as
@@ -50,7 +57,8 @@
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
-use trama_protocol::{Notification, TakeState};
+use trama_core::{Connection, Curve, Point};
+use trama_protocol::{Control, Notification, TakeState};
 
 use crate::project::file::ModuleEntry;
 use crate::project::gear::DeviceEntry;
@@ -85,6 +93,10 @@ pub const PRESETS_PATH: &str = "/api/presets";
 pub const SAVE_PRESET_PATH: &str = "/api/save-preset";
 pub const USE_PRESET_PATH: &str = "/api/use-preset";
 pub const IMPORT_PATH: &str = "/api/import";
+pub const KINDS_PATH: &str = "/api/kinds";
+pub const LAYOUT_PATH: &str = "/api/layout";
+/// Takes the folder as `?path=`.
+pub const FOLDERS_PATH: &str = "/api/folders";
 pub const SAMPLES_PATH: &str = "/api/samples";
 pub const SAMPLE_PATH: &str = "/api/sample";
 pub const CHOP_PATH: &str = "/api/chop";
@@ -100,8 +112,11 @@ pub struct Status {
     pub modules: Vec<ModuleInfo>,
     /// The project's devices, the sound card's included.
     pub devices: Vec<DeviceInfo>,
-    /// Every connection, as it is typed.
-    pub connections: Vec<String>,
+    pub connections: Vec<ConnectionInfo>,
+    /// Where the boxes of devices and modules sit on the web page's
+    /// canvas, for those placed.
+    #[serde(default)]
+    pub layout: Vec<Place>,
     /// What the modules show, as the changes that would bring a client
     /// that has seen none up to date.
     pub state: Vec<Change>,
@@ -163,6 +178,199 @@ pub struct DeviceInfo {
     /// What the system calls the device connected as this one, or `None`
     /// while it is missing.
     pub connected: Option<String>,
+    #[serde(default)]
+    pub offers: Offers,
+}
+
+/// What a device offers connections, as its adapter knows it, whether it
+/// is connected or missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offers {
+    /// A grid's pads, with a button beside each row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<GridSize>,
+    /// Controls called by a name, such as `south` or `up`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<String>,
+    /// Whether Trama lights its controls.
+    #[serde(default)]
+    pub lights: bool,
+    /// Keys, knobs and pitch bend wheels by MIDI channel and number. Which
+    /// ones a device has is not known before they are used.
+    #[serde(default)]
+    pub midi_controls: bool,
+    /// A MIDI input, for notes and MIDI clock.
+    #[serde(default)]
+    pub midi_input: bool,
+    /// Channels of the sound card, for its input and its output.
+    #[serde(default)]
+    pub channels: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSize {
+    pub rows: u8,
+    pub columns: u8,
+}
+
+/// A connection, as it is typed and in parts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionInfo {
+    /// `from -> to`, then its transform, as `trama connections` prints it.
+    pub text: String,
+    pub from: PointInfo,
+    pub to: PointInfo,
+    /// What the control sends and what the input takes: `0..1:60..180`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
+    /// `exponential`, when the map is not a straight line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+}
+
+/// One end of a connection, as it is typed and in parts. Rows, columns and
+/// channels count from 1, as in its text; notes and control numbers are
+/// MIDI's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointInfo {
+    pub text: String,
+    /// The device or module it belongs to; `audio-in` or `audio-out` for
+    /// the sound card.
+    pub of: String,
+    #[serde(flatten)]
+    pub part: Part,
+}
+
+/// What a point is of its device or module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "kebab-case")]
+pub enum Part {
+    /// An input or an output of a module.
+    Port {
+        port: String,
+    },
+    /// A control called by a name.
+    Control {
+        name: String,
+    },
+    Pad {
+        row: u8,
+        column: u8,
+    },
+    /// A zone: the pads of rows `rows[0]` to `rows[1]` and columns
+    /// `columns[0]` to `columns[1]`.
+    Pads {
+        rows: [u8; 2],
+        columns: [u8; 2],
+    },
+    RowButton {
+        row: u8,
+    },
+    RowButtons {
+        rows: [u8; 2],
+    },
+    Key {
+        channel: u8,
+        note: u8,
+    },
+    /// Keys `notes[0]` to `notes[1]` on `channel`.
+    Keys {
+        channel: u8,
+        notes: [u8; 2],
+    },
+    /// A control change.
+    Knob {
+        channel: u8,
+        number: u8,
+    },
+    Bend {
+        channel: u8,
+    },
+    /// A device's MIDI input.
+    Midi,
+    /// A channel of the sound card.
+    Channel {
+        channel: u16,
+    },
+}
+
+impl std::fmt::Display for ConnectionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl From<&Connection> for ConnectionInfo {
+    fn from(connection: &Connection) -> ConnectionInfo {
+        let transform = connection.transform;
+        ConnectionInfo {
+            text: connection.to_string(),
+            from: PointInfo::from(connection.from),
+            to: PointInfo::from(connection.to),
+            map: transform.as_ref().map(trama_core::text::map),
+            curve: transform
+                .filter(|t| t.curve != Curve::Linear)
+                .map(|t| t.curve.name().into()),
+        }
+    }
+}
+
+impl From<Point> for PointInfo {
+    fn from(point: Point) -> PointInfo {
+        let text = point.to_string();
+        let of = text.split_once('.').map_or(&*text, |(of, _)| of).into();
+        let from_1 = |n: u8| n.saturating_add(1);
+        let span = |first: u8, count: u8| [from_1(first), first.saturating_add(count)];
+        let part = match point {
+            Point::Control { control, .. } => match control {
+                Control::Pad { row, column } => Part::Pad {
+                    row: from_1(row),
+                    column: from_1(column),
+                },
+                Control::RowButton { row } => Part::RowButton { row: from_1(row) },
+                Control::Key { channel, note } => Part::Key {
+                    channel: channel.number(),
+                    note,
+                },
+                Control::Knob { channel, number } => Part::Knob {
+                    channel: channel.number(),
+                    number,
+                },
+                Control::Bend { channel } => Part::Bend {
+                    channel: channel.number(),
+                },
+                Control::Named(name) => Part::Control {
+                    name: name.to_string(),
+                },
+            },
+            Point::Pads { zone, .. } => Part::Pads {
+                rows: span(zone.row, zone.rows),
+                columns: span(zone.column, zone.columns),
+            },
+            Point::RowButtons { rows, .. } => Part::RowButtons {
+                rows: span(rows.row, rows.count),
+            },
+            Point::Keys { keys, .. } => Part::Keys {
+                channel: keys.channel.number(),
+                notes: [keys.first, keys.last],
+            },
+            Point::Midi(_) => Part::Midi,
+            Point::AudioIn(channel) | Point::AudioOut(channel) => Part::Channel {
+                channel: channel.saturating_add(1),
+            },
+            Point::Module { port, .. } => Part::Port { port: port.into() },
+        };
+        PointInfo { text, of, part }
+    }
+}
+
+/// Where the box of a device or module sits on the web page's canvas, in
+/// pixels from its top-left corner. `POST /api/layout` takes one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// A device that is there and that the project does not use.
@@ -223,11 +431,13 @@ pub enum Change {
         name: String,
     },
     Connected {
-        connection: String,
+        connection: ConnectionInfo,
     },
     Disconnected {
-        connection: String,
+        connection: ConnectionInfo,
     },
+    /// A box moved on the web page's canvas.
+    Layout(Place),
     /// A device joined the project, was connected, went missing or was
     /// replaced.
     Device(DeviceInfo),
@@ -471,10 +681,9 @@ fn yes() -> bool {
     true
 }
 
-/// Connections, as they are typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connections {
-    pub connections: Vec<String>,
+    pub connections: Vec<ConnectionInfo>,
 }
 
 /// A module's inputs and outputs.
@@ -634,6 +843,55 @@ pub struct ResampleRequest {
 pub struct ResampleReply {
     /// The sample made, by its path inside `samples/`.
     pub file: String,
+}
+
+/// Every kind of module that can be added, with its settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KindList {
+    pub kinds: Vec<KindInfo>,
+}
+
+/// A kind of module, as `POST /api/add` takes it under `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KindInfo {
+    pub kind: String,
+    pub settings: Vec<SettingInfo>,
+}
+
+/// A setting of a kind of module, named as `POST /api/add` takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettingInfo {
+    pub name: String,
+    /// What it is when the request leaves it out.
+    pub default: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The values it takes, when it is a choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<serde_json::Value>,
+    /// What its numbers count, such as `dB` or `s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+/// The folders inside a folder of the computer the server runs on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderList {
+    /// The folder, as an absolute path.
+    pub path: String,
+    /// The folder that holds it, or `None` at the top.
+    pub parent: Option<String>,
+    /// Without hidden ones, by name.
+    pub folders: Vec<FolderInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderInfo {
+    pub name: String,
+    /// Whether it holds a project: a `trama.yaml`.
+    pub project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

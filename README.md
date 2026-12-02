@@ -91,6 +91,10 @@ trama set clock.tempo 96     # as a knob would
 trama remove seq
 ```
 
+A step sequencer, and a looper on a clock, play only with a clock connected
+to their `clock` input, as `trama connect clock.clock seq.clock` does;
+`trama status` warns about one without.
+
 `trama connect` takes what produces first and what receives second. Points
 are written `device.control`, `device.pad:4,5`, `device.pads:1-4,1-8` (rows 1
 to 4, columns 1 to 8), `device.row_buttons:5-8`, `device.midi`,
@@ -101,10 +105,12 @@ from 1, and their MIDI number, 0 to 127 as every manual prints it:
 `keys.keys:1` is every key), `keys.knob:1,74` (control change 74) and
 `keys.bend:1` (the pitch bend wheel). Connecting controls to a module's
 input also lights them with the module's light of the same name, when they
-have lights; `--no-lights` connects only the presses. `--map 0..1:60..180`
-and `--curve exponential` transform a moving value on its way; without
-them, a control's whole travel covers a span that suits the input, which
-`trama ports` shows: a knob turns `clock.tempo` from 60 to 180 BPM. `trama
+have lights and no other connection lights them already; `--no-lights`
+connects only the presses. `--map 0..1:60..180` and `--curve exponential`
+transform a moving value on its way; without them, a control's whole travel
+covers a span that suits the input, which `trama ports` shows: a knob turns
+`clock.tempo` from 60 to 180 BPM. Connecting again what is connected
+already changes its transform, without cutting it on the way. `trama
 connect --learn seq.play` waits for a control to move and connects it, so
 no one needs to know what it is called; for an input shaped like a grid, it
 waits for two pads at opposite corners of the zone, or the first and last
@@ -120,7 +126,7 @@ A project is a folder:
 
 ```
 my-song/
-├── trama.yaml   the modules, with their settings and what was played into them, and the connections
+├── trama.yaml   the modules, with their settings and what was played into them, the connections, and where the web page draws them
 ├── gear.yaml    the devices it uses and how to recognise them
 ├── loops/       what the loopers recorded, one WAV file per clip
 ├── samples/     the sound files its samplers play (see "Trama's sampler")
@@ -141,9 +147,9 @@ autosave off and unsaved changes, the first Ctrl+C on the server says so,
 and a second one quits without saving.
 
 The server listens on localhost only, and answers only programs on this
-computer and its own pages. Its address shows the same status in a
-browser. `--port` picks another port; commands find the server whatever
-its port. One server runs at a time. [The
+computer and its own pages. Its address opens its web page in a browser
+(see "The web page"). `--port` picks another port; commands find the server
+whatever its port. One server runs at a time. [The
 architecture](docs/architecture.md#the-server) describes the API.
 
 Two more options say how this computer runs the sound card, whatever
@@ -153,6 +159,31 @@ sound card's inputs" and "Looping"):
 ```sh
 cargo run --release -- --block-size 128 --latency-trim -2
 ```
+
+### The web page
+
+The server's address, `http://localhost:8726`, opens Trama's web page in a
+browser on the same computer. The page is one more client of the server,
+like the commands: what it does, a command can do too, and several pages at
+once see the same project and its changes.
+
+- The patch is a canvas: a box for each device and module, a cable for each
+  connection, coloured by what it carries: audio, control, notes, clock,
+  and the light back to a control, drawn over its press. A grid's box draws
+  its pads, coloured by the zone each one goes to. A missing device and its
+  cables stand out, and so does a `clock` input with no clock connected.
+- Dragging from what produces to what receives connects them; an input of
+  a module can also learn the next control that moves. Dragging across a
+  grid's pads marks a zone, or one pad. A cable's panel sets its map and
+  curve, and disconnects it.
+- It adds modules, from their settings or a preset, and the devices plugged
+  in; replaces a missing device with another of its kind; removes them.
+- It plays and stops the main clock, sets its tempo, and saves, opens and
+  closes projects, choosing folders with a browser of this computer's.
+
+Where each box sits is saved in the project's `trama.yaml`, so moving one is
+a change like any other. A project without places is laid out in columns:
+devices that send, modules, devices that receive.
 
 ### Devices
 
@@ -464,7 +495,8 @@ Controls:
 
 The looper's tracks are stereo: each records inputs 1 and 2 of the
 system's default input and plays to outputs 1 and 2. Loops follow the main
-clock: a press on an empty clip records from the next bar, another press
+clock, connected to the looper's `clock` input: a press on an empty clip
+records from the next bar, another press
 ends the recording at the end of a bar and plays it, and a press on a clip
 that plays stops it on the next bar. A loop lasts whole bars and follows
 the tempo like tape: faster is also higher. A looper added with `trama add

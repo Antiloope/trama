@@ -2,9 +2,10 @@
 
 //! The modules Trama ships.
 //!
-//! Every project has one [`clock`], its main clock. Step sequencers,
-//! gains, loopers, keyboards, synths, samplers and recorders are added as
-//! needed, each with settings of its own.
+//! Every project has one [`clock`], its main clock, which the modules that
+//! follow a tempo follow once their `clock` input is connected to it. Step
+//! sequencers, gains, loopers, keyboards, synths, samplers and recorders are
+//! added as needed, each with settings of its own.
 
 pub mod clock;
 pub mod gain;

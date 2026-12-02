@@ -13,6 +13,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 clap = { version = "4.6.10", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 ctrlc = "3.5.3"
+form_urlencoded = "1.2.3"
 hound = "3.5.1"
 jiff = "0.2.46"
 rtrb = "0.4.1"

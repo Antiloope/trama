@@ -17,12 +17,13 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use file::{ModuleEntry, ProjectFile, SamplerEntry};
+use file::{Layout, ModuleEntry, ProjectFile, SamplerEntry};
 use gear::Gear;
 use trama_core::Core;
 use trama_engine::ClipAudio;
 use trama_protocol::ModuleId;
 
+use crate::api::{FolderInfo, FolderList};
 use crate::samples::{self, SampleInfo};
 
 /// The file of a project, in its folder.
@@ -60,6 +61,35 @@ pub fn is_project(folder: &Path) -> bool {
     file_path(folder).is_file()
 }
 
+/// The folders inside `folder`, an absolute path, by name: hidden ones and
+/// names that are not text are left out.
+pub fn folders(folder: &Path) -> Result<FolderList, String> {
+    if !folder.is_absolute() {
+        return Err(format!("{} is not an absolute path", folder.display()));
+    }
+    let folder =
+        fs::canonicalize(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let entries =
+        fs::read_dir(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let mut folders: Vec<FolderInfo> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            (!name.starts_with('.')).then(|| FolderInfo {
+                project: is_project(&entry.path()),
+                name,
+            })
+        })
+        .collect();
+    folders.sort_by_key(|folder| folder.name.to_lowercase());
+    Ok(FolderList {
+        path: folder.display().to_string(),
+        parent: folder.parent().map(|parent| parent.display().to_string()),
+        folders,
+    })
+}
+
 /// A project read from its folder.
 pub struct Opened {
     pub core: Core,
@@ -72,6 +102,8 @@ pub struct Opened {
     pub samples: BTreeMap<String, SampleInfo>,
     /// What could not be read and was left out.
     pub warnings: Vec<String>,
+    /// Where its boxes sit on the web page's canvas.
+    pub layout: Layout,
 }
 
 /// Reads the project in `folder`, every clip its loopers recorded, and
@@ -160,6 +192,7 @@ pub fn open(folder: &Path) -> Result<Opened, String> {
         clips,
         samples,
         warnings,
+        layout: project.layout,
     })
 }
 

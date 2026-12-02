@@ -229,6 +229,7 @@ fn looper_patch() -> EnginePatch {
             scenes: 2,
             channels: 2,
             seconds: 4,
+            synced: true,
             clock: Some(module("clock")),
         },
     );
@@ -239,6 +240,7 @@ fn looper_patch() -> EnginePatch {
             scenes: 1,
             channels: 1,
             seconds: 2,
+            synced: false,
             clock: None,
         },
     );

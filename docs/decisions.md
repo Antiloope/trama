@@ -149,8 +149,15 @@ musician could not tell which one it shows.
 A press and its light are still two connections, but `trama connect` from
 controls to a module's input makes both when the module has a light of the
 same name: a grid that edits a pattern and stays dark is almost never what
-anyone wants. `--no-lights` makes the press alone, for a control another
-module already lights.
+anyone wants. When another connection lights those controls already, it
+keeps them and the press is made alone: a pad of a zone also sent to
+another input stays lit by its zone, which is what it is part of.
+`--no-lights` makes the press alone on purpose.
+
+Connecting again what is connected already changes its transform, in one
+step. Disconnecting and connecting again would leave the control doing
+nothing in between, and a command or the page that only wants another map
+should not have to know the connection was there.
 
 ## MIDI timing through anchors
 
@@ -268,12 +275,21 @@ A looper's recordings are the exception: they are audio, minutes of it,
 and only the engine holds them. A looper in both patches, by node id, keeps
 its memory and its loops, and a recorder its tape.
 
-## One main clock, and nothing assumes it is the only one
+## One main clock, connected and never assumed
 
-Every project has a main clock, as a mixer has a main output, and modules
-that follow a tempo follow it. The engine runs any number of clocks, each
-step player names the one it follows, and a sequencer's `clock` input
-takes another clock when one is connected. MIDI clock to a synth is a
+Every project has a main clock, as a mixer has a main output. A module
+that follows a tempo follows the clock connected to its `clock` input, and
+plays only while one is: nothing is connected by default, and a patch says
+what follows what in its connections, where the canvas and `trama.yaml`
+show it, instead of in a rule nobody sees. A sequencer without a clock has
+no step player in the engine; a looper on a clock without one keeps its
+loops and stops its tracks, as with a clock that is stopped, and the status
+warns about both. A project saved while modules followed the main clock
+without a connection opens with those warnings; its user connects the
+clock.
+
+The engine runs any number of clocks, each step player names the one it
+follows, and nothing assumes there is only one. MIDI clock to a synth is a
 connection, like notes.
 
 ## Bars have four beats
@@ -736,7 +752,34 @@ could start the transport, or turn up a gain. So the server answers only request
 localhost with its port, which defeats a site that points its own name at
 this computer, and refuses any `Origin` other than its own pages. Controls
 must be JSON, which a page of another site cannot post without the
-browser asking first, and the server never says yes.
+browser asking first, and the server never says yes. Trama's own page may
+not be framed by another site, which could trick a click on it, and loads
+and talks to nothing but this server.
+
+## The web page is one more client, built into the program
+
+The page is plain HTML, CSS and JavaScript, embedded in the `trama`
+binary, so there is nothing to install or build, and it is always the page
+of the server that serves it. It works on any screen with a browser, and
+keeping it a client of the same API as the commands keeps Trama usable
+with no screen at all. It draws what the changes WebSocket says and asks
+the API for everything else: the server decides, refuses with its reason,
+and the page shows it, so nothing the core knows is written twice. It
+replaces the status in plain text at the server's address, which `trama
+status` prints.
+
+The API gives the page what it would otherwise have to work out: each
+connection in parts as well as its text, what each device offers as its
+adapter knows it, and each kind of module with its settings, their ranges
+and their defaults.
+
+## The canvas is part of the project
+
+Where each box sits on the page's canvas is saved in `trama.yaml`, so
+every page shows the same canvas, it travels with the project, and it
+diffs with the rest of the patch. Moving a box is a change like any other.
+The page browses the folders of the computer the server runs on through
+the API, since a browser gives a page no paths.
 
 ## Commands press and turn what a control would
 

@@ -8,7 +8,8 @@ use trama_core::modules::keyboard::KeyboardSettings;
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::modules::step_sequencer::StepSequencerSettings;
 use trama_core::{
-    Connection, Core, DeviceKind, ModuleSettings, ModuleState, Output, PatchError, Point, Zone,
+    Connection, Core, DeviceKind, MAIN_CLOCK, ModuleSettings, ModuleState, Output, PatchError,
+    Point, Zone,
 };
 use trama_protocol::midi::CC_ALL_NOTES_OFF;
 use trama_protocol::{
@@ -77,6 +78,10 @@ fn core(settings: SamplerSettings) -> Core {
         (
             Point::module(module("seq"), "notes"),
             Point::module(module("drums"), "notes"),
+        ),
+        (
+            Point::module(MAIN_CLOCK, "clock"),
+            Point::module(module("seq"), "clock"),
         ),
         (
             Point::module(module("drums"), "out_left"),

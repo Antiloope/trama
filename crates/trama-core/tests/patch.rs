@@ -11,8 +11,8 @@ use trama_core::{
     Zone,
 };
 use trama_protocol::{
-    Action, Cell, Channel, Color, Command, Control, DeviceId, EngineCommand, Input, Light,
-    MidiMessage, ModuleId, NodeKind, Notification, StepNote,
+    Action, Cell, Channel, Color, Command, Control, DeviceId, EngineCommand, EngineEvent, Input,
+    Light, MidiMessage, ModuleId, NodeKind, Notification, StepNote,
 };
 
 fn device(name: &str) -> DeviceId {
@@ -64,8 +64,8 @@ fn sequencer_on(channel: u8, rows: u8) -> ModuleSettings {
 }
 
 /// Devices `pads` (a grid), `knobs` (a gamepad), `bass-synth` and
-/// `lead-synth`, and a sequencer on channel 1 called `bass` playing the
-/// device `bass-synth`.
+/// `lead-synth`, and a sequencer on channel 1 called `bass`, on the main
+/// clock, playing the device `bass-synth`.
 fn core() -> Core {
     let mut core = Core::new(120.0);
     for (name, kind) in [
@@ -82,7 +82,16 @@ fn core() -> Core {
         Point::Midi(device("bass-synth")),
     ))
     .unwrap();
+    core.connect(on_the_clock(module("bass"))).unwrap();
     core
+}
+
+/// The main clock to `module`'s clock input.
+fn on_the_clock(module: ModuleId) -> Connection {
+    Connection::new(
+        Point::module(MAIN_CLOCK, "clock"),
+        Point::module(module, "clock"),
+    )
 }
 
 fn engine_commands(out: &[Output]) -> Vec<EngineCommand> {
@@ -175,6 +184,88 @@ fn a_transform_maps_a_knob_onto_a_tempo() {
 }
 
 #[test]
+fn connecting_again_changes_the_transform() {
+    let mut core = core();
+    let tempo = Point::module(MAIN_CLOCK, "tempo");
+    core.connect(Connection::new(knob("speed"), tempo)).unwrap();
+    core.start();
+    let slower = Transform::linear((0.0, 1.0), (100.0, 140.0));
+    assert_eq!(
+        core.connect(Connection::new(knob("speed"), tempo).with(slower)),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        core.connections()
+            .iter()
+            .filter(|c| c.to == tempo)
+            .map(|c| c.transform)
+            .collect::<Vec<_>>(),
+        vec![Some(slower)],
+        "one connection, with the new transform"
+    );
+    assert_eq!(
+        engine_commands(&core.handle_input(&turn("speed", 1.0))),
+        vec![EngineCommand::SetTempo {
+            clock: MAIN_CLOCK,
+            bpm: 140.0
+        }]
+    );
+    core.connect(Connection::new(knob("speed"), tempo)).unwrap();
+    assert_eq!(
+        engine_commands(&core.handle_input(&turn("speed", 1.0))),
+        vec![EngineCommand::SetTempo {
+            clock: MAIN_CLOCK,
+            bpm: 180.0
+        }],
+        "back to the input's span, 60 to 180 BPM"
+    );
+}
+
+#[test]
+fn a_sequencer_plays_only_with_a_clock() {
+    let mut core = core();
+    let bass = module("bass");
+    assert_eq!(core.take_engine_patch().unwrap().step_players.len(), 1);
+    assert_eq!(core.without_clock(), Vec::new());
+    core.start();
+    // It plays step 1, then its clock goes.
+    core.handle_engine_event(EngineEvent::StepStarted {
+        player: bass,
+        step: 0,
+        at_sample: 0,
+    });
+    let out = core.disconnect(
+        &Point::module(MAIN_CLOCK, "clock"),
+        &Point::module(bass, "clock"),
+    );
+    assert!(
+        out.unwrap()
+            .contains(&Output::Notify(Notification::Playhead {
+                module: bass,
+                step: None
+            })),
+        "it stops where it was"
+    );
+    assert!(core.take_engine_patch().unwrap().step_players.is_empty());
+    assert_eq!(core.without_clock(), vec![bass]);
+    assert!(
+        core.handle_engine_event(EngineEvent::Stopped { clock: MAIN_CLOCK })
+            .is_empty(),
+        "a clock it does not follow says nothing to it"
+    );
+    core.connect(on_the_clock(bass)).unwrap();
+    let patch = core.take_engine_patch().unwrap();
+    assert_eq!(
+        patch
+            .step_players
+            .iter()
+            .map(|p| (p.id, p.clock))
+            .collect::<Vec<_>>(),
+        vec![(bass, MAIN_CLOCK)]
+    );
+}
+
+#[test]
 fn a_transform_can_turn_a_value_upside_down() {
     let mut core = core();
     core.connect(
@@ -255,6 +346,7 @@ fn two_sequencers_share_a_grid_and_play_on_their_own_channels() {
     let mut core = core();
     let lead = module("lead");
     core.add_module(lead, sequencer_on(2, 4)).unwrap();
+    core.connect(on_the_clock(lead)).unwrap();
     core.connect(Connection::new(
         Point::module(lead, "notes"),
         Point::Midi(device("lead-synth")),
@@ -467,8 +559,12 @@ fn connections_that_cannot_work_are_refused() {
         Err(PatchError::InvalidZone)
     );
     assert_eq!(
-        core.connect(Connection::new(notes, Point::Midi(device("bass-synth")))),
-        Err(PatchError::AlreadyConnected)
+        core.connect(
+            Connection::new(notes, Point::Midi(device("bass-synth")))
+                .with(Transform::linear((0.0, 1.0), (0.0, 2.0)))
+        ),
+        Err(PatchError::InvalidTransform),
+        "notes take no transform, even on a connection that exists"
     );
 
     let tempo = Point::module(MAIN_CLOCK, "tempo");
@@ -585,6 +681,7 @@ fn modules_added_while_playing_show_up_at_once() {
     core.take_engine_patch();
     let lead = module("lead");
     core.add_module(lead, sequencer_on(2, 8)).unwrap();
+    core.connect(on_the_clock(lead)).unwrap();
     let out = core
         .connect(Connection::new(
             Point::module(lead, "octave_up"),

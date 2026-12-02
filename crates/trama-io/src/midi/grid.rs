@@ -5,7 +5,7 @@
 //! the model it uses and connect it like any other grid.
 
 use crossbeam_channel::Receiver;
-use trama_protocol::{DeviceId, Input, Notification};
+use trama_protocol::{Control, DeviceId, Input, Notification};
 
 use super::launchpad_x::{self, LaunchpadX};
 use crate::error::Result;
@@ -39,6 +39,22 @@ impl GridModel {
             GridModel::LaunchpadX => launchpad_x::DEFAULT_PORT,
         }
     }
+
+    /// The controls it has, each with a light.
+    pub fn layout(self) -> GridLayout {
+        match self {
+            GridModel::LaunchpadX => launchpad_x::LAYOUT,
+        }
+    }
+}
+
+/// The controls of a model of grid: `rows` by `columns` pads, a button
+/// beside each row, and controls called by a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridLayout {
+    pub rows: u8,
+    pub columns: u8,
+    pub named: &'static [Control],
 }
 
 /// A grid controller, connected through its model's adapter.

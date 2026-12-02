@@ -329,7 +329,7 @@ fn a_recording_the_engine_drops_leaves_the_clip_empty() {
 }
 
 #[test]
-fn a_synced_looper_follows_the_main_clock_and_a_free_one_none() {
+fn a_synced_looper_follows_the_clock_connected_to_it_and_a_free_one_none() {
     let mut synced = core();
     let (_, kind) = looper_node(&mut synced);
     assert!(matches!(
@@ -339,7 +339,23 @@ fn a_synced_looper_follows_the_main_clock_and_a_free_one_none() {
             scenes: SCENES,
             channels: 1,
             seconds: 10,
-            clock: Some(MAIN_CLOCK)
+            synced: true,
+            clock: None
+        }
+    ));
+    synced
+        .connect(Connection::new(
+            Point::module(MAIN_CLOCK, "clock"),
+            Point::module(looper(), "clock"),
+        ))
+        .unwrap();
+    let (_, kind) = looper_node(&mut synced);
+    assert!(matches!(
+        kind,
+        NodeKind::Looper {
+            synced: true,
+            clock: Some(MAIN_CLOCK),
+            ..
         }
     ));
     let mut free = core_with(LooperSettings {
@@ -347,7 +363,14 @@ fn a_synced_looper_follows_the_main_clock_and_a_free_one_none() {
         ..settings()
     });
     let (_, kind) = looper_node(&mut free);
-    assert!(matches!(kind, NodeKind::Looper { clock: None, .. }));
+    assert!(matches!(
+        kind,
+        NodeKind::Looper {
+            synced: false,
+            clock: None,
+            ..
+        }
+    ));
     assert!(
         free.ports(looper())
             .unwrap()

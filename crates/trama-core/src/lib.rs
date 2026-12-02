@@ -17,8 +17,9 @@
 //! 4. when modules or connections change, describe the engine patch anew
 //!    ([`Core::take_engine_patch`]).
 //!
-//! Every project has a main clock, [`MAIN_CLOCK`]; modules that follow a
-//! tempo follow it unless their `clock` input is connected to another.
+//! Every project has a main clock, [`MAIN_CLOCK`]. A module that follows a
+//! tempo follows the clock connected to its `clock` input, and plays only
+//! while one is: nothing is connected by default.
 //!
 //! A device and a module of the patch never share a name, so the text of
 //! a point ([`text`]) can only mean one of them.
@@ -327,6 +328,23 @@ impl Core {
         self.modules.iter().map(|s| s.id)
     }
 
+    /// The modules that follow a tempo with no clock connected to them, so
+    /// they do not play.
+    pub fn without_clock(&self) -> Vec<ModuleId> {
+        self.modules
+            .iter()
+            .filter(|slot| {
+                let follows = slot
+                    .module
+                    .ports()
+                    .iter()
+                    .any(|p| p.direction == Direction::Input && p.kind == PortKind::Clock);
+                follows && self.clock_of(slot.id).is_none()
+            })
+            .map(|slot| slot.id)
+            .collect()
+    }
+
     /// Module `id`'s definition: its inputs and outputs.
     pub fn ports(&self, id: ModuleId) -> Option<&[Port]> {
         Some(self.slot(id)?.module.ports())
@@ -418,7 +436,24 @@ impl Core {
             .then(|| Connection::new(Point::module(module, light.name), connection.from))
     }
 
+    /// Connects `connection`. One that is connected already takes the
+    /// transform of `connection` instead, in one step, so what it carries
+    /// never stops on the way.
     pub fn connect(&mut self, connection: Connection) -> Result<Vec<Output>, PatchError> {
+        if let Some(index) = self
+            .connections
+            .iter()
+            .position(|c| c.from == connection.from && c.to == connection.to)
+        {
+            if let Some(transform) = connection.transform {
+                let kind = self.carries(&self.connections[index]);
+                if kind != PortKind::Control || !transform.is_valid() {
+                    return Err(PatchError::InvalidTransform);
+                }
+            }
+            self.connections[index].transform = connection.transform;
+            return Ok(Vec::new());
+        }
         let kind = self.check(&connection)?;
         self.connections.push(connection);
         if matches!(kind, PortKind::Audio | PortKind::Notes | PortKind::Clock) {
@@ -444,6 +479,23 @@ impl Core {
         let connection = self.connections.remove(index);
         let mut out = Vec::new();
         self.unlight(&connection, &mut out);
+        // A module that loses its clock stops, whatever the clock does.
+        if let (Point::Module { module: clock, .. }, Point::Module { module, port }) =
+            (connection.from, connection.to)
+        {
+            let lost_clock = self
+                .port(module, port, Direction::Input)
+                .is_ok_and(|p| p.kind == PortKind::Clock);
+            if lost_clock {
+                if let Some(slot) = self.modules.iter_mut().find(|s| s.id == module) {
+                    let mut effects = Effects::default();
+                    slot.module
+                        .engine_event(EngineEvent::Stopped { clock }, &mut effects);
+                    self.route(module, effects, &mut out);
+                }
+                self.refresh_lights(&mut out);
+            }
+        }
         // A note held by what was connected would never be let go.
         if let Point::Module { module, port } = connection.to {
             let notes = self
@@ -713,8 +765,8 @@ impl Core {
         }
     }
 
-    /// The clock module `id` follows, if it follows one: the one connected
-    /// to its clock input, or the main clock.
+    /// The clock module `id` follows: the one connected to its clock input,
+    /// if it has one and something is connected to it.
     fn clock_of(&self, id: ModuleId) -> Option<ModuleId> {
         let input = self
             .slot(id)?
@@ -722,15 +774,14 @@ impl Core {
             .ports()
             .iter()
             .find(|p| p.direction == Direction::Input && p.kind == PortKind::Clock)?;
-        let connected = self.connections.iter().find_map(|c| match (c.from, c.to) {
+        self.connections.iter().find_map(|c| match (c.from, c.to) {
             (Point::Module { module: clock, .. }, Point::Module { module, port })
                 if module == id && port == input.name =>
             {
                 Some(clock)
             }
             _ => None,
-        });
-        Some(connected.unwrap_or(MAIN_CLOCK))
+        })
     }
 
     /// Sends the light of every lit control that changed.
@@ -897,13 +948,6 @@ impl Core {
                 return Err(PatchError::InvalidTransform);
             }
         }
-        if self
-            .connections
-            .iter()
-            .any(|c| c.from == from && c.to == to)
-        {
-            return Err(PatchError::AlreadyConnected);
-        }
         // An input and an output may share a name, so a port is only taken
         // by a connection at the same end.
         for (point, end, is_from) in [(from, source, true), (to, destination, false)] {
@@ -1068,16 +1112,21 @@ impl Core {
                     pulses_per_step,
                     gate_pulses,
                     pattern,
-                } => patch.step_players.push(StepPlayerDescription {
-                    id: slot.id,
-                    clock: self.clock_of(slot.id).unwrap_or(MAIN_CLOCK),
-                    channel,
-                    pulses_per_step,
-                    gate_pulses,
-                    pattern,
-                    midi_to: midi_to(PortKind::Notes),
-                    nodes: self.instruments_of(slot.id),
-                }),
+                } => {
+                    // Without a clock there is nothing to step to.
+                    if let Some(clock) = self.clock_of(slot.id) {
+                        patch.step_players.push(StepPlayerDescription {
+                            id: slot.id,
+                            clock,
+                            channel,
+                            pulses_per_step,
+                            gate_pulses,
+                            pattern,
+                            midi_to: midi_to(PortKind::Notes),
+                            nodes: self.instruments_of(slot.id),
+                        });
+                    }
+                }
                 EngineHalf::Node(kind) => {
                     patch.graph.add(slot.node, kind);
                 }
@@ -1088,7 +1137,7 @@ impl Core {
                     seconds,
                     synced,
                 } => {
-                    let clock = synced.then(|| self.clock_of(slot.id).unwrap_or(MAIN_CLOCK));
+                    let clock = if synced { self.clock_of(slot.id) } else { None };
                     patch.graph.add(
                         slot.node,
                         NodeKind::Looper {
@@ -1096,6 +1145,7 @@ impl Core {
                             scenes,
                             channels,
                             seconds,
+                            synced,
                             clock,
                         },
                     );

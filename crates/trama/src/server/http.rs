@@ -10,16 +10,21 @@
 //! It listens on 127.0.0.1 and ::1 only. Any page open in a browser on the
 //! same computer can send requests to localhost, so a request whose `Host`
 //! is not this server, or whose `Origin` is another site, is refused.
+//!
+//! It also serves the web page, embedded in the program: `/`, `/trama.css`
+//! and `/trama.js`. Their headers keep the page from loading anything from
+//! elsewhere and other sites from framing it.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Json, Path, Request, State};
+use axum::extract::{Json, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -39,7 +44,12 @@ use crate::api::{
     RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, STATUS_PATH,
     UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
+use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH};
 use crate::presets::{Preset, Presets};
+
+const PAGE: &str = include_str!("../page/index.html");
+const PAGE_CSS: &str = include_str!("../page/trama.css");
+const PAGE_JS: &str = include_str!("../page/trama.js");
 
 /// The changes a WebSocket client may have waiting before it is let go.
 const WATCHER_QUEUE: usize = 4096;
@@ -117,6 +127,11 @@ async fn serve(
 ) -> io::Result<()> {
     let app = Router::new()
         .route("/", get(page))
+        .route("/trama.css", get(page_css))
+        .route("/trama.js", get(page_js))
+        .route(KINDS_PATH, get(kinds))
+        .route(LAYOUT_PATH, post(layout))
+        .route(FOLDERS_PATH, get(folders))
         .route(STATUS_PATH, get(status))
         .route(CONTROL_PATH, post(control))
         .route(LOAD_PATH, post(load))
@@ -288,10 +303,84 @@ async fn only_this_server(State(api): State<Api>, request: Request, next: Next) 
     }
 }
 
+/// A file of the web page, with headers that let it load only from this
+/// server, talk only to it, and keep other sites from framing it.
+fn asset(port: u16, content_type: &str, body: &'static str) -> Response {
+    // Browsers take no IPv6 address here; 'self' covers a page opened on
+    // one.
+    let sockets: Vec<String> = ["localhost", "127.0.0.1"]
+        .iter()
+        .map(|host| format!("ws://{host}:{port}"))
+        .collect();
+    let policy = format!(
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; connect-src 'self' {}; frame-ancestors 'none'; \
+         base-uri 'none'; form-action 'none'",
+        sockets.join(" ")
+    );
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::CONTENT_SECURITY_POLICY, policy),
+            (header::X_FRAME_OPTIONS, "DENY".into()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::REFERRER_POLICY, "no-referrer".into()),
+            (header::CACHE_CONTROL, "no-cache".into()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn page(State(api): State<Api>) -> Response {
-    match api.ask(ToProject::Status).await {
-        Some(status) => api::describe(&status, api.port).into_response(),
-        None => stopping(),
+    asset(api.port, "text/html; charset=utf-8", PAGE)
+}
+
+async fn page_css(State(api): State<Api>) -> Response {
+    asset(api.port, "text/css; charset=utf-8", PAGE_CSS)
+}
+
+async fn page_js(State(api): State<Api>) -> Response {
+    asset(api.port, "text/javascript; charset=utf-8", PAGE_JS)
+}
+
+async fn kinds() -> Response {
+    Json(crate::kinds::list()).into_response()
+}
+
+async fn layout(State(api): State<Api>, body: Result<Json<api::Place>, JsonRejection>) -> Response {
+    done(&api, body, ToProject::Layout).await
+}
+
+/// The folders in `?path=`, or in the folder that holds the open project,
+/// or in the home folder.
+async fn folders(State(api): State<Api>, RawQuery(query): RawQuery) -> Response {
+    let asked = query.and_then(|query| {
+        form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "path")
+            .map(|(_, value)| PathBuf::from(value.into_owned()))
+    });
+    let folder = match asked {
+        Some(folder) => folder,
+        None => {
+            let Some(status) = api.ask(ToProject::Status).await else {
+                return stopping();
+            };
+            status
+                .project
+                .folder
+                .and_then(|open| std::path::Path::new(&open).parent().map(PathBuf::from))
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("/"))
+        }
+    };
+    match tokio::task::spawn_blocking(move || crate::project::folders(&folder)).await {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(reason)) => error(StatusCode::BAD_REQUEST, reason),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the folders could not be read",
+        ),
     }
 }
 

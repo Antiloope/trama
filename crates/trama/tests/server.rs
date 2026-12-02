@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama::api::{
-    Action, AddRequest, CHANGES_PATH, Cell, Change, ChopRequest, ConnectRequest, ControlRequest,
-    DeviceInfo, DisconnectRequest, Event, ImportRequest, LoadRequest, ModuleInfo, Note, PadSample,
-    Project, RemoveRequest, ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest,
-    SavePresetRequest, SaveRequest, Status, UnloadRequest, UsePresetRequest, UseRequest,
+    Action, AddRequest, CHANGES_PATH, Cell, Change, ChopRequest, ConnectRequest, ConnectionInfo,
+    ControlRequest, DeviceInfo, DisconnectRequest, Event, GridSize, ImportRequest, LEARN_PATH,
+    LoadRequest, ModuleInfo, Note, Offers, PadSample, Part, Place, Project, RemoveRequest,
+    ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest, SavePresetRequest, SaveRequest,
+    Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, ModuleEntry, SamplerEntry, SequencerEntry};
@@ -102,6 +103,26 @@ fn connect(client: &Client, from: &str, to: &str) -> Vec<String> {
         })
         .unwrap()
         .connections
+        .into_iter()
+        .map(|c| c.text)
+        .collect()
+}
+
+/// Sends a request and leaves it waiting for its answer.
+fn raw_post(port: u16, path: &str, body: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    stream
+}
+
+fn texts(connections: &[ConnectionInfo]) -> Vec<&str> {
+    connections.iter().map(|c| c.text.as_str()).collect()
 }
 
 /// Events until one that `wanted` picks.
@@ -340,14 +361,24 @@ fn a_port_in_use_is_reported() {
 }
 
 #[test]
-fn the_page_shows_the_status_as_text() {
+fn the_page_is_served_and_kept_to_itself() {
     let running = start();
     let port = running.server.port();
-    let response = raw_get(port, "/", &format!("Host: localhost:{port}\r\n"));
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("text/plain"), "{response}");
-    assert!(response.contains("the scratch project"), "{response}");
-    assert!(response.contains("stopped, 120 BPM"), "{response}");
+    let host = format!("Host: localhost:{port}\r\n");
+    for (path, kind, part) in [
+        ("/", "text/html", "<script src=\"/trama.js\""),
+        ("/trama.js", "text/javascript", "/api/changes"),
+        ("/trama.css", "text/css", "--audio"),
+    ] {
+        let response = raw_get(port, path, &host);
+        let lower = response.to_lowercase();
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(lower.contains(&format!("content-type: {kind}")), "{path}");
+        assert!(response.contains(part), "{path}");
+        assert!(lower.contains("x-frame-options: deny"), "{path}");
+        assert!(lower.contains("frame-ancestors 'none'"), "{path}");
+        assert!(lower.contains("script-src 'self';"), "{path}");
+    }
 }
 
 #[test]
@@ -448,9 +479,8 @@ fn a_patch_built_with_requests_is_saved_and_opens_again() {
         vec!["clock.clock -> seq.clock"]
     );
     wait_for(&mut socket, |e| {
-        *e == Event::Change(Change::Connected {
-            connection: "clock.clock -> seq.clock".into(),
-        })
+        matches!(e, Event::Change(Change::Connected { connection })
+            if connection.text == "clock.clock -> seq.clock")
     });
     client
         .control(&ControlRequest {
@@ -514,8 +544,8 @@ fn a_patch_built_with_requests_is_saved_and_opens_again() {
         ]
     );
     assert_eq!(
-        opened.connections,
-        vec!["monitor.out -> audio-out.1", "clock.clock -> seq.clock"]
+        texts(&opened.connections),
+        ["monitor.out -> audio-out.1", "clock.clock -> seq.clock"]
     );
     assert!(opened.state.contains(&Change::Step {
         module: "seq".into(),
@@ -532,7 +562,7 @@ fn a_patch_built_with_requests_is_saved_and_opens_again() {
             discard: false,
         })
         .unwrap();
-    assert_eq!(gone.connections, vec!["clock.clock -> seq.clock"]);
+    assert_eq!(texts(&gone.connections), ["clock.clock -> seq.clock"]);
     let gone = client
         .disconnect(&DisconnectRequest {
             from: "monitor.out".into(),
@@ -540,7 +570,7 @@ fn a_patch_built_with_requests_is_saved_and_opens_again() {
             lights: true,
         })
         .unwrap();
-    assert_eq!(gone.connections, vec!["monitor.out -> audio-out.1"]);
+    assert_eq!(texts(&gone.connections), ["monitor.out -> audio-out.1"]);
     assert!(client.connections().unwrap().connections.is_empty());
 }
 
@@ -762,6 +792,19 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
         kind: "grid".into(),
         looks_for: "launchpad-x".into(),
         connected: None,
+        offers: Offers {
+            pads: Some(GridSize {
+                rows: 8,
+                columns: 8,
+            }),
+            named: [
+                "up", "down", "left", "right", "session", "note", "custom", "capture",
+            ]
+            .map(String::from)
+            .to_vec(),
+            lights: true,
+            ..Offers::default()
+        },
     };
     assert!(matches!(
         wait_for(&mut socket, |e| matches!(e, Event::Change(Change::Device(_)))).pop(),
@@ -1127,4 +1170,294 @@ fn samples_are_imported_and_put_on_pads_through_the_api() {
         })
         .unwrap_err();
     assert!(error.to_string().contains("no looper"), "{error}");
+}
+
+#[test]
+fn connections_come_as_text_and_in_parts() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_sequencer(&client, "seq");
+    client
+        .use_device(&UseRequest {
+            name: "pads".into(),
+            device: DeviceEntry::Grid(GridEntry {
+                model: "launchpad-x".into(),
+                port: None,
+            }),
+            discard: false,
+        })
+        .unwrap();
+    connect(&client, "clock.clock", "seq.clock");
+    connect(&client, "pads.pads:1-4,1-4", "seq.grid");
+    let connections = client.status().unwrap().connections;
+    let clock = &connections[0];
+    assert_eq!(clock.text, "clock.clock -> seq.clock");
+    assert_eq!(
+        (clock.from.of.as_str(), &clock.from.part),
+        (
+            "clock",
+            &Part::Port {
+                port: "clock".into()
+            }
+        )
+    );
+    let zone = &connections[1];
+    assert_eq!(zone.from.text, "pads.pads:1-4,1-4");
+    assert_eq!(
+        zone.from.part,
+        Part::Pads {
+            rows: [1, 4],
+            columns: [1, 4]
+        }
+    );
+    assert_eq!(connections[2].to.of, "pads", "the light back");
+}
+
+#[test]
+fn connecting_again_changes_the_transform() {
+    let running = start();
+    let port = running.server.port();
+    let client = Client::at(port);
+    add_gain(&client, "fader");
+    client
+        .use_device(&UseRequest {
+            name: "joy".into(),
+            device: DeviceEntry::Gamepad(SystemDevice::default()),
+            discard: false,
+        })
+        .unwrap();
+    connect(&client, "joy.left_stick_y", "fader.level");
+    let mut socket = watch(port);
+    snapshot(&mut socket);
+    let made = client
+        .connect(&ConnectRequest {
+            from: "joy.left_stick_y".into(),
+            to: "fader.level".into(),
+            map: Some("-1..1:-60..0".into()),
+            curve: None,
+            lights: true,
+        })
+        .unwrap();
+    assert_eq!(
+        texts(&made.connections),
+        ["joy.left_stick_y -> fader.level, map -1..1:-60..0"]
+    );
+    let events = wait_for(&mut socket, |e| {
+        matches!(e, Event::Change(Change::Connected { .. }))
+    });
+    let changes: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Change(Change::Disconnected { connection }) => {
+                Some(format!("- {}", connection.text))
+            }
+            Event::Change(Change::Connected { connection }) => {
+                Some(format!("+ {}", connection.text))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "- joy.left_stick_y -> fader.level",
+            "+ joy.left_stick_y -> fader.level, map -1..1:-60..0"
+        ]
+    );
+    let connections = client.status().unwrap().connections;
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0].map.as_deref(), Some("-1..1:-60..0"));
+}
+
+#[test]
+fn a_module_without_a_clock_is_a_warning() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_sequencer(&client, "seq");
+    let warned = |client: &Client| {
+        client
+            .status()
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w == "seq has no clock connected, so it does not play")
+    };
+    assert!(warned(&client));
+    connect(&client, "clock.clock", "seq.clock");
+    assert!(!warned(&client));
+}
+
+#[test]
+fn boxes_keep_their_places_in_the_project() {
+    let running = start();
+    let port = running.server.port();
+    let client = Client::at(port);
+    add_sequencer(&client, "seq");
+    let mut socket = watch(port);
+    snapshot(&mut socket);
+    let place = Place {
+        name: "seq".into(),
+        x: 340,
+        y: -20,
+    };
+    client.layout(&place).unwrap();
+    wait_for(&mut socket, |e| {
+        *e == Event::Change(Change::Layout(place.clone()))
+    });
+    assert!(
+        client
+            .layout(&Place {
+                name: "nothing".into(),
+                x: 0,
+                y: 0
+            })
+            .is_err()
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let song = folder.path().join("song");
+    client
+        .save(&SaveRequest {
+            folder: Some(song.display().to_string()),
+        })
+        .unwrap();
+    let file = std::fs::read_to_string(song.join("trama.yaml")).unwrap();
+    assert!(
+        file.ends_with("layout:\n  seq:\n  - 340\n  - -20\n"),
+        "{file}"
+    );
+    client.autosave(false).unwrap();
+    client
+        .layout(&Place {
+            name: "clock".into(),
+            x: 20,
+            y: 20,
+        })
+        .unwrap();
+    assert!(
+        client.status().unwrap().project.unsaved,
+        "moving a box is a change"
+    );
+    client
+        .load(&LoadRequest {
+            folder: song.display().to_string(),
+            discard: true,
+        })
+        .unwrap();
+    assert_eq!(client.status().unwrap().layout, [place]);
+    client
+        .remove(&RemoveRequest {
+            name: "seq".into(),
+            discard: false,
+        })
+        .unwrap();
+    assert!(client.status().unwrap().layout.is_empty());
+}
+
+#[test]
+fn every_kind_is_described_with_what_add_takes() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let kinds = client.kinds().unwrap().kinds;
+    assert!(kinds.iter().all(|k| k.kind != "clock"));
+    for (index, kind) in kinds.iter().enumerate() {
+        let mut module = serde_json::Map::new();
+        module.insert("kind".into(), kind.kind.clone().into());
+        for setting in &kind.settings {
+            module.insert(setting.name.clone(), setting.default.clone());
+        }
+        let module: ModuleEntry = serde_json::from_value(module.into()).unwrap();
+        client
+            .add(&AddRequest {
+                name: format!("m-{index}"),
+                module,
+            })
+            .unwrap_or_else(|e| panic!("{}: {e}", kind.kind));
+    }
+}
+
+#[test]
+fn folders_are_listed_with_the_projects_among_them() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let folder = tempfile::tempdir().unwrap();
+    for name in ["beats", ".hidden", "Album"] {
+        std::fs::create_dir(folder.path().join(name)).unwrap();
+    }
+    std::fs::write(folder.path().join("a file"), "").unwrap();
+    client
+        .save(&SaveRequest {
+            folder: Some(folder.path().join("song").display().to_string()),
+        })
+        .unwrap();
+    let path = std::fs::canonicalize(folder.path()).unwrap();
+    let list = client.folders(Some(&path.display().to_string())).unwrap();
+    assert_eq!(list.path, path.display().to_string());
+    assert_eq!(
+        list.parent.as_deref(),
+        path.parent().map(|p| p.display().to_string()).as_deref()
+    );
+    let found: Vec<(&str, bool)> = list
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.project))
+        .collect();
+    assert_eq!(found, [("Album", false), ("beats", false), ("song", true)]);
+    assert_eq!(
+        client.folders(None).unwrap(),
+        list,
+        "the folder that holds the open project"
+    );
+    assert!(client.folders(Some("relative")).is_err());
+}
+
+#[test]
+fn a_learn_whose_client_goes_stops_waiting() {
+    let running = start();
+    let port = running.server.port();
+    let body = r#"{"to": "clock.play"}"#;
+    let first = raw_post(port, LEARN_PATH, body);
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut second = raw_post(port, LEARN_PATH, body);
+    second
+        .set_read_timeout(Some(Duration::from_millis(1500)))
+        .unwrap();
+    let mut answer = [0; 512];
+    let read = second.read(&mut answer);
+    assert!(
+        matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "the second learn waits for a control instead of being refused: {:?}",
+        read.map(|n| String::from_utf8_lossy(&answer[..n]).into_owned())
+    );
+}
+
+#[test]
+fn a_pad_taken_out_of_its_zone_keeps_the_zone_s_light() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    add_sequencer(&client, "seq");
+    client
+        .use_device(&UseRequest {
+            name: "pads".into(),
+            device: DeviceEntry::Grid(GridEntry {
+                model: "launchpad-x".into(),
+                port: None,
+            }),
+            discard: false,
+        })
+        .unwrap();
+    assert_eq!(
+        connect(&client, "pads.pads:1-4,1-4", "seq.grid"),
+        [
+            "pads.pads:1-4,1-4 -> seq.grid",
+            "seq.grid -> pads.pads:1-4,1-4"
+        ]
+    );
+    assert_eq!(
+        connect(&client, "pads.pad:1,1", "seq.clear"),
+        ["pads.pad:1,1 -> seq.clear"],
+        "one more connection, without the light"
+    );
+    assert_eq!(client.status().unwrap().connections.len(), 3);
 }

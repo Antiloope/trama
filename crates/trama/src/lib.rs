@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod client;
+pub mod kinds;
 pub mod presets;
 pub mod project;
 pub mod samples;

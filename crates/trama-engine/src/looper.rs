@@ -97,13 +97,14 @@ impl LooperShape {
                 scenes,
                 channels,
                 seconds,
-                clock,
+                synced,
+                ..
             } => Some(LooperShape {
                 tracks,
                 scenes,
                 channels,
                 seconds,
-                synced: clock.is_some(),
+                synced,
             }),
             _ => None,
         }
@@ -381,7 +382,13 @@ impl Looper {
                     cursor = end;
                 }
             }
+            // A clock that is stopped, or none at all for a looper that
+            // needs one: its tracks stay stopped.
             Some(_) => {
+                memory.halt(start, id, out);
+                memory.process(&mut io, 0..len, None, id, out);
+            }
+            None if memory.synced => {
                 memory.halt(start, id, out);
                 memory.process(&mut io, 0..len, None, id, out);
             }

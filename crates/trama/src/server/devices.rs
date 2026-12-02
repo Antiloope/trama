@@ -24,15 +24,15 @@
 use crossbeam_channel::{Receiver, Sender};
 use rtrb::Consumer;
 use trama_io::audio;
-use trama_io::gamepad::{GamepadEvent, Gamepads};
+use trama_io::gamepad::{self, GamepadEvent, Gamepads};
 use trama_io::midi::controller::MidiController;
 use trama_io::midi::grid::{Grid, GridModel};
 use trama_io::midi::synth::{SynthOutputs, SynthPort};
 use trama_io::midi::{self, MidiPorts, port_matches};
-use trama_protocol::{DeviceId, Input, MidiOut, Notification};
+use trama_protocol::{Control, DeviceId, Input, MidiOut, Notification};
 
 use super::log;
-use crate::api::{DeviceInfo, OtherDevice};
+use crate::api::{DeviceInfo, GridSize, Offers, OtherDevice};
 use crate::project::gear::{ControllerEntry, DeviceEntry, Gear, SynthEntry, SystemDevice};
 
 /// What the adapters' threads tell the project's.
@@ -822,7 +822,49 @@ impl Slot {
                 }
                 State::Gamepad { name, .. } => Some(name.clone()),
             },
+            offers: offers(&self.entry),
         }
+    }
+}
+
+/// What a device of `entry` offers connections, as its adapter knows it.
+/// The sound card's channels are the card's to say.
+pub(super) fn offers(entry: &DeviceEntry) -> Offers {
+    let names = |controls: &[Control]| {
+        controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Named(name) => Some(name.to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    match entry {
+        DeviceEntry::Grid(grid) => {
+            let layout = GridModel::from_name(&grid.model).map(GridModel::layout);
+            Offers {
+                pads: layout.map(|layout| GridSize {
+                    rows: layout.rows,
+                    columns: layout.columns,
+                }),
+                named: layout.map(|layout| names(layout.named)).unwrap_or_default(),
+                lights: true,
+                ..Offers::default()
+            }
+        }
+        DeviceEntry::Gamepad(_) => Offers {
+            named: names(&gamepad::CONTROLS),
+            ..Offers::default()
+        },
+        DeviceEntry::MidiController(_) => Offers {
+            midi_controls: true,
+            ..Offers::default()
+        },
+        DeviceEntry::MidiSynth(_) => Offers {
+            midi_input: true,
+            ..Offers::default()
+        },
+        DeviceEntry::AudioOutput(_) | DeviceEntry::AudioInput(_) => Offers::default(),
     }
 }
 
