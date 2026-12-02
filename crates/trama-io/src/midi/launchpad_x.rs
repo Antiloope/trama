@@ -25,6 +25,7 @@ use trama_protocol::{
     Action, Color, Control, DeviceId, Input, Light, LightMode, MidiMessage, Notification,
 };
 
+use super::grid::GridLayout;
 use crate::error::Result;
 
 /// The port to look for. The Launchpad also has an "LPX DAW" port, meant
@@ -36,6 +37,13 @@ pub const PROGRAMMER_MODE: [u8; 9] = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x0E, 
 
 /// System exclusive message that switches back to the normal ("live") mode.
 pub const LIVE_MODE: [u8; 9] = [0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x0E, 0x00, 0xF7];
+
+/// Its 8 × 8 pads, the buttons beside its rows and the buttons on top.
+pub const LAYOUT: GridLayout = GridLayout {
+    rows: 8,
+    columns: 8,
+    named: &TOP_BUTTONS,
+};
 
 const TOP_BUTTONS: [Control; 8] = [
     Control::named("up"),

@@ -16,9 +16,9 @@
 //! A press on the clip a track is waiting to change cancels that. `scenes`,
 //! a column with a cell per row, plays the clips of a row and stops the
 //! tracks that have nothing in it; `stop`, a row with a cell per track,
-//! stops a track. A looper that follows a clock (the clock connected to
-//! `clock`, or the main clock) does all of this on the next bar; one that
-//! follows none, at once.
+//! stops a track. A looper on a clock does all of this on the next bar of
+//! the clock connected to `clock`, and while none is, its tracks stay
+//! stopped and what they are asked to do waits; a free looper, at once.
 //!
 //! Each track has an audio input and an audio output per channel: `in_1`
 //! and `out_1` for track 1 of a mono looper, `in_1_left`, `in_1_right`,

@@ -49,8 +49,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::{
-    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, ModuleState, Output, Point, PortKind,
-    RowButtons, Shape, Zone,
+    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, ModuleState, Output, PatchError, Point,
+    PortKind, RowButtons, Shape, Zone,
 };
 use trama_engine::{
     ClipAudio, ClipChanged, Engine, EngineConfig, EngineController, EngineError, Pad, Sample,
@@ -69,13 +69,14 @@ use super::log;
 use super::reader::{self, Reader};
 use super::recordings::{self, Carry, ProjectText, Recordings, ToRecordings};
 use crate::api::{
-    self, AddRequest, AutosaveRequest, Change, ChopRequest, ConnectRequest, Connections,
-    ControlRequest, DeviceInfo, DisconnectRequest, Event, ImportReply, ImportRequest, LEARN_TIME,
-    LearnRequest, LoadRequest, ModuleInfo, PortInfo, Ports, Project, RemoveRequest, ReplaceRequest,
-    ResampleReply, ResampleRequest, SampleFile, SampleList, SampleRequest, SaveRequest, Skipped,
-    SoundCard, SoundInput, Status, UnloadRequest, UsePresetRequest, UseRequest,
+    self, AddRequest, AutosaveRequest, Change, ChopRequest, ConnectRequest, ConnectionInfo,
+    Connections, ControlRequest, DeviceInfo, DisconnectRequest, Event, ImportReply, ImportRequest,
+    LEARN_TIME, LearnRequest, LoadRequest, ModuleInfo, Offers, Place, PortInfo, Ports, Project,
+    RemoveRequest, ReplaceRequest, ResampleReply, ResampleRequest, SampleFile, SampleList,
+    SampleRequest, SaveRequest, Skipped, SoundCard, SoundInput, Status, UnloadRequest,
+    UsePresetRequest, UseRequest,
 };
-use crate::project::file::{DEFAULT_BPM, ModuleEntry, ProjectFile, transform};
+use crate::project::file::{DEFAULT_BPM, Layout, ModuleEntry, ProjectFile, transform};
 use crate::project::gear::{AUDIO_IN, AUDIO_OUT, Gear, SystemDevice};
 use crate::project::{self, ClipKey, Opened};
 use crate::samples::{self, SAMPLES, SampleInfo};
@@ -127,6 +128,7 @@ pub(super) enum ToProject {
     Sample(SampleRequest, Reply<()>),
     Chop(ChopRequest, Reply<()>),
     Resample(ResampleRequest, Reply<ResampleReply>),
+    Layout(Place, Reply<()>),
     Quit,
 }
 
@@ -211,6 +213,8 @@ struct OpenProject {
     /// The open project's folder, or `None` for the scratch project.
     folder: Option<PathBuf>,
     autosave: bool,
+    /// Where the web page's boxes sit.
+    layout: Layout,
     files: Files,
     disk: Disk,
     saving: Saving,
@@ -348,6 +352,7 @@ impl OpenProject {
             watchers: Vec::new(),
             scratch,
             folder: None,
+            layout: Layout::new(),
             autosave: true,
             files: Files::default(),
             disk,
@@ -500,6 +505,9 @@ impl OpenProject {
                 let _ = reply.send(self.chop(&request));
             }
             ToProject::Resample(request, reply) => self.resample(&request, reply),
+            ToProject::Layout(place, reply) => {
+                let _ = reply.send(self.place_box(place));
+            }
             ToProject::Quit => {}
         }
     }
@@ -928,15 +936,18 @@ impl OpenProject {
 
     /// `trama.yaml` for what is open.
     fn describe(&self) -> String {
-        ProjectFile::describe(&self.core, self.saves_itself()).to_yaml()
+        ProjectFile::describe(&self.core, self.saves_itself())
+            .with_layout(&self.layout)
+            .to_yaml()
     }
 
     /// Whether what is open differs from what is saved; for the scratch
     /// project, whether it is not empty.
     fn unsaved(&self) -> bool {
         match self.folder {
+            // Where boxes sit is not something to keep on its own.
             None => {
-                self.describe() != empty_scratch()
+                ProjectFile::describe(&self.core, true).to_yaml() != empty_scratch()
                     || !self.gear.is_empty()
                     || !self.files.samples.is_empty()
                     || self.files.recordings
@@ -982,6 +993,7 @@ impl OpenProject {
         warnings.extend(self.warnings.iter().cloned());
         let devices = self.device_infos();
         warnings.extend(missing(&devices));
+        warnings.extend(without_clock(&self.core));
         warnings.extend(self.disk_warning.iter().cloned());
         warnings.extend(self.recording_warning.iter().cloned());
         Status {
@@ -994,7 +1006,16 @@ impl OpenProject {
                 .filter_map(|id| self.module_info(id))
                 .collect(),
             devices,
-            connections: self.connection_texts(self.core.connections()),
+            connections: connection_infos(self.core.connections()),
+            layout: self
+                .layout
+                .iter()
+                .map(|(name, &[x, y])| Place {
+                    name: name.clone(),
+                    x,
+                    y,
+                })
+                .collect(),
             state: self
                 .core
                 .state()
@@ -1026,16 +1047,22 @@ impl OpenProject {
             let (Some(_), Some(entry)) = (wanted, self.gear.get(name)) else {
                 continue;
             };
-            let connected = match (found, &self.sound_card) {
-                (false, _) | (_, None) => None,
-                (true, Some(card)) if name == AUDIO_OUT => Some(card.name.clone()),
-                (true, Some(card)) => card.input.as_ref().map(|input| input.name.clone()),
+            let (connected, channels) = match (found, &self.sound_card) {
+                (false, _) | (_, None) => (None, 0),
+                (true, Some(card)) if name == AUDIO_OUT => (Some(card.name.clone()), card.channels),
+                (true, Some(card)) => card.input.as_ref().map_or((None, 0), |input| {
+                    (Some(input.name.clone()), input.channels)
+                }),
             };
             infos.push(DeviceInfo {
                 name: name.into(),
                 kind: entry.kind_name().into(),
                 looks_for: entry.to_string(),
                 connected,
+                offers: Offers {
+                    channels,
+                    ..super::devices::offers(entry)
+                },
             });
         }
         infos
@@ -1048,8 +1075,28 @@ impl OpenProject {
         })
     }
 
-    fn connection_texts(&self, connections: &[Connection]) -> Vec<String> {
-        connections.iter().map(Connection::to_string).collect()
+    /// Whether the web page draws a box called `name`: a module, a device
+    /// of the project, or a side of the sound card.
+    fn has_box(&self, name: &str) -> bool {
+        name == AUDIO_IN
+            || name == AUDIO_OUT
+            || self.gear.get(name).is_some()
+            || ModuleId::new(name).is_some_and(|id| self.core.modules().any(|m| m == id))
+    }
+
+    fn place_box(&mut self, place: Place) -> Result<(), Refusal> {
+        if !self.has_box(&place.name) {
+            return Err(bad(format!(
+                "{} is neither a device nor a module of the project",
+                place.name
+            )));
+        }
+        let at = [place.x, place.y];
+        if self.layout.get(&place.name) != Some(&at) {
+            self.layout.insert(place.name.clone(), at);
+            self.tell_watchers(Event::Change(Change::Layout(place)));
+        }
+        Ok(())
     }
 
     fn control(&mut self, request: &ControlRequest) -> Result<(), Refusal> {
@@ -1212,6 +1259,7 @@ impl OpenProject {
             clips,
             samples,
             mut warnings,
+            mut layout,
         } = opened;
         let gear = gear.unwrap_or_else(|| saved_gear.clone());
         for (id, entry) in gear.devices() {
@@ -1244,6 +1292,8 @@ impl OpenProject {
         }
         self.core = core;
         self.gear = gear;
+        layout.retain(|name, _| self.has_box(name));
+        self.layout = layout;
         for device in self.devices.set(&self.gear) {
             log("device", self.device_line(device));
         }
@@ -1285,7 +1335,10 @@ impl OpenProject {
         if let Some(folder) = &self.folder {
             log("project", format!("opened {}", folder.display()));
         }
-        for warning in self.warnings.iter().chain(&missing(&self.device_infos())) {
+        let opened = missing(&self.device_infos())
+            .into_iter()
+            .chain(without_clock(&self.core));
+        for warning in self.warnings.iter().cloned().chain(opened) {
             log("warning", warning);
         }
         let status = self.status();
@@ -1452,6 +1505,7 @@ impl OpenProject {
             .filter(|c| !self.core.connections().contains(c))
             .collect();
         log("module", format!("{id} removed"));
+        self.layout.remove(&id.to_string());
         self.tell_watchers(Event::Change(Change::ModuleRemoved {
             name: id.to_string(),
         }));
@@ -1471,14 +1525,33 @@ impl OpenProject {
 
     /// Connects `connection`, and, if `lights`, the light back to the
     /// controls it takes presses from. Answers the connections made.
+    /// A connection made already takes the transform of `connection`.
     fn make(&mut self, connection: Connection, lights: bool) -> Result<Connections, Refusal> {
         let back = if lights {
             self.core.light_back(&connection)
         } else {
             None
         };
+        let before = self
+            .core
+            .connections()
+            .iter()
+            .find(|c| c.from == connection.from && c.to == connection.to)
+            .copied();
         let out = self.core.connect(connection).map_err(bad)?;
         self.dispatch(out);
+        if let Some(before) = before.filter(|before| *before != connection) {
+            let (gone, made) = (
+                ConnectionInfo::from(&before),
+                ConnectionInfo::from(&connection),
+            );
+            log(
+                "connected",
+                format!("{} instead of {}", made.text, gone.text),
+            );
+            self.tell_watchers(Event::Change(Change::Disconnected { connection: gone }));
+            self.tell_watchers(Event::Change(Change::Connected { connection: made }));
+        }
         let mut made = vec![connection];
         if let Some(back) = back {
             if !self.core.connections().contains(&back) {
@@ -1486,6 +1559,10 @@ impl OpenProject {
                     Ok(out) => {
                         self.dispatch(out);
                         made.push(back);
+                    }
+                    // A control is lit by one connection, which keeps it.
+                    Err(error @ PatchError::LightTaken { .. }) => {
+                        log("connected", format!("without the light: {error}"));
                     }
                     Err(error) => {
                         if let Ok(out) = self.core.disconnect(&connection.from, &connection.to) {
@@ -1498,14 +1575,17 @@ impl OpenProject {
                 }
             }
         }
-        let texts = self.connection_texts(&made);
-        for text in &texts {
-            log("connected", text);
+        let infos = connection_infos(&made);
+        for (info, connection) in infos.iter().zip(&made) {
+            if before.is_some() && *connection == made[0] {
+                continue;
+            }
+            log("connected", &info.text);
             self.tell_watchers(Event::Change(Change::Connected {
-                connection: text.clone(),
+                connection: info.clone(),
             }));
         }
-        Ok(Connections { connections: texts })
+        Ok(Connections { connections: infos })
     }
 
     fn disconnect(&mut self, request: &DisconnectRequest) -> Result<Connections, Refusal> {
@@ -1554,6 +1634,7 @@ impl OpenProject {
             .filter(|c| !self.core.connections().contains(c))
             .collect();
         log("removed", name);
+        self.layout.remove(name);
         self.tell_watchers(Event::Change(Change::DeviceRemoved { name: name.into() }));
         Ok(self.told_disconnected(&gone))
     }
@@ -1823,6 +1904,7 @@ impl OpenProject {
                 kind,
                 looks_for,
                 connected: None,
+                ..
             }) => format!("{name} ({kind}), missing: {looks_for}"),
             None => id.to_string(),
         }
@@ -1932,19 +2014,19 @@ impl OpenProject {
 
     /// Tells clients `gone` are disconnected, and answers them.
     fn told_disconnected(&mut self, gone: &[Connection]) -> Connections {
-        let texts = self.connection_texts(gone);
-        for text in &texts {
-            log("disconnected", text);
+        let infos = connection_infos(gone);
+        for info in &infos {
+            log("disconnected", &info.text);
             self.tell_watchers(Event::Change(Change::Disconnected {
-                connection: text.clone(),
+                connection: info.clone(),
             }));
         }
-        Connections { connections: texts }
+        Connections { connections: infos }
     }
 
     fn connections(&self) -> Connections {
         Connections {
-            connections: self.connection_texts(self.core.connections()),
+            connections: connection_infos(self.core.connections()),
         }
     }
 
@@ -2576,6 +2658,7 @@ fn empty() -> Opened {
         clips: Vec::new(),
         samples: BTreeMap::new(),
         warnings: Vec::new(),
+        layout: Layout::new(),
     }
 }
 
@@ -2642,6 +2725,17 @@ fn log_change(change: &Change) {
 
 /// What to say about the devices of `devices` that are missing. The sound
 /// card's own warnings say where a missing output plays instead.
+fn connection_infos(connections: &[Connection]) -> Vec<ConnectionInfo> {
+    connections.iter().map(ConnectionInfo::from).collect()
+}
+
+fn without_clock(core: &Core) -> Vec<String> {
+    core.without_clock()
+        .into_iter()
+        .map(|module| format!("{module} has no clock connected, so it does not play"))
+        .collect()
+}
+
 fn missing(devices: &[DeviceInfo]) -> Vec<String> {
     devices
         .iter()
@@ -3315,10 +3409,14 @@ mod tests {
             answer
         };
         let learned = |answer: &mut oneshot::Receiver<Result<Connections, Refusal>>| {
-            answer
-                .try_recv()
-                .ok()
-                .map(|made| made.map(|m| m.connections))
+            answer.try_recv().ok().map(|made| {
+                made.map(|m| {
+                    m.connections
+                        .into_iter()
+                        .map(|c| c.text)
+                        .collect::<Vec<_>>()
+                })
+            })
         };
         let row_button = |action| {
             DeviceEvent::Input(Input {
@@ -3569,10 +3667,14 @@ mod tests {
             answer
         };
         let learned = |answer: &mut oneshot::Receiver<Result<Connections, Refusal>>| {
-            answer
-                .try_recv()
-                .ok()
-                .map(|made| made.map(|m| m.connections))
+            answer.try_recv().ok().map(|made| {
+                made.map(|m| {
+                    m.connections
+                        .into_iter()
+                        .map(|c| c.text)
+                        .collect::<Vec<_>>()
+                })
+            })
         };
         let channel = Channel::from_number(2).unwrap();
         let key = |note| Control::Key { channel, note };

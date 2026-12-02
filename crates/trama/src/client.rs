@@ -22,6 +22,7 @@ use crate::api::{
     SaveRequest, Status, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH, UnloadRequest, UsePresetRequest,
     UseRequest,
 };
+use crate::api::{FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, Place};
 use crate::user_data::{Running, UserData};
 
 /// How long a client waits for the server to answer. Saving waits for
@@ -155,6 +156,30 @@ impl Client {
 
     pub fn ports(&self, module: &str) -> anyhow::Result<Ports> {
         self.get(&format!("{PORTS_PATH}/{module}"))
+    }
+
+    pub fn kinds(&self) -> anyhow::Result<KindList> {
+        self.get(KINDS_PATH)
+    }
+
+    /// Says where a box sits on the web page's canvas.
+    pub fn layout(&self, place: &Place) -> anyhow::Result<()> {
+        self.post(LAYOUT_PATH, place)
+    }
+
+    /// The folders in `folder`, an absolute path; without one, in the
+    /// folder that holds the open project.
+    pub fn folders(&self, folder: Option<&str>) -> anyhow::Result<FolderList> {
+        let path = match folder {
+            Some(folder) => {
+                let query: String = form_urlencoded::Serializer::new(String::new())
+                    .append_pair("path", folder)
+                    .finish();
+                format!("{FOLDERS_PATH}?{query}")
+            }
+            None => FOLDERS_PATH.into(),
+        };
+        self.get(&path)
     }
 
     pub fn presets(&self) -> anyhow::Result<PresetList> {

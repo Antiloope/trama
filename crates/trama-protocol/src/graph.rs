@@ -57,15 +57,18 @@ pub enum NodeKind {
     /// or 2). Its jacks, inputs and outputs alike, go track by track and
     /// channel by channel: jack 0 is the first channel of track 0.
     ///
-    /// Its clips share `seconds` seconds of memory. With a `clock`, they
-    /// last whole bars of that clock, follow its tempo and start on its
-    /// bars; without one, they last as long as they were recorded and
-    /// start at once.
+    /// Its clips share `seconds` seconds of memory. A `synced` looper's
+    /// clips last whole bars of its `clock`, follow its tempo and start on
+    /// its bars; without a clock its tracks stay stopped, and what they are
+    /// asked to do waits for one. A looper that is not synced has no
+    /// clock: its clips last as long as they were recorded and start at
+    /// once.
     Looper {
         tracks: u8,
         scenes: u8,
         channels: u8,
         seconds: u32,
+        synced: bool,
         clock: Option<ModuleId>,
     },
     /// Trama's own synth: it plays the notes it is sent, and sends its
@@ -185,6 +188,7 @@ mod tests {
             scenes: 4,
             channels: 2,
             seconds: 60,
+            synced: false,
             clock: None,
         };
         assert_eq!((looper.inputs(), looper.outputs()), (16, 16));

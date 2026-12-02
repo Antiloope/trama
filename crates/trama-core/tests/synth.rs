@@ -49,9 +49,9 @@ fn engine_commands(out: &[Output]) -> Vec<EngineCommand> {
         .collect()
 }
 
-/// A synth `bass`, played by a sequencer `seq` and a keyboard `kb` on the
-/// keys of a MIDI controller, into both sides of the sound card; knobs
-/// and a gamepad to move things.
+/// A synth `bass`, played by a sequencer `seq` on the main clock and a
+/// keyboard `kb` on the keys of a MIDI controller, into both sides of the
+/// sound card; knobs and a gamepad to move things.
 fn core() -> Core {
     let mut core = Core::new(120.0);
     core.add_device(device("keys"), DeviceKind::MidiController)
@@ -73,6 +73,10 @@ fn core() -> Core {
     )
     .unwrap();
     for (from, to) in [
+        (
+            Point::module(MAIN_CLOCK, "clock"),
+            Point::module(module("seq"), "clock"),
+        ),
         (
             Point::module(module("seq"), "notes"),
             Point::module(module("bass"), "notes"),

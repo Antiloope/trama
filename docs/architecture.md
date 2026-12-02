@@ -275,9 +275,11 @@ way. Its settings are its channels, 1 or 2, and the seconds it holds for
 seconds it heard as a take of their own. See "Recording".
 
 Every project has one **main clock**, the module `clock`, and it cannot be
-removed. A module that follows a tempo follows the clock connected to its
-`clock` input, or the main clock when nothing is. MIDI clock to a synth is
-a connection from a clock's `clock` output to that synth.
+removed. A module that follows a tempo, a step sequencer or a looper on a
+clock, follows the clock connected to its `clock` input, and plays only
+while one is: nothing is connected by default, and the status warns about
+a module without one. MIDI clock to a synth is a connection from a clock's
+`clock` output to that synth.
 
 A **connection** goes from what produces to what receives:
 
@@ -309,6 +311,8 @@ A **connection** goes from what produces to what receives:
 - A control may feed any number of inputs, but **only one connection
   lights it**, so a button shows exactly one thing. A device without
   lights, such as a gamepad or a MIDI controller, is never lit.
+- Connecting again what is connected already changes its transform, in one
+  step, so what it carries never stops on the way.
 - An input that takes one connection refuses a second, and audio that
   would go round in a circle is refused.
 - Disconnecting what plays a synth lets go of every note it plays, since
@@ -320,9 +324,10 @@ cannot work, saying why.
 A press and the light of the same control are two connections, one each
 way. `trama connect` from controls to a control input also connects the
 module's light output of the same name back to them, when it has one and
-the controls have lights, so a grid lights up with what it plays;
-`--no-lights` connects only the presses, as when another connection lights
-those controls already.
+the controls have lights, so a grid lights up with what it plays. When
+another connection lights those controls already, it keeps them, and only
+the presses connect: a pad taken out of its zone to another input stays lit
+by its zone. `--no-lights` connects only the presses.
 
 `trama connect --learn <input>` waits for a control of a device of the
 project to move, and connects it as `trama connect` would. A press counts,
@@ -333,7 +338,7 @@ opposite corners, two buttons beside rows, or the first and last keys of a
 range. An input shaped like a keyboard takes a key, and connects every key
 of its channel. What is pressed while learning never reaches the patch,
 its release included; after 30 seconds without a move, nothing is
-connected.
+connected, and a client that cuts its request stops the waiting.
 
 ### Writing points
 
@@ -370,7 +375,8 @@ special to a shell, so it is typed without quotes.
 When modules or connections change, the core describes everything the
 engine must run as an `EnginePatch`: the audio graph, the clocks with the
 devices that get their MIDI clock, and the step players with their
-pattern, channel, devices and the synth nodes they play. Each clock and step player is named after
+pattern, channel, devices and the synth nodes they play; a sequencer with
+no clock connected has none. Each clock and step player is named after
 its module. The patch carries the modules' state, such as the patterns,
 so it is complete on its own.
 
@@ -450,7 +456,9 @@ the engine picks the sample it happens on and reports it
   loop never drifts from the clock. At another speed than it was recorded
   at, a clip is interpolated between its samples, along a cubic (Hermite)
   curve. When the clock stops, the looper's tracks stop; a recording keeps
-  its whole bars.
+  its whole bars. Without a clock connected to its `clock` input, its
+  tracks stay stopped, as with a clock that is stopped, and what they are
+  asked to do waits for one; its loops stay in its memory.
 - **Free**, a looper acts at the start of the next block and plays its
   clips at the speed they were recorded at, so loops of different lengths
   drift against each other.
@@ -839,7 +847,7 @@ trama/
 │   ├── trama-engine/     the real-time engine (no devices, no sound card)
 │   ├── trama-core/       the brain: the patch, modules, connections, scales
 │   ├── trama-io/         adapters: sound card in and out, Launchpad X, MIDI controllers, synths, gamepads
-│   └── trama/            the program and its server: wires everything together, reads samples
+│   └── trama/            the program and its server: wires everything together, reads samples, serves the web page
 ├── docs/                 this document and the decision log
 ├── examples/             example projects
 └── scripts/              repository checks
@@ -961,11 +969,12 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/control`  | a press, release or value for a control input of a module, as JSON, the way a connected button sends it (`{"module": "clock", "input": "play", "action": {"press": {"velocity": 1.0}}}`), with a `cell` for an input shaped like a grid and a `note` for one shaped like a keyboard; 204, or 400 with the reason. `trama press` sends a press and its release, `trama set` a value |
 | `POST /api/add`      | add a module, as a project file describes one (`{"name": "seq", "module": {"kind": "step-sequencer", "steps": 16}}`) |
 | `POST /api/remove`   | remove a module, or a device of the project; answers the connections that went with it |
-| `POST /api/connect`  | connect two points, with `map`, `curve` and `lights`; answers the connections made |
-| `POST /api/learn`    | wait up to 30 seconds for a control to move, and connect it `to` an input; answers the connections made |
+| `POST /api/connect`  | connect two points, with `map`, `curve` and `lights`; answers the connections made. Two points connected already take the new `map` and `curve` |
+| `POST /api/learn`    | wait up to 30 seconds for a control to move, and connect it `to` an input; answers the connections made. Cutting the request stops the waiting |
 | `POST /api/disconnect` | disconnect, with the light back unless `lights` is false; answers the connections removed |
 | `GET /api/connections` | every connection                                              |
 | `GET /api/ports/<module>` | a module's inputs and outputs, with the span of each control input that takes values |
+| `GET /api/kinds`     | every kind of module `POST /api/add` takes, with its settings: their defaults, ranges or choices, and units |
 | `GET /api/presets`   | every preset: the user's, and Trama's that none of the user's hides |
 | `GET /api/presets/<name>` | a preset, with the module it describes, as `POST /api/add` takes it |
 | `POST /api/save-preset` | keep a `module`'s settings as the user's `preset`         |
@@ -982,19 +991,28 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `GET /api/devices`   | the project's devices, connected or missing, and the others there are |
 | `POST /api/use`      | add a `device` to the project, as `gear.yaml` describes one, called `name` |
 | `POST /api/replace`  | use, as device `name`, the one the system calls `with`, of the same kind |
+| `POST /api/layout`   | where the box of the device or module `name` sits on the web page's canvas, `x` and `y` |
+| `GET /api/folders`   | the folders in `?path=`, an absolute path, hidden ones left out, marking those that hold a project; without `path`, in the folder that holds the open project, or the home folder |
 | `GET /api/changes`   | a WebSocket of changes                                          |
-| `GET /`              | the status as text, as `trama status` prints it                 |
+| `GET /`              | the web page, with `/trama.css` and `/trama.js` (see "The web page") |
 
 Folders are absolute paths: the commands make them so, since the server
 runs elsewhere. Requests that change something answer 204, or the JSON they
-announce, and 400 with the reason when they are refused.
+announce, and 400 with the reason when they are refused. Every connection
+the API sends comes as its `text`, and in parts: its `from` and its `to`,
+each with its own `text`, the device or module it is `of`, and what it is
+of it (`"is": "pads"`, `"rows": [1, 4]`, `"columns": [1, 8]`), counting
+from 1 like the text; then its `map` and `curve`. A device's status says
+what it `offers`, as its adapter knows it: a grid's pads and named
+controls, with lights; a gamepad's named controls; a MIDI controller's
+keys, knobs and wheels, which are not known before they are used.
 
 The changes WebSocket sends the whole status first, then every change: a
 clock's transport and tempo, a sequencer's steps and playhead, modules
 added and removed, connections made and removed, devices added, connected,
 missing, replaced and removed, what each pad of a sampler holds, samples
 joining the project, what each recorder's take does and the takes written,
-and the project: what is open, whether it has unsaved
+where a box of the web page sits, and the project: what is open, whether it has unsaved
 changes, its autosave. Opening another
 project sends every client a new snapshot. Lights and
 MIDI are for devices and stay out. The project thread puts both the
@@ -1009,6 +1027,35 @@ localhost, so the server refuses (403) a request whose `Host` is not
 points its own name at this computer, and one whose `Origin` is another
 site's. A control must be JSON, which a form on another site cannot post
 without the browser asking the server first.
+
+### The web page
+
+The server serves a web page at its address, embedded in the program:
+plain HTML, CSS and JavaScript in `crates/trama/src/page`, with no build
+step. The page is one more client: it watches the changes WebSocket, keeps
+what it says, draws it, and changes the project only through the API, so
+whatever it does a command can do, and whatever the server refuses comes
+back with its reason. It decides nothing the server decides. Its headers
+let it load and talk to nothing but this server, and keep other sites
+from framing it.
+
+- Devices and modules are boxes, connections are cables, one colour per
+  kind of port; a press and its light back are drawn as one cable. A
+  grid's box draws its pads and the buttons beside its rows, as its
+  device `offers` them, coloured by the zone each goes to. Many audio jacks
+  of a module fold into a group, and the cables that reach a folded group
+  are drawn together. A missing device and its cables stand out, and so
+  does a `clock` input with no clock connected.
+- Each box's place is saved in `trama.yaml` (`POST /api/layout`), so every
+  page shows the same canvas, and moving a box changes the project. A box
+  without a place goes in a column: devices that send, then modules by
+  how far they are from them, then devices that receive.
+- Dragging from what produces to what receives connects them; dragging
+  across a grid's pads marks a zone. The form to add a module comes from
+  `GET /api/kinds`, and folders to open and save projects from
+  `GET /api/folders`.
+- Warnings are in the status, not in the changes, so the page asks for the
+  status again when the patch or the devices change.
 
 **One server at a time.** The server holds `server.lock` in the user data
 folder locked, with its port written in it. A second server finds it
@@ -1037,7 +1084,7 @@ A project is a folder:
 
 ```
 my-song/
-├── trama.yaml   the modules, with their settings and what was played into them; the connections; autosave
+├── trama.yaml   the modules, with their settings and what was played into them; the connections; autosave; where the web page draws them
 ├── gear.yaml    the devices it uses, the sound card's included, and how to recognise them
 ├── loops/       one folder per looper, one WAV file per clip: scene-1-track-2.wav
 ├── samples/     the sound files its samplers play, in folders of any depth
@@ -1052,7 +1099,8 @@ octave, a gain's level and mute, which clips of a looper hold a recording
 and the bars each lasts, a synth's settings, a sampler's settings and the
 part of a sample each pad holds. What plays right now and where playheads are is
 not saved. Then the connections, written as "Writing points" says, a
-transform as a `cable` with its `map` and `curve`. A module's entry is also
+transform as a `cable` with its `map` and `curve`, and the `layout` of the
+web page's canvas, `[x, y]` for each box placed. A module's entry is also
 what `POST /api/add` takes.
 
 ```yaml
@@ -1241,9 +1289,10 @@ lets save itself.
 `examples/sequencer`:
 
 - the module `sequencer`, 8 steps of C2 minor in sixteenth notes on MIDI
-  channel 1, with a row for each of the grid's bottom four rows, on the
-  main clock;
-- the module `looper`, on the main clock: 8 stereo tracks of 4 scenes,
+  channel 1, with a row for each of the grid's bottom four rows, its
+  `clock` input connected to the main clock;
+- the module `looper`, on the main clock, connected the same way: 8 stereo
+  tracks of 4 scenes,
   each recording `audio-in.1` and `audio-in.2` and playing to `audio-out.1`
   and `audio-out.2`;
 - the device `synth`, on the virtual port `trama synth`, gets the
@@ -1260,7 +1309,8 @@ lets save itself.
 - `audio-in`, the system's default input.
 
 `examples/synth` needs no gear: the sequencer `bassline`, 16 steps of a
-bass line in C2 minor in sixteenth notes, plays the synth `bass`, made
+bass line in C2 minor in sixteenth notes on the main clock, plays the synth
+`bass`, made
 from the `bass` preset, which plays to `audio-out.1` and `audio-out.2`. It
 has no `gear.yaml`, so it plays through the system's default output.
 

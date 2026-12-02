@@ -24,6 +24,8 @@ modules:
 connections:
 - sequencer.notes -> synth.midi
 - clock.clock -> synth.midi
+- clock.clock -> sequencer.clock
+- clock.clock -> looper.clock
 - pads.pads:1-4,1-8 -> sequencer.grid
 - sequencer.grid -> pads.pads:1-4,1-8
 - pads.pads:5-8,1-8 -> looper.clips

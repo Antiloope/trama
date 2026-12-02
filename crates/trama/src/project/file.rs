@@ -29,6 +29,8 @@ use trama_protocol::{
     SynthParam, SynthSettings, Waveform,
 };
 
+use std::collections::BTreeMap;
+
 use super::gear::Gear;
 
 /// The version of the file Trama writes. It reads every version up to it.
@@ -47,7 +49,13 @@ pub struct ProjectFile {
     pub modules: Modules,
     #[serde(default)]
     pub connections: Vec<ConnectionEntry>,
+    /// Where each box sits on the web page's canvas, `[x, y]` by the name
+    /// of its device or module.
+    #[serde(default, skip_serializing_if = "Layout::is_empty")]
+    pub layout: Layout,
 }
+
+pub type Layout = BTreeMap<String, [i32; 2]>;
 
 fn yes() -> bool {
     true
@@ -761,6 +769,14 @@ impl ProjectFile {
             autosave,
             modules: Modules(modules),
             connections: core.connections().iter().map(ConnectionEntry::of).collect(),
+            layout: Layout::new(),
+        }
+    }
+
+    pub fn with_layout(self, layout: &Layout) -> ProjectFile {
+        ProjectFile {
+            layout: layout.clone(),
+            ..self
         }
     }
 

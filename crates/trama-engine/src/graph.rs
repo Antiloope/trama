@@ -542,12 +542,14 @@ pub(crate) fn prepare(
                 scenes,
                 channels,
                 seconds,
+                synced,
                 clock,
             } => {
                 let fits = (1..=MAX_TRACKS).contains(&usize::from(tracks))
                     && (1..=MAX_SCENES).contains(&usize::from(scenes))
                     && (1..=2).contains(&channels)
-                    && seconds > 0;
+                    && seconds > 0
+                    && (synced || clock.is_none());
                 if !fits {
                     return Err(EngineError::InvalidLooper(node.id));
                 }

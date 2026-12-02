@@ -386,7 +386,6 @@ pub enum PatchError {
         from: Box<Point>,
         to: Box<Point>,
     },
-    AlreadyConnected,
     NotConnected,
     /// The port takes one connection, and has it.
     PortTaken {
@@ -450,7 +449,6 @@ impl fmt::Display for PatchError {
                 write!(f, "module {module} has nothing called {port}")
             }
             PatchError::CannotConnect { from, to } => write!(f, "{from} cannot go to {to}"),
-            PatchError::AlreadyConnected => f.write_str("they are already connected"),
             PatchError::NotConnected => f.write_str("they are not connected"),
             PatchError::PortTaken { module, port } => {
                 write!(f, "{module}.{port} takes one connection, and has it")

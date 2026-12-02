@@ -72,6 +72,32 @@ fn translate(event: PadEvent) -> Option<(Control, Action)> {
     }
 }
 
+/// Every control a gamepad sends, as [`Gamepads`] names them: its buttons,
+/// then its sticks.
+pub const CONTROLS: [Control; 21] = [
+    Control::named("south"),
+    Control::named("east"),
+    Control::named("north"),
+    Control::named("west"),
+    Control::named("left_bumper"),
+    Control::named("right_bumper"),
+    Control::named("left_trigger"),
+    Control::named("right_trigger"),
+    Control::named("select"),
+    Control::named("start"),
+    Control::named("mode"),
+    Control::named("left_thumb"),
+    Control::named("right_thumb"),
+    Control::named("dpad_up"),
+    Control::named("dpad_down"),
+    Control::named("dpad_left"),
+    Control::named("dpad_right"),
+    Control::named("left_stick_x"),
+    Control::named("left_stick_y"),
+    Control::named("right_stick_x"),
+    Control::named("right_stick_y"),
+];
+
 fn button_control(button: Button) -> Option<Control> {
     Some(Control::named(match button {
         Button::South => "south",
@@ -225,6 +251,41 @@ mod tests {
             translate(PadEvent::Moved(Axis::LeftStickY, -0.5)),
             Some((Control::named("left_stick_y"), Action::Move { value: -0.5 }))
         );
+    }
+
+    #[test]
+    fn every_control_is_listed() {
+        let buttons = [
+            Button::South,
+            Button::East,
+            Button::North,
+            Button::West,
+            Button::LeftTrigger,
+            Button::RightTrigger,
+            Button::LeftTrigger2,
+            Button::RightTrigger2,
+            Button::Select,
+            Button::Start,
+            Button::Mode,
+            Button::LeftThumb,
+            Button::RightThumb,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ];
+        let axes = [
+            Axis::LeftStickX,
+            Axis::LeftStickY,
+            Axis::RightStickX,
+            Axis::RightStickY,
+        ];
+        let named: Vec<Control> = buttons
+            .into_iter()
+            .filter_map(button_control)
+            .chain(axes.into_iter().filter_map(axis_control))
+            .collect();
+        assert_eq!(named, CONTROLS);
     }
 
     #[test]

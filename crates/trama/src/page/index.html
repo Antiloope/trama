@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Trama</title>
+<link rel="stylesheet" href="/trama.css">
+<script src="/trama.js" defer></script>
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <span class="logo">trama</span>
+    <span class="group"><span id="project"></span><span id="unsaved" hidden>unsaved</span>
+      <label class="group quiet"><input type="checkbox" id="autosave"> autosave</label></span>
+    <span class="group"><button id="save">Save</button><button id="save-as">Save as…</button><button id="open">Open…</button><button id="close">Close</button></span>
+    <span class="group"><button id="play" class="primary">▶ Play</button><label class="quiet" for="bpm">BPM</label><input id="bpm" type="number" min="1" step="1"></span>
+    <span class="group"><span id="card" class="quiet"></span><button id="warnings" class="link" hidden></button><span id="live">● connecting</span></span>
+  </header>
+  <main id="patch">
+    <div id="stage-wrap">
+      <div id="toolbar">
+        <button id="add-module">+ Module</button><button id="add-device">+ Device</button><button id="arrange">Arrange</button>
+        <label class="group"><input type="checkbox" id="lights-back" checked> lights back</label>
+        <span class="legend"><span><i class="audio"></i>audio</span><span><i class="control"></i>control</span><span><i class="notes"></i>notes</span><span><i class="clock"></i>clock</span><span><i class="lights"></i>light back</span></span>
+      </div>
+      <div id="stage"><div id="world"><svg id="wires"></svg><div id="boxes"></div><svg id="drawing"></svg></div></div>
+    </div>
+    <aside id="side"></aside>
+  </main>
+</div>
+<div id="modal" hidden><div class="card"></div></div>
+<div id="toast" hidden></div>
+</body>
+</html>

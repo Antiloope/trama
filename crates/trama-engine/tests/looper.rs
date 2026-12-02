@@ -37,6 +37,7 @@ fn patch(clock: Option<ModuleId>, seconds: u32, scenes: u8) -> EnginePatch {
             scenes,
             channels: 1,
             seconds,
+            synced: clock.is_some(),
             clock,
         },
     );
@@ -329,6 +330,44 @@ fn the_looper_stops_with_its_clock() {
 }
 
 #[test]
+fn a_looper_without_its_clock_stops_and_waits_for_one() {
+    let clocked = patch(Some(CLOCK), 10, 1);
+    let mut unclocked = clocked.clone();
+    for node in &mut unclocked.graph.nodes {
+        if let NodeKind::Looper { clock, .. } = &mut node.kind {
+            *clock = None;
+        }
+    }
+    let mut rig = Rig::new(clocked.clone(), noise);
+    rig.send(EngineCommand::Play { clock: CLOCK });
+    rig.queue(TrackAction::Record { scene: 0 });
+    rig.run_to(50_000);
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(BAR + 30_000);
+    rig.engine.controller.set_patch(&unclocked).unwrap();
+    rig.run_to(2 * BAR);
+    rig.queue(TrackAction::Play { scene: 0 });
+    rig.run_to(3 * BAR + 10_000);
+    assert_eq!(
+        rig.track_events(),
+        vec![
+            (recording(0), 0),
+            (playing(0), BAR),
+            (TrackState::Stopped, BAR + 30_000)
+        ],
+        "stopped, and the press waits"
+    );
+    rig.engine.controller.set_patch(&clocked).unwrap();
+    rig.run_to(4 * BAR + 10_000);
+    assert_eq!(
+        rig.track_events()[3..],
+        [(playing(0), 4 * BAR)],
+        "its loop plays on the next bar of its clock"
+    );
+    assert_eq!(rig.clip_events(), vec![true], "the loop was kept");
+}
+
+#[test]
 fn stopping_the_clock_keeps_the_whole_bars_recorded() {
     let mut rig = Rig::new(patch(Some(CLOCK), 10, 1), noise);
     rig.send(EngineCommand::Play { clock: CLOCK });
@@ -468,7 +507,7 @@ fn loopers_that_cannot_work_are_refused() {
         let mut engine = Engine::new(EngineConfig::new(SAMPLE_RATE));
         engine.controller.set_patch(patch)
     };
-    let looper = |tracks, channels, clock| {
+    let looper = |tracks, channels, clock: Option<ModuleId>| {
         let mut graph = GraphDescription::new();
         graph.add(
             LOOPER,
@@ -477,6 +516,7 @@ fn loopers_that_cannot_work_are_refused() {
                 scenes: 1,
                 channels,
                 seconds: 1,
+                synced: clock.is_some(),
                 clock,
             },
         );

@@ -12,7 +12,7 @@
 //!   octave;
 //! - `pitch_bend` (-1.0 to 1.0) and `modulation` (0.0 to 1.0) go straight to
 //!   `notes`;
-//! - `clock`: the clock it follows, the main clock if nothing is connected.
+//! - `clock`: the clock it follows. Without one it does not step.
 //!
 //! Outputs: `notes`, and the lights of `grid` (blue for a note, green for a
 //! note being played, dim for the step being played), `clear`, `octave_up`

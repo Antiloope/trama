@@ -68,6 +68,7 @@ modules:
     - degree: 5
       velocity: 110
 connections:
+- clock.clock -> bassline.clock
 - bassline.notes -> bass.notes
 - bass.out -> audio-out.1
 - bass.out -> audio-out.2
