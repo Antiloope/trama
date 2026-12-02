@@ -51,6 +51,16 @@ impl Light {
     }
 }
 
+/// What a recorder's take is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeState {
+    /// No take.
+    Stopped,
+    Recording,
+    /// A take that leaves out what the recorder hears until it resumes.
+    Paused,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Notification {
     /// Clock `clock` started or stopped, or its tempo changed.
@@ -67,6 +77,8 @@ pub enum Notification {
     },
     /// Sequencer `module` is on step `step`, or stopped if `None`.
     Playhead { module: ModuleId, step: Option<u8> },
+    /// What the take of recorder `module` is doing now.
+    Take { module: ModuleId, state: TakeState },
     Light {
         device: DeviceId,
         control: Control,

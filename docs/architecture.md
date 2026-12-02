@@ -10,21 +10,23 @@ threads and crates. The reasons behind the main choices are in
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
 do one job (a clock, a step sequencer, a gain, a looper, a keyboard, a
-synth, a sampler), and connections between them. The example sequencer project in `examples/` is one: an
+synth, a sampler, a recorder), and connections between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
 the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
 inputs, a synth's audio or a microphone, can play through Trama to its
 outputs, and the looper records it into loops. Trama also has a synth of
 its own, a module like the others, which plays the notes sequencers and
-keyboards send it, and a sampler, which plays sound files from its pads
-and the same notes.
+keyboards send it, a sampler, which plays sound files from its pads and
+the same notes, and a recorder, which records to disk what passes through
+it.
 
 The `trama` server holds one project open and owns it; commands in other
 terminals are its clients, and see, change, save and open it through its
 API (see "The server"). A project is a folder: the patch, with what was
 played into each module, the devices it uses, the loops its loopers
-recorded, and the samples its samplers play (see "Projects").
+recorded, the samples its samplers play and the takes its recorders
+recorded (see "Projects").
 
 Trama does three jobs, and each job is a layer:
 
@@ -51,7 +53,7 @@ Trama does three jobs, and each job is a layer:
         ▼                    │                    │
  ┌────────────────────────────────────────────────────────────┐
  │ ENGINE   clocks, step players, audio graph with loopers,   │
- │          synths and samplers                               │
+ │          synths, samplers and recorders                    │
  └────────────────────────────────────────────────────────────┘
         ▲ input block                │ output block
         │                            ▼
@@ -170,8 +172,8 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds. What each control shows |
-| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does. What each control shows |
+| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
 The core is the single source of truth for the patch and for every
@@ -224,6 +226,7 @@ Trama's modules:
 | keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
 | synth          | `notes`; one control input per setting: `osc1`, `osc2`, `detune`, `mix`, `pulse_width`, `noise`, `filter`, `cutoff`, `resonance`, `filter_env`, `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release`, `attack`, `decay`, `sustain`, `release`, `lfo_rate`, `lfo_filter`, `vibrato`, `level` | `out` (audio) | a synth node |
 | sampler        | `pads` (rows × columns), `notes`, `level` (dB)        | `out_left`, `out_right` (audio); lights of `pads` | a sampler node |
+| recorder       | `in`, or `in_left` and `in_right` (audio); `record`, `pause`, `keep` | `out`, or `out_left` and `out_right` (audio); lights of `record`, `pause`, `keep` | a recorder node |
 
 A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
 channel. Any number of sequencers can play at once, each on its own
@@ -261,6 +264,15 @@ it again from its start. A free looper has no `clock` input. A press on a
 clip records into it when it is empty, ends the recording when it records,
 plays it when it holds a recording; one with `delete` held empties it. A
 press on what a track waits to do cancels it.
+
+A recorder sends what reaches its input out of its output, as it came, and
+records it: placed between modules, or between them and the sound card's
+output, it records what passes there, and an output connected to it
+besides where else it goes is recorded without the recorder being in the
+way. Its settings are its channels, 1 or 2, and the seconds it holds for
+`keep`. A press on `record` starts a take and the next ends it, a press on
+`pause` pauses and resumes it, and a press on `keep` keeps the last
+seconds it heard as a take of their own. See "Recording".
 
 Every project has one **main clock**, the module `clock`, and it cannot be
 removed. A module that follows a tempo follows the clock connected to its
@@ -374,7 +386,8 @@ Trama plays:
 - a looper in both keeps its memory and its loops (see "Loops");
 - a synth in both, by node id, keeps its voices, and every setting glides
   from where it was to where it goes;
-- a sampler in both, by node id, keeps its samples and its voices.
+- a sampler in both, by node id, keeps its samples and its voices;
+- a recorder in both, by node id, keeps its tape, so a take goes on.
 
 ## The audio graph
 
@@ -385,7 +398,8 @@ them:
 - **nodes**: one channel of the sound card's input (`AudioInput`), one
   channel of its output (`AudioOutput`), a gain (`Gain`), a looper
   (`Looper`), whose jacks are its tracks' channels, a synth (`Synth`), with
-  one output jack, a sampler (`Sampler`), with two, left and right;
+  one output jack, a sampler (`Sampler`), with two, left and right, a
+  recorder (`Recorder`), with an input and an output jack per channel;
 - **cables**: from an output jack of a node to an input jack of another.
   Every cable carries one channel, so stereo is two cables. An output jack
   can feed any number of cables, cables that reach the same input jack are
@@ -393,8 +407,8 @@ them:
 
 The core writes it from the audio connections: each gain module is a gain
 node, each looper a looper node, each synth a synth node, each sampler a
-sampler node, and each channel of the sound card in use an input or output
-node.
+sampler node, each recorder a recorder node, and each channel of the sound
+card in use an input or output node.
 The description is plain data and knows nothing about who wrote it. The
 engine's controller checks it and **prepares** it off the audio thread:
 it works out the order to run the nodes in (every node after the ones it
@@ -591,6 +605,64 @@ sample the first time a pad holds it and convert it to the engine's sample
 rate with rubato's sinc resampler, and the project thread gives each
 sampler its pads whenever what they hold, or the patch, changes.
 
+## Recording
+
+A recorder module's engine half is a node of the audio graph that sends
+each of its input jacks out of the output jack of the same number, and
+copies every sample it hears to its **tape**: a lock-free queue of pieces
+of a few milliseconds, each stamped with the sample of the master clock it
+starts on. The tape is made, and its memory written to once, when the
+recorder joins the patch, off the audio thread; the controller hands out
+its reading end (`EngineController::take_tapes`), and a recorder in the
+next patch keeps it, so a take goes on while the patch changes.
+
+The recorder copies every sample, whatever its takes do: takes are the
+reader's. The engine marks the tape where `EngineCommand::Take` starts,
+pauses, resumes or stops a take, or keeps what was heard, and reports it
+(`EngineEvent::Take`) so the core shows it. A mark comes before the piece
+that holds its sample, so the reader cuts on the exact sample.
+
+```
+ recorder node ──▶ tape: pieces and marks ──▶ recordings' thread ──▶ recordings/
+ (audio thread)                                      ▲
+                     project thread: what each control mark stands for
+```
+
+- **Controls in the log.** While the patch has a recorder, every control
+  that reaches a module, from a device or `POST /api/control`, goes to the
+  recordings' thread as `POST /api/control` takes it, with an id. Then the
+  engine commands it brought about go to the engine with
+  `EngineCommand::MarkTapes`, which marks every tape with that id where
+  they took effect. The project sends what a mark stands for before the
+  mark exists, and the recordings' thread handles each piece a round after
+  reading it, so it always has it. A control that starts or keeps a take
+  also brings the project's files, as they would be written then.
+- **Together.** Everything one press brings about goes to the engine in
+  one batch (`EngineController::send_all`), which the processor reads in
+  one block: a control connected to the `record` of two recorders starts
+  both on the same sample.
+- **The recordings' thread** reads every tape every 10 ms and holds what
+  each recorder heard, for its capture seconds and two more. It writes a
+  take 10 ms behind what was heard, so a cut fades out over the 10 ms
+  before it, and in over the 10 ms after; pieces lost because a tape was
+  full are silence. `keep` writes the seconds before its mark as a take of
+  its own. A take ends on its stop mark, or where its tape ends when its
+  recorder leaves, and clients are told it is written once the marks on its
+  last sample are in its log.
+- **Takes on disk.** A take is a folder `recordings/<recorder>/<date and
+  time>/`, named after the moment its sound starts: the recorder's WAV
+  file, of 32-bit floats, written as the take goes and brought up to date
+  every second, so a crash leaves one that plays; `controls.jsonl`, each
+  control of the take as `POST /api/control` takes it, with its `frame`
+  and `seconds` in the take, a control while paused on the frame where it
+  paused; and `trama.yaml` and `gear.yaml`, the project as it was when the
+  take started. When a file reaches the most a WAV header counts, after
+  hours, the take goes on, without a cut, in a take of its own.
+
+The recordings' thread also moves, copies and removes takes when the
+project goes elsewhere (see "Projects"), on a thread of their own, so
+reading the tapes never waits for a copy.
+
 ## Audio input
 
 cpal opens a sound card's input and output as two streams, each with a
@@ -722,8 +794,8 @@ come out within a fraction of a millisecond of where they belong.
   └──────────────────────────────────────────┘
 ```
 
-The server also runs its API's thread, the disk's and the reader's (see
-"The server").
+The server also runs its API's thread, the disk's, the reader's and the
+recordings' (see "The server").
 
 The engine has two halves: the **controller**, on the core's thread, sends
 `EngineCommand`s and prepared patches and reads `EngineEvent`s; the
@@ -748,7 +820,8 @@ MIDI, anchors) is small, fixed-size and copied, so the queues never need
 memory; that is why names are fixed-size. A patch crosses as a pointer to
 memory the controller allocated, and comes back the same way, and so does
 a clip being copied out. A synth's voices and the queue of notes it plays
-are made with its patch. `crates/trama-engine/tests/realtime.rs` runs the
+are made with its patch, and so is a recorder's tape, where a piece that
+finds it full is lost rather than waited for. `crates/trama-engine/tests/realtime.rs` runs the
 processor under `assert_no_alloc`, which aborts the test if the audio path
 allocates.
 
@@ -816,7 +889,8 @@ The main outside libraries:
 | `axum`, `tokio`     | program        | the server's API: HTTP and a WebSocket        |
 | `serde`, `serde_json` | program      | the API's JSON                                |
 | `serde_yaml_ng`     | program        | project files                                 |
-| `hound`             | program; tests of dsp and engine | loops and presets' renders as WAV files; the engine's renders and snapshots |
+| `hound`             | program; tests of dsp and engine | loops, takes and presets' renders as WAV files; the engine's renders and snapshots |
+| `jiff`              | program        | the local date and time a take is named after |
 | `symphonia`         | program        | reading samples: WAV, AIFF and FLAC files      |
 | `ureq`              | program        | commands talking to the server                |
 
@@ -873,8 +947,9 @@ inputs: a status, a control for a module, a change to the patch, a device,
 a save, a project to open, a new client to tell about changes. The
 devices' adapters run on threads of their own and send their presses to
 it. It hands the files to write to the disk
-thread, and the samples to import and decode to the reader's two threads,
-so it never waits for the disk. The API thread
+thread, the samples to import and decode to the reader's two threads, and
+the recorders' tapes to the recordings' thread, so it never waits for the
+disk. The API thread
 turns each request into one of those messages and waits for the answer,
 so requests never touch the core and are handled one at a time, in order.
 
@@ -918,7 +993,8 @@ The changes WebSocket sends the whole status first, then every change: a
 clock's transport and tempo, a sequencer's steps and playhead, modules
 added and removed, connections made and removed, devices added, connected,
 missing, replaced and removed, what each pad of a sampler holds, samples
-joining the project, and the project: what is open, whether it has unsaved
+joining the project, what each recorder's take does and the takes written,
+and the project: what is open, whether it has unsaved
 changes, its autosave. Opening another
 project sends every client a new snapshot. Lights and
 MIDI are for devices and stay out. The project thread puts both the
@@ -964,7 +1040,8 @@ my-song/
 ├── trama.yaml   the modules, with their settings and what was played into them; the connections; autosave
 ├── gear.yaml    the devices it uses, the sound card's included, and how to recognise them
 ├── loops/       one folder per looper, one WAV file per clip: scene-1-track-2.wav
-└── samples/     the sound files its samplers play, in folders of any depth
+├── samples/     the sound files its samplers play, in folders of any depth
+└── recordings/  one folder per recorder, one folder per take: mix/2026-12-02-21-30-05/
 ```
 
 `trama.yaml` starts with `version: 1`; Trama reads every version up to its
@@ -1128,12 +1205,20 @@ autosave, on unless a project turns it off, this happens at most a second
 after a change; without it, on `trama save`, which answers once it is all
 on disk. A project has unsaved changes when what it would write differs
 from what is on disk. `gear.yaml` is written the same way, and removed
-when the last device goes. Saving in another folder copies the loops and
-the samples there.
+when the last device goes. Saving in another folder copies the loops, the
+samples and the takes there.
+
+**Recordings.** `recordings/` holds the takes of the project's recorders
+(see "Recording"). They are written at once, whatever autosave says: a
+take is material for the project, like a sample. Saving the scratch
+project in a folder moves its takes there, on the recordings' thread, and
+saving a project in another folder copies them; discarding the scratch
+project removes them. A take under way when the project goes elsewhere
+moves, is copied or is removed once it is written.
 
 **The scratch project** always saves itself, loops included, so it
 survives a crash or a restart. It has changes when it is not empty, and
-samples count.
+samples and takes count.
 Saving it in a folder opens that project and empties the scratch project;
 leaving it any other way, with `load` or with a discard, empties it too.
 

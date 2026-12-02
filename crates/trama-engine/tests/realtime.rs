@@ -13,7 +13,7 @@ use trama_protocol::EngineEvent;
 use trama_protocol::{
     Channel, ClockDescription, DeviceId, EngineCommand, EnginePatch, GraphDescription, MidiMessage,
     ModuleId, NodeId, NodeKind, SamplerMode, SamplerPlay, SamplerSettings, StepNote,
-    StepPlayerDescription, SynthParam, SynthSettings, TrackAction, TrackState,
+    StepPlayerDescription, SynthParam, SynthSettings, TakeAction, TrackAction, TrackState,
 };
 
 #[global_allocator]
@@ -654,4 +654,69 @@ fn samplers_never_allocate() {
     assert!(engine.processor.dropped_messages() > 0);
     assert!(output.iter().all(|s| s.is_finite()));
     assert!(output.iter().any(|&s| s != 0.0));
+}
+
+/// A stereo recorder between the inputs and the outputs, and, every other
+/// round, a mono one listening to the first input, which then leaves.
+fn recorder_patch(round: u32) -> EnginePatch {
+    let mut graph = GraphDescription::new();
+    let stereo = graph.add(NodeId(600), NodeKind::Recorder { channels: 2 });
+    for c in 0..2_u16 {
+        let input = graph.add(NodeId(u32::from(c)), NodeKind::AudioInput { channel: c });
+        let output = graph.add(
+            NodeId(100 + u32::from(c)),
+            NodeKind::AudioOutput { channel: c },
+        );
+        graph.connect(input.jack(0), stereo.jack(c));
+        graph.connect(stereo.jack(c), output.jack(0));
+    }
+    if round.is_multiple_of(2) {
+        let mono = graph.add(NodeId(601), NodeKind::Recorder { channels: 1 });
+        graph.connect(NodeId(0).jack(0), mono.jack(0));
+    }
+    EnginePatch::from(graph)
+}
+
+#[test]
+fn recorders_never_allocate() {
+    let mut engine = Engine::new(EngineConfig::new(48_000));
+    let input = vec![0.25_f32; 300 * 2];
+    let mut output = vec![0.0_f32; 300 * 2];
+    let mut long_input = vec![0.1_f32; 5000 * 2];
+    let mut long_output = vec![0.0_f32; 5000 * 2];
+    for round in 0..6_u32 {
+        engine.controller.set_patch(&recorder_patch(round)).unwrap();
+        let actions = [
+            TakeAction::Start,
+            TakeAction::Pause,
+            TakeAction::Resume,
+            TakeAction::Keep,
+            TakeAction::Stop,
+        ];
+        let together: Vec<EngineCommand> = [600, 601]
+            .map(|node| EngineCommand::Take {
+                node: NodeId(node),
+                action: actions[round as usize % actions.len()],
+            })
+            .into_iter()
+            .chain([EngineCommand::MarkTapes { id: round }])
+            .collect();
+        engine.controller.send_all(&together).unwrap();
+        let processor = &mut engine.processor;
+        assert_no_alloc(|| {
+            // Nobody reads the tapes here, so they fill up and pieces are
+            // lost too.
+            for _ in 0..500 {
+                processor.process(&input, 2, &mut output, 2, Instant::now());
+            }
+            long_input[round as usize] = f32::NAN;
+            processor.process(&long_input, 2, &mut long_output, 2, Instant::now());
+        });
+        // The controller frees the patches handed back, and the tapes of
+        // the recorders that left.
+        while engine.controller.next_event().is_some() {}
+        drop(engine.controller.take_tapes());
+    }
+    assert!(engine.processor.dropped_messages() > 0);
+    assert!(output.iter().all(|&s| s == 0.25));
 }

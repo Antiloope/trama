@@ -266,7 +266,7 @@ released where they were sent.
 
 A looper's recordings are the exception: they are audio, minutes of it,
 and only the engine holds them. A looper in both patches, by node id, keeps
-its memory and its loops.
+its memory and its loops, and a recorder its tape.
 
 ## One main clock, and nothing assumes it is the only one
 
@@ -538,6 +538,63 @@ file. Opening a project stops the music anyway, so its files are read on
 the project's thread, but for the samples: the project reads only what
 each one is, and samplers get their sound as a thread of its own decodes
 it, since minutes of audio would keep the project from opening.
+
+## A recorder is a module, put where the sound is
+
+Recording is a module like the others, which sends on what reaches it, as
+it came, and records it: what passes where it is put is what it records.
+Between everything and the sound card's output it records the set as it
+is heard; between a synth and the output, that synth; an output connected
+to it besides where else it goes is recorded without the recorder being in
+the way. Nothing records by itself, as nothing is connected by itself.
+
+A recorder records one point, mono or stereo, so each stem is a recorder
+of its own, with its own `record`. Two recorders that one control reaches
+start on the same sample, because everything a press brings about reaches
+the engine in one batch, which the processor reads in one block; their
+takes line up in an audio editor.
+
+## Takes are cut from a tape that never stops
+
+A recorder copies everything it hears to a tape, a lock-free queue read
+off the audio thread, and the engine only marks where takes start, pause,
+resume and stop. Holding the last minutes, leaving out the pauses and
+writing are the reader's, on a thread of its own, where memory and the
+disk may take their time; the audio thread does the same work whatever the
+takes do. Marks travel in the tape, before the piece that holds their
+sample, so a take is cut on the exact sample however late the reader
+reads.
+
+What a recorder keeps is held by that reader, in memory taken when the
+recorder joins: five minutes unless its settings say otherwise, about 115
+MB of stereo at 48 kHz.
+
+Every cut fades over 10 ms, as levels glide, so a take paused in the
+middle of a sound does not click.
+
+## A take keeps its controls and its project
+
+Beside its audio, a take keeps every control that reached a module while
+it recorded, written as `POST /api/control` takes it, with the frame of
+the take it took effect on, and the project's files as they were when it
+started. The tapes carry marks where those controls took effect, so the
+frames are exact, and a control that came while the take was paused is
+where it paused. The log is in the API's own language, so any program that
+speaks the API reads it.
+
+## Takes are written at once, and named by their time
+
+A take is material for the project, like a sample: it is written as it is
+recorded, whatever autosave says, since minutes of audio cannot wait in
+memory for a save. Its folder is named after the local date and time its
+sound starts, which is how a musician remembers a take; jiff (MIT) reads
+the time zone in Rust, without unsafe code. Takes move with the scratch
+project when it is saved as a project and are copied when a project is
+saved elsewhere, as samples are; discarding the scratch project removes
+them, after asking, like any change.
+
+A WAV file's header counts up to 4 GB, hours of audio: a take that reaches
+it goes on in a take of its own, without a cut, rather than stop.
 
 ## Presets are copied, and kept by the user
 

@@ -46,6 +46,7 @@ use modules::clock::Clock;
 use modules::gain::Gain;
 use modules::keyboard::Keyboard;
 use modules::looper::Looper;
+use modules::recorder::Recorder;
 use modules::sampler::{Region, Sampler};
 use modules::step_sequencer::StepSequencer;
 use modules::synth::Synth;
@@ -219,6 +220,9 @@ impl Core {
             ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
             ModuleState::Synth(settings) => Box::new(Synth::new(node, settings).map_err(invalid)?),
             ModuleState::Sampler(state) => Box::new(Sampler::new(node, state).map_err(invalid)?),
+            ModuleState::Recorder(settings) => {
+                Box::new(Recorder::new(id, node, settings).map_err(invalid)?)
+            }
         };
         self.next_node += 1;
         let mut out = Vec::new();
@@ -522,6 +526,18 @@ impl Core {
     }
 
     pub fn handle_input(&mut self, input: &Input) -> Vec<Output> {
+        let commands = self.commands(input);
+        let mut out = Vec::new();
+        for command in commands {
+            self.deliver(command, &mut out);
+        }
+        self.refresh_lights(&mut out);
+        out
+    }
+
+    /// What `input` brings to the inputs of modules, following the
+    /// connections from its control, as [`Core::handle_input`] delivers it.
+    pub fn commands(&self, input: &Input) -> Vec<Command> {
         let mut commands = Vec::new();
         for connection in &self.connections {
             let Point::Module { module, port } = connection.to else {
@@ -593,12 +609,7 @@ impl Core {
                 action,
             });
         }
-        let mut out = Vec::new();
-        for command in commands {
-            self.deliver(command, &mut out);
-        }
-        self.refresh_lights(&mut out);
-        out
+        commands
     }
 
     /// Hands `command` to its module, as if a connected control had sent
@@ -623,7 +634,9 @@ impl Core {
         let mut out = Vec::new();
         let concerned: Vec<ModuleId> = match event {
             EngineEvent::StepStarted { player, .. } => vec![player],
-            EngineEvent::Track { node, .. } | EngineEvent::Clip { node, .. } => self
+            EngineEvent::Track { node, .. }
+            | EngineEvent::Clip { node, .. }
+            | EngineEvent::Take { node, .. } => self
                 .modules
                 .iter()
                 .filter(|s| s.node == node)

@@ -1,2 +1,4 @@
 /target
 .DS_Store
+# Takes recorded while playing an example project.
+/examples/*/recordings/

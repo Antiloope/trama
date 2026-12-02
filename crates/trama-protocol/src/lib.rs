@@ -38,13 +38,13 @@ pub mod synth;
 pub use command::{Cell, Command};
 pub use engine::{
     EngineCommand, EngineEvent, MAX_BPM, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MIN_BPM, MidiOut,
-    StepNote, TrackAction, TrackState,
+    StepNote, TakeAction, TrackAction, TrackState,
 };
 pub use graph::{Cable, GraphDescription, Jack, MAX_GAIN, Node, NodeId, NodeKind};
 pub use input::{Action, Control, Input};
 pub use midi::{Channel, MidiMessage};
 pub use name::{DeviceId, ModuleId, Name};
-pub use notification::{Color, Light, LightMode, Notification};
+pub use notification::{Color, Light, LightMode, Notification, TakeState};
 pub use patch::{ClockDescription, EnginePatch, StepPlayerDescription};
 pub use sampler::{MAX_PADS, SAMPLER_LEVELS, SamplerMode, SamplerPlay, SamplerSettings};
 pub use synth::{FilterMode, MAX_VOICES, SynthParam, SynthSettings, Waveform};

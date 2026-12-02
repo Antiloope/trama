@@ -24,9 +24,15 @@
 //! them and decode those the samplers' pads hold; each sampler of the
 //! engine gets its pads, decoded, whenever what they hold changes.
 //!
+//! Its recorders' takes go to its `recordings/` folder, written by the
+//! recordings' thread ([`super::recordings`]), which reads the recorders'
+//! tapes. Every control that reaches a module while a recorder is in the
+//! patch is sent there, and the engine marks the tapes where it took
+//! effect, so each take keeps a log of them.
+//!
 //! Leaving what is open with changes that would be lost is refused until
 //! the request says to discard them. Leaving the scratch project empties
-//! it.
+//! it, recordings included.
 //!
 //! A client that does not keep up is dropped rather than waited for, so
 //! no client ever slows the core down.
@@ -52,7 +58,7 @@ use trama_engine::{
 use trama_io::audio::{AudioOutput, InputDevice, OutputDevice};
 use trama_protocol::{
     Action, Cell, Command, Control, DeviceId, EngineCommand, EngineEvent, Input, ModuleId, NodeId,
-    Notification, SamplerMode,
+    Notification, SamplerMode, TakeAction,
 };
 
 use super::AudioOptions;
@@ -61,6 +67,7 @@ use super::devices::{DeviceEvent, Devices, Happened, Hardware, NoHardware, Syste
 use super::disk::{Disk, Job, Report};
 use super::log;
 use super::reader::{self, Reader};
+use super::recordings::{self, Carry, ProjectText, Recordings, ToRecordings};
 use crate::api::{
     self, AddRequest, AutosaveRequest, Change, ChopRequest, ConnectRequest, Connections,
     ControlRequest, DeviceInfo, DisconnectRequest, Event, ImportReply, ImportRequest, LEARN_TIME,
@@ -144,8 +151,7 @@ pub(super) fn run(
     hardware: bool,
     audio: AudioOptions,
     scratch: PathBuf,
-    disk: Disk,
-    reader: Reader,
+    workers: Workers,
     inbox: &Receiver<ToProject>,
 ) {
     let devices = Devices::new(|events| -> Box<dyn System> {
@@ -155,9 +161,16 @@ pub(super) fn run(
             Box::new(NoHardware)
         }
     });
-    let mut project = OpenProject::start(hardware, audio, scratch, disk, reader, devices);
+    let mut project = OpenProject::start(hardware, audio, scratch, workers, devices);
     project.serve(inbox);
     project.close();
+}
+
+/// The threads the project hands work to.
+pub(super) struct Workers {
+    pub(super) disk: Disk,
+    pub(super) reader: Reader,
+    pub(super) recordings: Recordings,
 }
 
 struct OpenProject {
@@ -190,6 +203,8 @@ struct OpenProject {
     warnings: Vec<String>,
     /// What went wrong the last time something was written.
     disk_warning: Option<String>,
+    /// What went wrong the last time a take was written.
+    recording_warning: Option<String>,
     watchers: Vec<mpsc::Sender<Event>>,
     /// The scratch project's folder.
     scratch: PathBuf,
@@ -200,6 +215,11 @@ struct OpenProject {
     disk: Disk,
     saving: Saving,
     reader: Reader,
+    recordings: Recordings,
+    /// Whether the patch has a recorder, whose tape takes marks.
+    has_recorders: bool,
+    /// The id of the next mark on the tapes.
+    next_mark: u32,
     /// The samples the samplers' pads hold, decoded at the engine's sample
     /// rate, or why one could not be.
     decoded: HashMap<String, Result<Arc<Sample>, String>>,
@@ -272,6 +292,8 @@ struct Files {
     recorded: BTreeMap<ClipKey, (u64, u32)>,
     /// The samples in the folder, by name.
     samples: BTreeMap<String, SampleInfo>,
+    /// Whether its `recordings/` holds a take.
+    recordings: bool,
 }
 
 /// Writing what is open.
@@ -297,10 +319,14 @@ impl OpenProject {
         hardware: bool,
         audio_options: AudioOptions,
         scratch: PathBuf,
-        disk: Disk,
-        reader: Reader,
+        workers: Workers,
         devices: Devices,
     ) -> OpenProject {
+        let Workers {
+            disk,
+            reader,
+            recordings,
+        } = workers;
         let mut project = OpenProject {
             core: Core::new(DEFAULT_BPM),
             gear: Gear::default(),
@@ -318,6 +344,7 @@ impl OpenProject {
             card_warnings: Vec::new(),
             warnings: Vec::new(),
             disk_warning: None,
+            recording_warning: None,
             watchers: Vec::new(),
             scratch,
             folder: None,
@@ -326,6 +353,9 @@ impl OpenProject {
             disk,
             saving: Saving::default(),
             reader,
+            recordings,
+            has_recorders: false,
+            next_mark: 0,
             decoded: HashMap::new(),
             decoding: BTreeSet::new(),
             pads_given: HashMap::new(),
@@ -344,6 +374,7 @@ impl OpenProject {
         }
         let opened = project.scratch_as_left();
         project.open(None, opened, None);
+        project.files.recordings = recordings::holds_takes(&project.scratch);
         project
     }
 
@@ -570,6 +601,101 @@ impl OpenProject {
         while let Ok(report) = self.reader.reports.try_recv() {
             self.read(report);
         }
+        while let Ok(report) = self.recordings.reports.try_recv() {
+            self.recorded(report);
+        }
+    }
+
+    fn recorded(&mut self, report: recordings::Report) {
+        match report {
+            recordings::Report::Written {
+                module,
+                folder,
+                name,
+            } => {
+                log("recorded", folder.display());
+                if folder.starts_with(self.place()) {
+                    self.files.recordings = true;
+                }
+                let folder = name;
+                self.recording_warning = None;
+                self.tell_watchers(Event::Change(Change::Recorded {
+                    module: module.to_string(),
+                    folder,
+                }));
+            }
+            recordings::Report::Failed(error) => {
+                log("recordings", &error);
+                self.recording_warning = Some(format!("recording failed: {error}"));
+            }
+        }
+    }
+
+    /// Hands the recordings' thread the tapes of the recorders that joined
+    /// the engine's patch.
+    fn hand_tapes(&mut self) {
+        self.has_recorders = self
+            .core
+            .modules()
+            .any(|id| matches!(self.core.module_state(id), Some(ModuleState::Recorder(_))));
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        for tape in engine.take_tapes() {
+            let Some(module) = self.core.module_of(tape.node) else {
+                continue;
+            };
+            let capture = match self.core.module_state(module) {
+                Some(ModuleState::Recorder(settings)) => settings.capture,
+                _ => 0,
+            };
+            self.recordings.send(ToRecordings::Tape {
+                tape,
+                module,
+                capture,
+            });
+        }
+    }
+
+    /// The project's files as they would be written now.
+    fn project_text(&self) -> ProjectText {
+        ProjectText {
+            trama: self.describe(),
+            gear: self.gear.to_yaml(),
+        }
+    }
+
+    /// `command` as `POST /api/control` takes it, as JSON.
+    fn control_line(&self, command: &Command) -> Option<String> {
+        let port = self
+            .core
+            .ports(command.module)?
+            .iter()
+            .find(|p| p.name == command.input && p.direction == Direction::Input)?;
+        let (cell, note) = match (port.shape, command.cell) {
+            (Shape::Keyboard, Some(cell)) => (None, Some(cell.column)),
+            (Shape::Grid { .. }, Some(cell)) => (
+                Some(api::Cell {
+                    row: cell.row + 1,
+                    column: cell.column + 1,
+                }),
+                None,
+            ),
+            _ => (None, None),
+        };
+        let action = match command.action {
+            Action::Press { velocity } => api::Action::Press { velocity },
+            Action::Release => api::Action::Release,
+            Action::Move { value } => api::Action::Move { value },
+        };
+        serde_json::to_string(&ControlRequest {
+            module: command.module.to_string(),
+            input: command.input.into(),
+            cell,
+            note,
+            action,
+        })
+        .ok()
     }
 
     /// Writes what has changed and waits until it is on disk, before what
@@ -775,6 +901,7 @@ impl OpenProject {
         self.close_sound_card();
         self.devices.close();
         self.disk.finish();
+        self.recordings.finish();
     }
 
     /// Closes the sound card, and with it the engine, once the engine has
@@ -812,6 +939,7 @@ impl OpenProject {
                 self.describe() != empty_scratch()
                     || !self.gear.is_empty()
                     || !self.files.samples.is_empty()
+                    || self.files.recordings
             }
             Some(_) => {
                 let listed = self.listed_clips();
@@ -855,6 +983,7 @@ impl OpenProject {
         let devices = self.device_infos();
         warnings.extend(missing(&devices));
         warnings.extend(self.disk_warning.iter().cloned());
+        warnings.extend(self.recording_warning.iter().cloned());
         Status {
             version: env!("CARGO_PKG_VERSION").into(),
             project: self.project_status(),
@@ -926,7 +1055,7 @@ impl OpenProject {
     fn control(&mut self, request: &ControlRequest) -> Result<(), Refusal> {
         let command = self.command(request).map_err(Refusal::Bad)?;
         let out = self.core.handle_command(command);
-        self.dispatch(out);
+        self.dispatch_controls(out, &[command]);
         Ok(())
     }
 
@@ -1042,6 +1171,11 @@ impl OpenProject {
             Some(_) => {}
             None => {
                 self.disk.send(Job::Clear(self.scratch.clone()));
+                self.recordings.send(ToRecordings::Folder {
+                    folder: self.scratch.clone(),
+                    carry: Carry::Discard,
+                });
+                self.files.recordings = false;
                 self.flush_disk();
             }
         }
@@ -1114,6 +1248,11 @@ impl OpenProject {
             log("device", self.device_line(device));
         }
         self.folder = folder;
+        self.recordings.send(ToRecordings::Folder {
+            folder: self.place().to_path_buf(),
+            carry: Carry::Leave,
+        });
+        self.hand_tapes();
         self.autosave = autosave;
         self.warnings = warnings;
         for reply in self.saving.replies.drain(..) {
@@ -1129,6 +1268,7 @@ impl OpenProject {
             clips: on_disk,
             recorded: BTreeMap::new(),
             samples,
+            recordings: false,
         };
         self.opening += 1;
         self.decoded.clear();
@@ -1203,6 +1343,14 @@ impl OpenProject {
         if self.folder.is_none() {
             self.disk.send(Job::Clear(self.scratch.clone()));
         }
+        self.recordings.send(ToRecordings::Folder {
+            folder: folder.clone(),
+            carry: if self.folder.is_none() {
+                Carry::Move
+            } else {
+                Carry::Copy
+            },
+        });
         log("project", format!("now in {}", folder.display()));
         self.folder = Some(folder);
         self.files.saved = String::new();
@@ -1569,8 +1717,9 @@ impl OpenProject {
             self.learned(input);
             return;
         }
+        let commands = self.core.commands(&input);
         let out = self.core.handle_input(&input);
-        self.dispatch(out);
+        self.dispatch_controls(out, &commands);
     }
 
     /// A control moved while a connection is being learned: it never
@@ -1834,6 +1983,44 @@ impl OpenProject {
 
     /// Sends the engine the new patch, if the core has one, then `outputs`.
     fn dispatch(&mut self, outputs: Vec<Output>) {
+        self.dispatch_marked(outputs, None);
+    }
+
+    /// Dispatches what `commands`, which reached modules, brought about.
+    /// While the patch has a recorder, the tapes are marked where they
+    /// took effect, and the recordings' thread gets them first, with the
+    /// project if they start or keep a take.
+    fn dispatch_controls(&mut self, outputs: Vec<Output>, commands: &[Command]) {
+        if !self.has_recorders || self.engine.is_none() || commands.is_empty() {
+            self.dispatch(outputs);
+            return;
+        }
+        let takes = outputs.iter().any(|output| {
+            matches!(
+                output,
+                Output::Engine(EngineCommand::Take {
+                    action: TakeAction::Start | TakeAction::Keep,
+                    ..
+                })
+            )
+        });
+        let id = self.next_mark;
+        self.next_mark = self.next_mark.wrapping_add(1);
+        self.recordings.send(ToRecordings::Controls {
+            id,
+            controls: commands
+                .iter()
+                .filter_map(|command| self.control_line(command))
+                .collect(),
+            project: takes.then(|| Arc::new(self.project_text())),
+        });
+        self.dispatch_marked(outputs, Some(EngineCommand::MarkTapes { id }));
+    }
+
+    /// Sends the engine the patch, if it changed, then every engine command
+    /// of `outputs` and `mark` together, so they take effect on the same
+    /// sample; tells the rest where it goes.
+    fn dispatch_marked(&mut self, outputs: Vec<Output>, mark: Option<EngineCommand>) {
         let patch = self.core.take_engine_patch();
         let patched = patch.is_some();
         if let (Some(patch), Some(engine)) = (patch, self.engine.as_mut()) {
@@ -1841,14 +2028,13 @@ impl OpenProject {
                 log("engine", error);
             }
         }
+        if patched {
+            self.hand_tapes();
+        }
+        let mut commands = Vec::new();
         for output in outputs {
             match output {
-                Output::Engine(command) => {
-                    let sent = self.engine.as_mut().map(|engine| engine.send(command));
-                    if let Some(Err(command)) = sent {
-                        log("engine", format!("queue full; dropped {command:?}"));
-                    }
-                }
+                Output::Engine(command) => commands.push(command),
                 Output::Notify(notification) => match Change::from_notification(notification) {
                     Some(change) => {
                         log_change(&change);
@@ -1856,6 +2042,17 @@ impl OpenProject {
                     }
                     None => self.devices.notify(notification),
                 },
+            }
+        }
+        commands.extend(mark);
+        if let Some(engine) = self.engine.as_mut() {
+            if !commands.is_empty() && engine.send_all(&commands).is_err() {
+                // More than the queue has room for at once: as many as fit.
+                for command in commands {
+                    if let Err(command) = engine.send(command) {
+                        log("engine", format!("queue full; dropped {command:?}"));
+                    }
+                }
             }
         }
         // After the patch, which may have new samplers in it.
@@ -2395,7 +2592,9 @@ fn module_id(name: &str) -> Result<ModuleId, String> {
 fn notification_module(notification: &Notification) -> Option<ModuleId> {
     match *notification {
         Notification::Transport { clock, .. } => Some(clock),
-        Notification::Step { module, .. } | Notification::Playhead { module, .. } => Some(module),
+        Notification::Step { module, .. }
+        | Notification::Playhead { module, .. }
+        | Notification::Take { module, .. } => Some(module),
         Notification::Light { .. } | Notification::Midi { .. } => None,
     }
 }
@@ -2539,6 +2738,7 @@ mod tests {
 
     use super::super::devices::AudioDevices;
     use super::*;
+    use crate::project::file::RecorderEntry;
     use crate::project::file::{
         GainEntry, KeyboardEntry, LooperEntry, Mode, SamplerEntry, SequencerEntry, Timing,
     };
@@ -2681,14 +2881,13 @@ mod tests {
     fn scratch_with(data: &Path, fake: &Fake) -> OpenProject {
         let fake = fake.clone();
         let devices = Devices::new(move |_| Box::new(fake));
-        OpenProject::start(
-            false,
-            AudioOptions::default(),
-            data.join("scratch"),
-            Disk::start().unwrap(),
-            Reader::start().unwrap(),
-            devices,
-        )
+        let scratch = data.join("scratch");
+        let workers = Workers {
+            disk: Disk::start().unwrap(),
+            reader: Reader::start().unwrap(),
+            recordings: Recordings::start(scratch.clone()).unwrap(),
+        };
+        OpenProject::start(false, AudioOptions::default(), scratch, workers, devices)
     }
 
     fn device(name: &str) -> DeviceId {
@@ -2736,7 +2935,11 @@ mod tests {
 
     impl Rig {
         fn new(data: &Path) -> Rig {
-            let mut project = scratch(data);
+            Rig::with(data, &Fake::default())
+        }
+
+        fn with(data: &Path, fake: &Fake) -> Rig {
+            let mut project = scratch_with(data, fake);
             let engine = Engine::new(EngineConfig::new(48_000));
             project.engine = Some(engine.controller);
             // The empty patch the project's core describes.
@@ -3789,5 +3992,291 @@ mod tests {
         rig.project.load(&load(true)).unwrap();
         assert!(!data.path().join("scratch/samples").exists());
         assert!(rig.project.sample_list().samples.is_empty());
+    }
+
+    fn add_recorder(rig: &mut Rig, name: &str, channels: u8, capture: u32) {
+        rig.request(|reply| {
+            ToProject::Add(
+                AddRequest {
+                    name: name.into(),
+                    module: ModuleEntry::Recorder(RecorderEntry { channels, capture }),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+    }
+
+    fn cable(rig: &mut Rig, from: &str, to: &str, lights: bool) {
+        rig.request(|reply| {
+            ToProject::Connect(
+                ConnectRequest {
+                    from: from.into(),
+                    to: to.into(),
+                    map: None,
+                    curve: None,
+                    lights,
+                },
+                reply,
+            )
+        })
+        .unwrap();
+    }
+
+    /// What the rig's input hears on `sample`.
+    fn tone_at(sample: u64) -> f32 {
+        (sample as f32 * 0.05).sin() * 0.5
+    }
+
+    /// Runs the engine until `count` takes are written, and gives their
+    /// folders.
+    fn written(rig: &mut Rig, events: &mut mpsc::Receiver<Event>, count: usize) -> Vec<PathBuf> {
+        let mut folders = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while folders.len() < count {
+            assert!(
+                Instant::now() < deadline,
+                "{} takes written of {count}",
+                folders.len()
+            );
+            rig.run(512);
+            thread::sleep(Duration::from_millis(2));
+            while let Ok(event) = events.try_recv() {
+                if let Event::Change(Change::Recorded { folder, .. }) = event {
+                    folders.push(
+                        rig.project
+                            .place()
+                            .join(recordings::RECORDINGS)
+                            .join(folder),
+                    );
+                }
+            }
+        }
+        folders
+    }
+
+    fn read_wav(path: &Path) -> Vec<f32> {
+        let reader = hound::WavReader::open(path).unwrap();
+        assert_eq!(reader.spec().sample_rate, 48_000);
+        assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+        reader.into_samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    /// Each line of a take's log, as JSON.
+    fn read_log(take: &Path) -> Vec<serde_json::Value> {
+        fs::read_to_string(take.join(recordings::CONTROLS))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// Waits for what the recordings' thread carries in the background.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} never happened");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_take_leaves_out_its_pause_and_logs_its_controls() {
+        let data = tempfile::tempdir().unwrap();
+        let mut rig = Rig::new(data.path());
+        let (watcher, mut events) = mpsc::channel(4096);
+        rig.project.watch(watcher);
+        add_recorder(&mut rig, "rec", 1, 0);
+        cable(&mut rig, "audio-in.1", "rec.in", true);
+        cable(&mut rig, "rec.out", "audio-out.1", true);
+        let from = rig.position;
+        let played = rig.run(1024);
+        assert_eq!(
+            played[700],
+            tone_at(from + 700),
+            "it sends on what it hears"
+        );
+
+        let record = press("rec", "record", None);
+        let pause = press("rec", "pause", None);
+        rig.project.control(&record).unwrap();
+        let start = rig.position;
+        rig.run(512 * 100);
+        rig.project.control(&pause).unwrap();
+        let paused = rig.position;
+        rig.run(512 * 50);
+        rig.project.control(&pause).unwrap();
+        let resumed = rig.position;
+        rig.run(512 * 30);
+        rig.project.control(&record).unwrap();
+        let stopped = rig.position;
+        let takes = written(&mut rig, &mut events, 1);
+
+        let take = &takes[0];
+        let name = take.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name.len(), "2026-12-02-21-30-05".len(), "{name}");
+        assert!(take.starts_with(data.path().join("scratch/recordings/rec")));
+        let samples = read_wav(&take.join("rec.wav"));
+        let (first, second) = ((paused - start) as usize, (stopped - resumed) as usize);
+        assert_eq!(samples.len(), first + second, "without its pause");
+        for (frame, heard) in [
+            (1000, start + 1000),
+            (first - 1000, paused - 1000),
+            (first + 1000, resumed + 1000),
+        ] {
+            assert_eq!(samples[frame], tone_at(heard), "frame {frame}");
+        }
+        for cut in [0, first - 1, first, first + second - 1] {
+            assert_eq!(samples[cut], 0.0, "every cut fades, frame {cut}");
+        }
+
+        let log = read_log(take);
+        let frames: Vec<u64> = log.iter().map(|l| l["frame"].as_u64().unwrap()).collect();
+        let (first, second) = (first as u64, second as u64);
+        assert_eq!(
+            frames,
+            [0, first, first, first + second],
+            "a control while paused is where it paused"
+        );
+        let request: ControlRequest = serde_json::from_value(log[1].clone()).unwrap();
+        assert_eq!(request, pause);
+        let project = fs::read_to_string(project::file_path(take)).unwrap();
+        assert!(project.contains("kind: recorder"), "{project}");
+        assert!(
+            rig.project.unsaved(),
+            "a scratch project with a take has changes"
+        );
+    }
+
+    #[test]
+    fn keep_writes_the_last_seconds_the_recorder_heard() {
+        let data = tempfile::tempdir().unwrap();
+        let mut rig = Rig::new(data.path());
+        let (watcher, mut events) = mpsc::channel(4096);
+        rig.project.watch(watcher);
+        add_recorder(&mut rig, "mix", 1, 1);
+        cable(&mut rig, "audio-in.1", "mix.in", true);
+        rig.run(48_000 * 2);
+        rig.project.control(&press("mix", "keep", None)).unwrap();
+        let kept = rig.position;
+        let takes = written(&mut rig, &mut events, 1);
+        let samples = read_wav(&takes[0].join("mix.wav"));
+        assert_eq!(samples.len(), 48_000);
+        assert_eq!(samples[24_000], tone_at(kept - 24_000));
+        assert_eq!((samples[0], samples[47_999]), (0.0, 0.0));
+        let log = read_log(&takes[0]);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["frame"], 48_000);
+        assert_eq!(log[0]["input"], "keep");
+        assert!(project::is_project(&takes[0]), "with the project as it was");
+    }
+
+    #[test]
+    fn one_button_starts_two_recorders_on_the_same_sample() {
+        let data = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.plug("Grid A");
+        let mut rig = Rig::with(data.path(), &fake);
+        let (watcher, mut events) = mpsc::channel(4096);
+        rig.project.watch(watcher);
+        let grid = DeviceEntry::Grid(GridEntry {
+            model: "launchpad-x".into(),
+            port: Some("Grid A".into()),
+        });
+        rig.project
+            .use_device(&UseRequest {
+                name: "pads".into(),
+                device: grid,
+                discard: false,
+            })
+            .unwrap();
+        for name in ["one", "two"] {
+            add_recorder(&mut rig, name, 1, 0);
+            cable(&mut rig, "audio-in.1", &format!("{name}.in"), true);
+            cable(
+                &mut rig,
+                "pads.row_button:1",
+                &format!("{name}.record"),
+                name == "one",
+            );
+        }
+        let button = || {
+            DeviceEvent::Input(Input {
+                device: device("pads"),
+                control: Control::RowButton { row: 0 },
+                action: Action::Press { velocity: 1.0 },
+            })
+        };
+        rig.project.device_event(button());
+        rig.run(512 * 20);
+        rig.project.device_event(button());
+        let mut takes = written(&mut rig, &mut events, 2);
+        takes.sort();
+        let one = read_wav(&takes[0].join("one.wav"));
+        let two = read_wav(&takes[1].join("two.wav"));
+        assert_eq!(one.len(), 512 * 20);
+        assert_eq!(one, two);
+    }
+
+    #[test]
+    fn takes_go_with_the_scratch_project_or_away_with_it() {
+        let data = tempfile::tempdir().unwrap();
+        let scratch_takes = data.path().join("scratch/recordings");
+        let mut rig = Rig::new(data.path());
+        let (watcher, mut events) = mpsc::channel(4096);
+        rig.project.watch(watcher);
+        add_recorder(&mut rig, "rec", 1, 0);
+        cable(&mut rig, "audio-in.1", "rec.in", true);
+        let record = press("rec", "record", None);
+        let take = |rig: &mut Rig, events: &mut mpsc::Receiver<Event>| {
+            rig.project.control(&record).unwrap();
+            rig.run(512 * 4);
+            rig.project.control(&record).unwrap();
+            written(rig, events, 1).pop().unwrap()
+        };
+        let first = take(&mut rig, &mut events);
+        assert!(first.starts_with(&scratch_takes));
+
+        // Saved as a project, the scratch project's takes move with it.
+        let song = data.path().join("song");
+        rig.request(|reply| {
+            ToProject::Save(
+                SaveRequest {
+                    folder: Some(song.display().to_string()),
+                },
+                reply,
+            )
+        })
+        .unwrap();
+        let song = fs::canonicalize(&song).unwrap();
+        let moved = song
+            .join(recordings::RECORDINGS)
+            .join(first.strip_prefix(&scratch_takes).unwrap());
+        until("the move", || moved.join("rec.wav").exists());
+        until("the scratch project emptied", || !scratch_takes.exists());
+        let second = take(&mut rig, &mut events);
+        assert!(second.starts_with(song.join(recordings::RECORDINGS)));
+        assert!(!rig.project.unsaved(), "takes are written at once");
+
+        // Leaving the scratch project with a take needs a word, and empties
+        // it.
+        rig.project
+            .unload(&UnloadRequest { discard: false })
+            .unwrap();
+        add_recorder(&mut rig, "rec", 1, 0);
+        cable(&mut rig, "audio-in.1", "rec.in", true);
+        let third = take(&mut rig, &mut events);
+        assert!(third.starts_with(&scratch_takes));
+        let load = |discard| LoadRequest {
+            folder: song.display().to_string(),
+            discard,
+        };
+        assert!(matches!(
+            rig.project.load(&load(false)),
+            Err(Refusal::Unsaved(_))
+        ));
+        rig.project.load(&load(true)).unwrap();
+        until("the scratch project emptied", || !scratch_takes.exists());
+        assert!(moved.join("rec.wav").exists() && second.exists());
     }
 }

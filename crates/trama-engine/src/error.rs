@@ -26,6 +26,8 @@ pub enum EngineError {
     /// [`MAX_PADS`](trama_protocol::MAX_PADS), pads beyond MIDI's notes, no
     /// voices or too many, or a level outside its limits.
     InvalidSampler(NodeId),
+    /// A recorder of other than one or two channels.
+    InvalidRecorder(NodeId),
     /// Pad `pad` (from 0) given to sampler `node` plays no frame of its
     /// sample, or frames beyond it.
     InvalidPad {
@@ -92,6 +94,7 @@ impl fmt::Display for EngineError {
                 "sampler {id} needs 1 to {MAX_PADS} pads on MIDI notes, 1 to {MAX_VOICES} voices \
                  and a level within its limits"
             ),
+            EngineError::InvalidRecorder(id) => write!(f, "recorder {id} needs 1 or 2 channels"),
             EngineError::InvalidPad { node, pad } => write!(
                 f,
                 "pad {pad} of sampler {node} plays no frame of its sample, or frames beyond it"

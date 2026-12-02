@@ -7,9 +7,9 @@ its own. It is free software written in Rust, and runs on Linux and macOS.
 Trama runs as a server with one project open, a folder that holds
 everything a song needs, which commands in other terminals build, play,
 save and open through its API. A project is a patch: modules such as a step
-sequencer, a looper, a gain, a synth or a sampler, connected to the devices
-the way a patchbay connects gear; [the architecture](docs/architecture.md)
-explains modules and connections.
+sequencer, a looper, a gain, a synth, a sampler or a recorder, connected to
+the devices the way a patchbay connects gear; [the
+architecture](docs/architecture.md) explains modules and connections.
 
 Three example projects come with it. In one, an 8-step sequencer and a
 looper share a grid controller: the grid edits the pattern and shows the
@@ -123,7 +123,8 @@ my-song/
 ├── trama.yaml   the modules, with their settings and what was played into them, and the connections
 ├── gear.yaml    the devices it uses and how to recognise them
 ├── loops/       what the loopers recorded, one WAV file per clip
-└── samples/     the sound files its samplers play (see "Trama's sampler")
+├── samples/     the sound files its samplers play (see "Trama's sampler")
+└── recordings/  what its recorders recorded, a folder per take (see "Recording")
 ```
 
 ```sh
@@ -366,6 +367,53 @@ trama set drums.level -6
 part of one by its frames. Saving the project in another folder copies its
 samples; a pad whose file is missing when the project opens is left empty,
 with a warning. A sampler's preset keeps its settings, not its samples.
+
+### Recording
+
+A `recorder` module records what passes through it: what reaches its input
+comes out of its output as it came, and it writes takes into the project's
+`recordings/` folder. Between a synth and the sound card's output it
+records the synth; between everything and the output, the set as it is
+heard. An output can also go to a recorder besides where else it goes,
+which then records it without being in the way.
+
+```sh
+trama add recorder mix                  # stereo; --channels 1 for mono
+trama connect bass.out mix.in_left
+trama connect bass.out mix.in_right
+trama connect mix.out_left audio-out.1
+trama connect mix.out_right audio-out.2
+trama add recorder voice --channels 1
+trama connect audio-in.1 voice.in       # on the side
+trama press mix.record                  # a take starts; pressed again, it ends
+trama press mix.pause                   # it pauses; pressed again, it resumes
+trama press mix.keep                    # the last five minutes it heard, as a take
+```
+
+- **Takes**: each take is a folder, `recordings/mix/2026-12-02-21-30-05/`,
+  named after the moment its sound starts. It holds `mix.wav`, of 32-bit
+  floats; `controls.jsonl`, a line for each control that reached a module
+  during the take, as `POST /api/control` takes it, with the frame of the
+  take it took effect on; and the project as it was when the take started,
+  `trama.yaml` and `gear.yaml`. A paused take leaves out what the recorder
+  heard meanwhile, and every cut fades over 10 ms. The file is brought up
+  to date every second, so a crash leaves one that plays.
+- **Keeping**: a recorder holds the last `--capture` seconds it heard in
+  memory (300 unless it says otherwise, 0 for none), taken when it is
+  added: five minutes of stereo at 48 kHz take about 115 MB. `keep` writes
+  them as a take, whether a take is under way or not.
+- **Together**: a control connected to the `record` of two recorders starts
+  them on the same sample, so their takes line up in an audio editor.
+- **Lights**: `record` is red while it records and flashes while paused,
+  `pause` is yellow while paused, and both are dim otherwise; `keep` is dim
+  while the recorder captures.
+- **In the project**: takes are written at once, whatever autosave says.
+  Saving the scratch project as a project moves its takes there, and saving
+  a project in another folder copies them. Leaving the scratch project with
+  takes asks first, and discarding it removes them.
+
+Recording a sound card's input on macOS needs the permission to use the
+microphone that playing it needs (see "Playing the sound card's inputs").
 
 ### The example projects
 

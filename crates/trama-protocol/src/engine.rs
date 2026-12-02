@@ -57,6 +57,20 @@ pub enum TrackState {
     Recording { scene: u8 },
 }
 
+/// What happens to a recorder's take. The engine only reports the sample
+/// it happens on: a recorder copies everything to its tape, and the tape's
+/// reader keeps what the takes say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeAction {
+    Start,
+    Pause,
+    Resume,
+    Stop,
+    /// Keep what the recorder heard before this sample, as a take of its
+    /// own.
+    Keep,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EngineCommand {
     /// Start clock `clock` at the beginning of the next block.
@@ -142,6 +156,19 @@ pub enum EngineCommand {
         node: NodeId,
         message: MidiMessage,
     },
+    /// `action` happens to the take of the recorder `node` at the start of
+    /// the next block: the recorder marks its tape there, and
+    /// [`EngineEvent::Take`] reports it. Ignored when the graph has no such
+    /// recorder.
+    Take {
+        node: NodeId,
+        action: TakeAction,
+    },
+    /// Every recorder marks its tape with `id` at the start of the next
+    /// block, where the commands sent with it in one batch take effect.
+    MarkTapes {
+        id: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +204,13 @@ pub enum EngineEvent {
         /// The bars the recording lasts, for a looper that follows a
         /// clock; 0 otherwise.
         bars: u32,
+    },
+    /// `action` happened to the take of the recorder `node` at sample
+    /// `at_sample` of the master clock.
+    Take {
+        node: NodeId,
+        action: TakeAction,
+        at_sample: u64,
     },
 }
 

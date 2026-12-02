@@ -75,6 +75,10 @@ pub enum NodeKind {
     /// is sent, out of two jacks, left and right. It has no input jacks;
     /// its samples reach the engine apart from the graph.
     Sampler(SamplerSettings),
+    /// Sends what reaches each of its `channels` input jacks (1 or 2) out
+    /// of the output jack of the same number, as it came, and copies it to
+    /// a tape that is read outside the engine.
+    Recorder { channels: u8 },
 }
 
 impl NodeKind {
@@ -86,6 +90,7 @@ impl NodeKind {
             NodeKind::Looper {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
+            NodeKind::Recorder { channels } => u16::from(channels),
         }
     }
 
@@ -98,6 +103,7 @@ impl NodeKind {
             NodeKind::Looper {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
+            NodeKind::Recorder { channels } => u16::from(channels),
         }
     }
 
@@ -188,6 +194,8 @@ mod tests {
         let sampler = NodeKind::Sampler(SamplerSettings::default());
         assert_eq!((sampler.inputs(), sampler.outputs()), (0, 2));
         assert!(sampler.takes_notes());
+        let recorder = NodeKind::Recorder { channels: 2 };
+        assert_eq!((recorder.inputs(), recorder.outputs()), (2, 2));
     }
 
     #[test]
