@@ -40,6 +40,49 @@ impl fmt::Display for NodeId {
 /// The loudest a gain goes: four times louder, +12 dB.
 pub const MAX_GAIN: f32 = 4.0;
 
+/// The most channels a mixer has.
+pub const MAX_MIXER_CHANNELS: usize = 16;
+
+/// A mixer as the engine plays it: channels, each mono or stereo, summed
+/// into a stereo main output. Each channel's input jacks come after the
+/// previous channel's: one for a mono channel, left then right for a
+/// stereo one. Its output jacks are the main output's left and right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixerSettings {
+    /// 1 to [`MAX_MIXER_CHANNELS`].
+    pub channels: u8,
+    /// Whether each channel is stereo, counting from 0. Those past
+    /// `channels` count for nothing.
+    pub stereo: [bool; MAX_MIXER_CHANNELS],
+    /// How much of each channel reaches the left and the right of the
+    /// main output: linear factors from 0 to [`MAX_GAIN`], its level, pan
+    /// and mute together.
+    pub to_main: [[f32; 2]; MAX_MIXER_CHANNELS],
+    /// The main output's level and mute, as one linear factor from 0 to
+    /// [`MAX_GAIN`].
+    pub main: f32,
+}
+
+impl MixerSettings {
+    /// Whether its channels are 1 to [`MAX_MIXER_CHANNELS`] and every
+    /// factor is a number.
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_MIXER_CHANNELS).contains(&usize::from(self.channels))
+            && self.main.is_finite()
+            && self.to_main.iter().flatten().all(|f| f.is_finite())
+    }
+
+    /// How many input jacks it has: one per mono channel, two per stereo
+    /// one.
+    pub fn inputs(&self) -> u16 {
+        self.stereo
+            .iter()
+            .take(usize::from(self.channels))
+            .map(|&stereo| if stereo { 2 } else { 1 })
+            .sum()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NodeKind {
     /// One channel of the sound card's input, counting from 0. A channel the
@@ -78,6 +121,8 @@ pub enum NodeKind {
     /// is sent, out of two jacks, left and right. It has no input jacks;
     /// its samples reach the engine apart from the graph.
     Sampler(SamplerSettings),
+    /// Trama's mixer: see [`MixerSettings`].
+    Mixer(MixerSettings),
     /// Sends what reaches each of its `channels` input jacks (1 or 2) out
     /// of the output jack of the same number, as it came, and copies it to
     /// a tape that is read outside the engine.
@@ -104,6 +149,7 @@ impl NodeKind {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
             NodeKind::Recorder { channels } => u16::from(channels),
+            NodeKind::Mixer(settings) => settings.inputs(),
         }
     }
 
@@ -115,7 +161,7 @@ impl NodeKind {
             | NodeKind::Gain { .. }
             | NodeKind::Synth(_)
             | NodeKind::Metronome { .. } => 1,
-            NodeKind::Sampler(_) => 2,
+            NodeKind::Sampler(_) | NodeKind::Mixer(_) => 2,
             NodeKind::Looper {
                 tracks, channels, ..
             } => u16::from(tracks) * u16::from(channels),
@@ -219,6 +265,56 @@ mod tests {
         };
         assert_eq!((metronome.inputs(), metronome.outputs()), (0, 1));
         assert!(!metronome.takes_notes());
+        let mut stereo = [false; MAX_MIXER_CHANNELS];
+        stereo[1] = true;
+        stereo[5] = true;
+        let mixer = NodeKind::Mixer(MixerSettings {
+            channels: 3,
+            stereo,
+            to_main: [[1.0; 2]; MAX_MIXER_CHANNELS],
+            main: 1.0,
+        });
+        assert_eq!(
+            (mixer.inputs(), mixer.outputs()),
+            (4, 2),
+            "mono, stereo, mono"
+        );
+        assert!(!mixer.takes_notes());
+    }
+
+    #[test]
+    fn a_mixer_needs_channels_and_numbers() {
+        let mixer = MixerSettings {
+            channels: 1,
+            stereo: [false; MAX_MIXER_CHANNELS],
+            to_main: [[0.5; 2]; MAX_MIXER_CHANNELS],
+            main: 1.0,
+        };
+        assert!(mixer.is_valid());
+        assert!(
+            !MixerSettings {
+                channels: 0,
+                ..mixer
+            }
+            .is_valid()
+        );
+        assert!(
+            !MixerSettings {
+                channels: 17,
+                ..mixer
+            }
+            .is_valid()
+        );
+        assert!(
+            !MixerSettings {
+                main: f32::NAN,
+                ..mixer
+            }
+            .is_valid()
+        );
+        let mut to_main = mixer.to_main;
+        to_main[15][1] = f32::INFINITY;
+        assert!(!MixerSettings { to_main, ..mixer }.is_valid());
     }
 
     #[test]

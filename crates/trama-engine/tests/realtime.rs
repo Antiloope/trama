@@ -11,9 +11,10 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use trama_engine::{Engine, EngineConfig, Pad, Sample};
 use trama_protocol::EngineEvent;
 use trama_protocol::{
-    Channel, ClockDescription, DeviceId, EngineCommand, EnginePatch, GraphDescription, MidiMessage,
-    ModuleId, NodeId, NodeKind, SamplerMode, SamplerPlay, SamplerSettings, StepNote,
-    StepPlayerDescription, SynthParam, SynthSettings, TakeAction, TrackAction, TrackState,
+    Channel, ClockDescription, DeviceId, EngineCommand, EnginePatch, GraphDescription,
+    MAX_MIXER_CHANNELS, MidiMessage, MixerSettings, ModuleId, NodeId, NodeKind, SamplerMode,
+    SamplerPlay, SamplerSettings, StepNote, StepPlayerDescription, SynthParam, SynthSettings,
+    TakeAction, TrackAction, TrackState,
 };
 
 #[global_allocator]
@@ -799,4 +800,74 @@ fn recorders_never_allocate() {
     }
     assert!(engine.processor.dropped_messages() > 0);
     assert!(output.iter().all(|&s| s == 0.25));
+}
+
+/// A mixer of a mono and a stereo channel between the inputs and the
+/// outputs, which gains a third channel every other round.
+fn mixer_patch(round: u32) -> EnginePatch {
+    let mut graph = GraphDescription::new();
+    let mut stereo = [false; MAX_MIXER_CHANNELS];
+    stereo[1] = true;
+    let mixer = graph.add(
+        NodeId(800),
+        NodeKind::Mixer(MixerSettings {
+            channels: 2 + (round % 2) as u8,
+            stereo,
+            to_main: [[0.7, 0.7]; MAX_MIXER_CHANNELS],
+            main: 1.0,
+        }),
+    );
+    let jacks = if round.is_multiple_of(2) { 3 } else { 4 };
+    for jack in 0..jacks {
+        let input = graph.add(
+            NodeId(u32::from(jack)),
+            NodeKind::AudioInput { channel: jack % 2 },
+        );
+        graph.connect(input.jack(0), mixer.jack(jack));
+    }
+    for side in 0..2_u16 {
+        let output = graph.add(
+            NodeId(100 + u32::from(side)),
+            NodeKind::AudioOutput { channel: side },
+        );
+        graph.connect(mixer.jack(side), output.jack(0));
+    }
+    EnginePatch::from(graph)
+}
+
+#[test]
+fn mixers_never_allocate() {
+    let mut engine = Engine::new(EngineConfig::new(48_000));
+    let input = vec![0.25_f32; 300 * 2];
+    let mut output = vec![0.0_f32; 300 * 2];
+    let mut long_input = vec![0.1_f32; 5000 * 2];
+    let mut long_output = vec![0.0_f32; 5000 * 2];
+    for round in 0..6_u32 {
+        engine.controller.set_patch(&mixer_patch(round)).unwrap();
+        let level = round as f32 / 4.0;
+        let commands: Vec<EngineCommand> = (0..4)
+            .map(|channel| EngineCommand::SetMixerChannel {
+                node: NodeId(800),
+                channel,
+                left: level,
+                right: 1.0 - level,
+            })
+            .chain([EngineCommand::SetMixerMain {
+                node: NodeId(800),
+                gain: 1.0 + level,
+            }])
+            .collect();
+        engine.controller.send_all(&commands).unwrap();
+        let processor = &mut engine.processor;
+        assert_no_alloc(|| {
+            for _ in 0..200 {
+                processor.process(&input, 2, &mut output, 2, Instant::now());
+            }
+            long_input[round as usize] = f32::NAN;
+            processor.process(&long_input, 2, &mut long_output, 2, Instant::now());
+        });
+        while engine.controller.next_event().is_some() {}
+    }
+    assert!(output.iter().all(|s| s.is_finite()));
+    assert!(output.iter().any(|&s| s != 0.0));
 }

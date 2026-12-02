@@ -19,6 +19,7 @@ use trama_core::modules::looper::{
     LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
 };
 use trama_core::modules::metronome::MetronomeSettings;
+use trama_core::modules::mixer::{MixerChannel, MixerState};
 use trama_core::modules::recorder::RecorderSettings;
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
@@ -73,6 +74,7 @@ pub enum ModuleEntry {
     Clock(ClockEntry),
     StepSequencer(SequencerEntry),
     Gain(GainEntry),
+    Mixer(MixerEntry),
     Looper(LooperEntry),
     Keyboard(KeyboardEntry),
     Synth(SynthModuleEntry),
@@ -138,6 +140,108 @@ fn full_velocity() -> u8 {
 pub struct GainEntry {
     pub level_db: f32,
     pub muted: bool,
+}
+
+/// A mixer: its channels, its main output, and the level, pan and mute of
+/// each channel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixerEntry {
+    /// 1 to 16.
+    pub channels: Vec<ChannelKind>,
+    /// The main output's level, in decibels.
+    pub level_db: f32,
+    pub muted: bool,
+    /// Channel by channel, from the first. A channel past the last strip
+    /// is at 0 dB, centred and not muted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strips: Vec<StripEntry>,
+}
+
+impl Default for MixerEntry {
+    fn default() -> MixerEntry {
+        MixerEntry {
+            channels: vec![ChannelKind::Mono; 4],
+            level_db: 0.0,
+            muted: false,
+            strips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelKind {
+    Mono,
+    Stereo,
+}
+
+/// What a channel of a mixer is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StripEntry {
+    /// Decibels.
+    pub level_db: f32,
+    /// -100 (all left) to 100 (all right).
+    pub pan: f32,
+    pub muted: bool,
+}
+
+impl MixerEntry {
+    fn state(&self) -> Result<MixerState, String> {
+        if self.strips.len() > self.channels.len() {
+            return Err("a mixer has one strip per channel at most".into());
+        }
+        let strips = self
+            .strips
+            .iter()
+            .copied()
+            .chain(std::iter::repeat(StripEntry::default()));
+        Ok(MixerState {
+            channels: self
+                .channels
+                .iter()
+                .zip(strips)
+                .map(|(kind, strip)| MixerChannel {
+                    stereo: *kind == ChannelKind::Stereo,
+                    level_db: strip.level_db,
+                    pan: strip.pan,
+                    muted: strip.muted,
+                })
+                .collect(),
+            level_db: self.level_db,
+            muted: self.muted,
+        })
+    }
+}
+
+impl From<&MixerState> for MixerEntry {
+    fn from(state: &MixerState) -> MixerEntry {
+        MixerEntry {
+            channels: state
+                .channels
+                .iter()
+                .map(|c| {
+                    if c.stereo {
+                        ChannelKind::Stereo
+                    } else {
+                        ChannelKind::Mono
+                    }
+                })
+                .collect(),
+            level_db: state.level_db,
+            muted: state.muted,
+            strips: state
+                .channels
+                .iter()
+                .map(|c| StripEntry {
+                    level_db: c.level_db,
+                    pan: c.pan,
+                    muted: c.muted,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,6 +709,7 @@ impl From<&ModuleState> for ModuleEntry {
                 level_db: settings.level_db,
                 muted: settings.muted,
             }),
+            ModuleState::Mixer(state) => ModuleEntry::Mixer(state.into()),
             ModuleState::Looper(state) => ModuleEntry::Looper(state.into()),
             ModuleState::Keyboard(settings) => ModuleEntry::Keyboard(KeyboardEntry {
                 channel: settings.channel.number(),
@@ -629,6 +734,7 @@ impl ModuleEntry {
             ModuleEntry::Clock(_) => "clock",
             ModuleEntry::StepSequencer(_) => "step-sequencer",
             ModuleEntry::Gain(_) => "gain",
+            ModuleEntry::Mixer(_) => "mixer",
             ModuleEntry::Looper(_) => "looper",
             ModuleEntry::Keyboard(_) => "keyboard",
             ModuleEntry::Synth(_) => "synth",
@@ -687,6 +793,7 @@ impl ModuleEntry {
                 level_db: entry.level_db,
                 muted: entry.muted,
             }),
+            ModuleEntry::Mixer(entry) => ModuleState::Mixer(entry.state()?),
             ModuleEntry::Looper(entry) => {
                 let settings = LooperSettings {
                     tracks: entry.tracks,
@@ -1139,6 +1246,86 @@ mod tests {
         .err()
         .unwrap();
         assert!(not_main.contains("one clock"), "{not_main}");
+    }
+
+    #[test]
+    fn a_mixer_writes_its_channels_and_a_strip_for_each() {
+        let yaml = "version: 1\n\
+                    autosave: true\n\
+                    modules:\n  \
+                      clock:\n    kind: clock\n    bpm: 120.0\n  \
+                      mix:\n    kind: mixer\n    channels:\n    - mono\n    - stereo\n    \
+                      level_db: -3.0\n    muted: false\n    strips:\n    \
+                      - level_db: -6.0\n      pan: -50.0\n      muted: true\n    \
+                      - level_db: 0.0\n      pan: 0.0\n      muted: false\n\
+                    connections:\n\
+                    - audio-in.1 -> mix.in_1\n\
+                    - mix.out_right -> audio-out.2\n";
+        let built = ProjectFile::from_yaml(yaml)
+            .unwrap()
+            .build(&Gear::default())
+            .unwrap();
+        assert_eq!(ProjectFile::describe(&built, true).to_yaml(), yaml);
+    }
+
+    #[test]
+    fn a_mixer_without_strips_starts_at_zero_decibels_centred() {
+        let file = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  mix:\n    kind: mixer\n    channels: [stereo, mono]\n    \
+             strips:\n    - muted: true\n",
+        )
+        .unwrap();
+        let core = file.build(&Gear::default()).unwrap();
+        let Some(ModuleState::Mixer(state)) = core.module_state(module("mix")) else {
+            panic!("a mixer");
+        };
+        assert_eq!(
+            state.channels,
+            [
+                MixerChannel {
+                    muted: true,
+                    ..MixerChannel::new(true)
+                },
+                MixerChannel::new(false),
+            ]
+        );
+        assert_eq!((state.level_db, state.muted), (0.0, false));
+
+        let new = ProjectFile::from_yaml("version: 1\nmodules:\n  mix:\n    kind: mixer\n")
+            .unwrap()
+            .build(&Gear::default())
+            .unwrap();
+        let Some(ModuleState::Mixer(state)) = new.module_state(module("mix")) else {
+            panic!("a mixer");
+        };
+        assert_eq!(state.channels, [MixerChannel::new(false); 4]);
+    }
+
+    #[test]
+    fn a_mixer_that_makes_no_sense_says_why() {
+        for (body, reason) in [
+            (
+                "channels: [mono]\n    strips: [{}, {}]",
+                "one strip per channel",
+            ),
+            ("channels: []", "1 to 16 channels"),
+            ("channels: [mono]\n    strips: [{pan: 120}]", "-100 to 100"),
+        ] {
+            let error = ProjectFile::from_yaml(&format!(
+                "version: 1\nmodules:\n  mix:\n    kind: mixer\n    {body}\n"
+            ))
+            .unwrap()
+            .build(&Gear::default())
+            .err()
+            .unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert!(
+            ProjectFile::from_yaml(
+                "version: 1\nmodules:\n  mix:\n    kind: mixer\n    channels: [quad]\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]

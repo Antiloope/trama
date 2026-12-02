@@ -24,6 +24,7 @@ use crate::EngineError;
 use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
 use crate::metronome::Metronome;
+use crate::mixer::Mixer;
 use crate::patch::Outbox;
 use crate::recorder::{Recorder, TapeMark, TapePiece};
 use crate::sampler::{PadTable, Sampler};
@@ -67,6 +68,7 @@ enum Process {
     Sampler(Box<Sampler>),
     Recorder(Box<Recorder>),
     Metronome(Box<Metronome>),
+    Mixer(Box<Mixer>),
 }
 
 struct GainState {
@@ -137,12 +139,34 @@ impl PreparedGraph {
         }
     }
 
-    /// Before this graph replaces `old`: every gain that `old` also has
-    /// starts where it was in `old` and glides to its own level over `ramp`
-    /// frames, so swapping graphs does not click; every looper that `old`
-    /// also has takes over its memory, loops and all; every synth that
-    /// `old` also has plays on with its voices, every sampler with its
-    /// samples and voices, every recorder with its tape, and every
+    /// Sets channel `channel` of the mixer `id`, ramped over `ramp` frames.
+    /// Ignored if there is no such mixer.
+    pub(crate) fn set_mixer_channel(
+        &mut self,
+        id: NodeId,
+        channel: u8,
+        [left, right]: [f32; 2],
+        ramp: u32,
+    ) {
+        if let Some(mixer) = self.mixer_mut(id) {
+            mixer.set_channel(channel, left, right, ramp);
+        }
+    }
+
+    /// Sets the main output of the mixer `id`, ramped over `ramp` frames.
+    /// Ignored if there is no such mixer.
+    pub(crate) fn set_mixer_main(&mut self, id: NodeId, gain: f32, ramp: u32) {
+        if let Some(mixer) = self.mixer_mut(id) {
+            mixer.set_main(gain, ramp);
+        }
+    }
+
+    /// Before this graph replaces `old`: every gain and mixer that `old`
+    /// also has starts where it was in `old` and glides to its own levels
+    /// over `ramp` frames, so swapping graphs does not click; every looper
+    /// that `old` also has takes over its memory, loops and all; every
+    /// synth that `old` also has plays on with its voices, every sampler
+    /// with its samples and voices, every recorder with its tape, and every
     /// metronome with its click.
     pub(crate) fn continue_from(&mut self, old: &mut PreparedGraph, ramp: u32) {
         for node in &mut self.nodes {
@@ -177,6 +201,11 @@ impl PreparedGraph {
                 Process::Metronome(metronome) => {
                     if let Some(previous) = old.metronome(node.id) {
                         metronome.continue_from(previous);
+                    }
+                }
+                Process::Mixer(mixer) => {
+                    if let Some(previous) = old.mixer_mut(node.id) {
+                        mixer.continue_from(previous, ramp);
                     }
                 }
                 _ => {}
@@ -393,6 +422,14 @@ impl PreparedGraph {
         }
     }
 
+    fn mixer_mut(&mut self, id: NodeId) -> Option<&mut Mixer> {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        match &mut self.nodes[self.by_id[found].1].process {
+            Process::Mixer(mixer) => Some(mixer),
+            _ => None,
+        }
+    }
+
     fn gain(&self, id: NodeId) -> Option<&GainState> {
         let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
         match &self.nodes[self.by_id[found].1].process {
@@ -474,6 +511,11 @@ impl PreparedGraph {
                 Process::Metronome(metronome) => {
                     let jack = &mut buffers[node.first_output * MAX_FRAMES..][..len];
                     metronome.run(jack, moment, out);
+                }
+                Process::Mixer(mixer) => {
+                    let jacks = &mut buffers[node.first_output * MAX_FRAMES..][..2 * MAX_FRAMES];
+                    let (left, right) = jacks.split_at_mut(MAX_FRAMES);
+                    mixer.run(&gathered[..], left, right, len);
                 }
                 &mut Process::AudioOutput { channel } if channel < output_channels => {
                     let start = offset * output_channels + channel;
@@ -557,6 +599,9 @@ pub(crate) fn prepare(
             }
             NodeKind::Recorder { channels } if !(1..=2).contains(&channels) => {
                 return Err(EngineError::InvalidRecorder(node.id));
+            }
+            NodeKind::Mixer(settings) if !settings.is_valid() => {
+                return Err(EngineError::InvalidMixer(node.id));
             }
             NodeKind::Metronome {
                 clock: Some(clock), ..
@@ -674,6 +719,7 @@ pub(crate) fn prepare(
                 NodeKind::Recorder { channels } => {
                     Process::Recorder(Box::new(Recorder::new(channels)))
                 }
+                NodeKind::Mixer(settings) => Process::Mixer(Box::new(Mixer::new(settings))),
                 NodeKind::Metronome { accent, clock } => {
                     let clock = clock.and_then(|clock| clocks.iter().position(|&c| c == clock));
                     Process::Metronome(Box::new(Metronome::new(

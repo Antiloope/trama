@@ -156,32 +156,34 @@ fn monitoring_starts_muted() {
 }
 
 #[test]
-fn monitoring_plays_each_input_on_both_sides_once_turned_up() {
+fn monitoring_plays_each_input_centred_once_turned_up() {
     let Opened { mut core, .. } = open("monitor");
     let start = core.start();
     let mut engine = engine_with(&mut core);
     send(&mut engine, start);
-    for gain in ["in-1", "in-2"] {
-        for (input, action) in [
-            ("mute", Action::Press { velocity: 1.0 }),
-            ("mute", Action::Release),
-            ("level", Action::Move { value: -6.0 }),
-        ] {
-            let out = core.handle_command(Command {
-                module: module(gain),
-                input,
-                cell: None,
-                action,
-            });
-            send(&mut engine, out);
-        }
+    for (input, action) in [
+        ("mute_1", Action::Press { velocity: 1.0 }),
+        ("mute_1", Action::Release),
+        ("level_1", Action::Move { value: -6.0 }),
+        ("mute_2", Action::Press { velocity: 1.0 }),
+        ("mute_2", Action::Release),
+        ("level_2", Action::Move { value: -6.0 }),
+    ] {
+        let out = core.handle_command(Command {
+            module: module("mix"),
+            input,
+            cell: None,
+            action,
+        });
+        send(&mut engine, out);
     }
-    // The gains glide to their level over the first block.
+    // The mixer glides to its levels over the first block.
     last_frame(&mut engine, &[0.1, 0.4], 2);
     let last = last_frame(&mut engine, &[0.1, 0.4], 2);
-    let half = 10_f32.powf(-6.0 / 20.0);
+    // Centred, each channel reaches each side 3 dB down.
+    let level = 10_f32.powf(-6.0 / 20.0) * std::f32::consts::FRAC_1_SQRT_2;
     for side in last {
-        assert!((side - 0.5 * half).abs() < 1e-6, "{side}");
+        assert!((side - 0.5 * level).abs() < 1e-6, "{side}");
     }
 
     send(&mut engine, core.shutdown());

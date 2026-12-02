@@ -905,11 +905,13 @@ pub struct SettingInfo {
     pub name: String,
     /// What it is when the request leaves it out.
     pub default: serde_json::Value,
+    /// For a list, such as a mixer's channels, how many items it takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
-    /// The values it takes, when it is a choice.
+    /// The values it takes, when it is a choice, or that each item takes,
+    /// when it is a list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<serde_json::Value>,
     /// What its numbers count, such as `dB` or `s`.

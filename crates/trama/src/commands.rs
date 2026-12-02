@@ -20,8 +20,9 @@ use trama::api::{
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, Mode, ModuleEntry, Play, Press,
-    RecorderEntry, SamplerEntry, SequencerEntry, SynthModuleEntry, Timing,
+    ChannelKind, GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, MixerEntry, Mode,
+    ModuleEntry, Play, Press, RecorderEntry, SamplerEntry, SequencerEntry, SynthModuleEntry,
+    Timing,
 };
 use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
@@ -102,6 +103,18 @@ pub enum AddModule {
         level: Option<f32>,
         #[arg(long)]
         muted: bool,
+    },
+    /// A mixer: channels with a level, a pan and a mute each, summed into
+    /// a stereo main output with a level and a mute. Move them as inputs:
+    /// `trama set <name>.pan_2 -30`, `trama press <name>.mute_1`.
+    Mixer {
+        name: String,
+        #[command(flatten)]
+        from: FromPreset,
+        /// Each channel, mono or stereo, from the first: `mono,mono,stereo`.
+        /// 1 to 16 channels.
+        #[arg(long, value_delimiter = ',', value_parser = parse_channel_kind)]
+        channels: Option<Vec<ChannelKind>>,
     },
     /// A looper: tracks of clips recorded from audio.
     Looper {
@@ -366,6 +379,21 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
                 muted: muted || base.muted,
             };
             (name, ModuleEntry::Gain(entry))
+        }
+        AddModule::Mixer {
+            name,
+            from,
+            channels,
+        } => {
+            let mut entry = match preset(client, &from, "mixer")? {
+                Some(ModuleEntry::Mixer(entry)) => entry,
+                _ => MixerEntry::default(),
+            };
+            if let Some(channels) = channels {
+                entry.strips.truncate(channels.len());
+                entry.channels = channels;
+            }
+            (name, ModuleEntry::Mixer(entry))
         }
         AddModule::Looper {
             name,
@@ -975,6 +1003,14 @@ fn leave(
             request(false).map(|()| true)
         }
         _ => bail!("{answer:?} is none of the answers; nothing changed"),
+    }
+}
+
+fn parse_channel_kind(text: &str) -> Result<ChannelKind, String> {
+    match text {
+        "mono" => Ok(ChannelKind::Mono),
+        "stereo" => Ok(ChannelKind::Stereo),
+        _ => Err(format!("\"{text}\": a channel is mono or stereo")),
     }
 }
 

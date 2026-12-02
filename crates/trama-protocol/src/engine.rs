@@ -107,6 +107,23 @@ pub enum EngineCommand {
         node: NodeId,
         muted: bool,
     },
+    /// Set how much of channel `channel` (from 0) of the mixer `node` of
+    /// the running graph reaches the left and the right of its main
+    /// output, linear factors kept from 0 to [`MAX_GAIN`](crate::MAX_GAIN),
+    /// ramped like [`EngineCommand::SetGain`]. Ignored when the graph has no
+    /// such mixer or channel, or a factor is not a number.
+    SetMixerChannel {
+        node: NodeId,
+        channel: u8,
+        left: f32,
+        right: f32,
+    },
+    /// Set the main output of the mixer `node` of the running graph to
+    /// `gain`, like [`EngineCommand::SetGain`].
+    SetMixerMain {
+        node: NodeId,
+        gain: f32,
+    },
     /// What track `track` of the looper `node` does next: on the next bar
     /// of the clock the looper follows, or at once if it follows none. It
     /// replaces what the track was waiting to do; `None` cancels that.
