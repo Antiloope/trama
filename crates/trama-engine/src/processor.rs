@@ -204,6 +204,19 @@ impl EngineProcessor {
             EngineCommand::SetMuted { node, muted } => {
                 patch.graph.set_muted(node, muted, self.ramp_frames);
             }
+            EngineCommand::SetMixerChannel {
+                node,
+                channel,
+                left,
+                right,
+            } => {
+                patch
+                    .graph
+                    .set_mixer_channel(node, channel, [left, right], self.ramp_frames);
+            }
+            EngineCommand::SetMixerMain { node, gain } => {
+                patch.graph.set_mixer_main(node, gain, self.ramp_frames);
+            }
             EngineCommand::QueueTrack {
                 node,
                 track,

@@ -9,8 +9,8 @@ threads and crates. The reasons behind the main choices are in
 
 Trama connects instruments and controllers and plays them together, in time
 with the sound card. Inside, it is a **patch**: devices, modules that each
-do one job (a clock, a step sequencer, a metronome, a gain, a looper, a
-keyboard, a synth, a sampler, a recorder), and connections between them. The example sequencer project in `examples/` is one: an
+do one job (a clock, a step sequencer, a metronome, a gain, a mixer, a
+looper, a keyboard, a synth, a sampler, a recorder), and connections between them. The example sequencer project in `examples/` is one: an
 8-step sequencer and a looper that share a grid controller, a gamepad that
 adds pitch bend and modulation, and a synth with a MIDI input that plays
 the notes and follows Trama's MIDI clock. Whatever reaches the sound card's
@@ -172,8 +172,8 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does; a metronome's accent and whether its light is flashing. What each control shows |
-| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape, each metronome's click and the beat it was on |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; a mixer's levels, pans and mutes; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does; a metronome's accent and whether its light is flashing. What each control shows |
+| Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain and of each mixer's channels and main output, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape, each metronome's click and the beat it was on |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
 The core is the single source of truth for the patch and for every
@@ -223,6 +223,7 @@ Trama's modules:
 | step sequencer | `grid` (rows × steps), `clear`, `octave_up`, `octave_down`, `pitch_bend`, `modulation`, `clock` | `notes`; lights of `grid`, `clear`, `octave_up`, `octave_down` | a step player |
 | metronome      | `clock`                                               | `out` (audio); light of `beat`  | a metronome node |
 | gain           | `in` (audio), `level` (dB), `mute`                    | `out` (audio); light of `mute`  | a gain node |
+| mixer          | per channel: audio `in_1`, or `in_1_left` and `in_1_right`; `level_1` (dB), `pan_1`, `mute_1`; and `level` (dB), `mute` | `out_left`, `out_right` (audio); lights of `mute_1`… and `mute` | a mixer node |
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
 | keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
 | synth          | `notes`; one control input per setting: `osc1`, `osc2`, `detune`, `mix`, `pulse_width`, `noise`, `filter`, `cutoff`, `resonance`, `filter_env`, `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release`, `attack`, `decay`, `sustain`, `release`, `lfo_rate`, `lfo_filter`, `vibrato`, `level` | `out` (audio) | a synth node |
@@ -240,6 +241,19 @@ setting is whether it accents: the first beat of each bar is then higher and
 louder, and its light is green where the others are white. It is dim
 between beats. A metronome with no clock connected is silent, and any
 number of them can follow the clock. Its volume is a gain's, downstream.
+
+A mixer sums channels into a stereo main output, as a small desk does. Its
+settings are its channels, 1 to 16, each mono or stereo. Each channel has a
+level in decibels, which a control's travel covers from -60 to +6 dB, a pan
+from -100 (all left) to 100 (all right), and a mute that a press turns on
+and off; the main output has a level and a mute. A mono channel pans with a
+-3 dB law, so it sounds as loud wherever it is panned; a stereo channel's
+pan is a balance, which lowers the side it turns away from. Each channel
+goes through its level, its pan and its mute, the channels are summed, and
+the sum goes through the main level and mute. The core turns each channel
+into two linear factors, one to each side of the main output, and the
+engine only multiplies. Its mutes light red while muted and dim otherwise.
+Stopping Trama mutes its main output.
 
 A keyboard plays the keys that reach it on its MIDI channel, its one
 setting, the moment they are pressed and released: nothing waits for the
@@ -413,7 +427,9 @@ jacks, and cables between them, like a patchbay. A `GraphDescription` lists
 them:
 
 - **nodes**: one channel of the sound card's input (`AudioInput`), one
-  channel of its output (`AudioOutput`), a gain (`Gain`), a looper
+  channel of its output (`AudioOutput`), a gain (`Gain`), a mixer
+  (`Mixer`), with an input jack per mono channel, two per stereo one, and
+  two output jacks, left and right, a looper
   (`Looper`), whose jacks are its tracks' channels, a synth (`Synth`), with
   one output jack, a sampler (`Sampler`), with two, left and right, a
   recorder (`Recorder`), with an input and an output jack per channel, a
@@ -424,7 +440,7 @@ them:
   summed, and cables never form a loop.
 
 The core writes it from the audio connections: each gain module is a gain
-node, each looper a looper node, each synth a synth node, each sampler a
+node, each mixer a mixer node, each looper a looper node, each synth a synth node, each sampler a
 sampler node, each recorder a recorder node, each metronome a metronome
 node, and each channel of the sound
 card in use an input or output node.
@@ -449,7 +465,10 @@ on their way than the queue holds.
 **Gains glide.** `SetGain` and `SetMuted` address a gain node by its id,
 and the level glides to its new value over 10 ms, whatever the block
 size, so changes do not click. A gain that is in both the old graph and
-the new one keeps the level it was at and glides to its new one.
+the new one keeps the level it was at and glides to its new one. A mixer
+glides the same way: `SetMixerChannel` sets the factors that take one of
+its channels to each side of its main output, and `SetMixerMain` the main
+output's.
 
 ## Loops
 
@@ -1167,7 +1186,8 @@ my-song/
 own and refuses a newer one, saying so. It lists the modules in the order
 they were added, each with its kind and settings and what the core keeps
 of it (`ModuleState`): the main clock's tempo, a sequencer's pattern and
-octave, a gain's level and mute, which clips of a looper hold a recording
+octave, a gain's level and mute, a mixer's channels with the level, pan
+and mute of each (`strips`) and its main output, which clips of a looper hold a recording
 and the bars each lasts, a synth's settings, a sampler's settings and the
 part of a sample each pad holds. What plays right now and where playheads are is
 not saved. Then the connections, written as "Writing points" says, a
@@ -1386,8 +1406,8 @@ bass line in C2 minor in sixteenth notes on the main clock, plays the synth
 from the `bass` preset, which plays to `audio-out.1` and `audio-out.2`. It
 has no `gear.yaml`, so it plays through the system's default output.
 
-`examples/monitor`: the gains `in-1` and `in-2` take `audio-in.1` and
-`audio-in.2`, and each plays to `audio-out.1` and `audio-out.2`, as a small
-desk centres a mono channel. They start muted, because a microphone next
-to speakers howls: `trama press in-1.mute` turns one up, and `trama set
-in-1.level -6` sets its level.
+`examples/monitor`: the mixer `mix` has two mono channels, centred, which
+take `audio-in.1` and `audio-in.2`, and its main output plays to
+`audio-out.1` and `audio-out.2`. Its channels start muted, because a
+microphone next to speakers howls: `trama press mix.mute_1` turns one up,
+and `trama set mix.level_1 -6` sets its level.

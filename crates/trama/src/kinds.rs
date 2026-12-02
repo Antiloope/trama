@@ -13,12 +13,13 @@ use trama_core::modules::recorder::MAX_CAPTURE;
 use trama_core::modules::step_sequencer::OCTAVE_RANGE;
 use trama_core::music::Scale;
 use trama_protocol::{
-    MAX_PADS, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MAX_VOICES, SAMPLER_LEVELS, SynthParam,
+    MAX_MIXER_CHANNELS, MAX_PADS, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MAX_VOICES, SAMPLER_LEVELS,
+    SynthParam,
 };
 
 use crate::api::{KindInfo, KindList, SettingInfo};
 use crate::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, ModuleEntry, RecorderEntry,
+    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, MixerEntry, ModuleEntry, RecorderEntry,
     SamplerEntry, SequencerEntry, SynthModuleEntry,
 };
 
@@ -28,6 +29,7 @@ pub fn list() -> KindList {
         ModuleEntry::StepSequencer(SequencerEntry::default()),
         ModuleEntry::Looper(LooperEntry::default()),
         ModuleEntry::Gain(GainEntry::default()),
+        ModuleEntry::Mixer(MixerEntry::default()),
         ModuleEntry::Keyboard(KeyboardEntry::default()),
         ModuleEntry::Synth(SynthModuleEntry::default()),
         ModuleEntry::Sampler(SamplerEntry::default()),
@@ -98,12 +100,16 @@ fn setting(kind: &str, name: String, default: Value) -> SettingInfo {
             range(&mut info, 0.0, MAX_CAPTURE.into());
             unit(&mut info, "s");
         }
-        ("gain", "level_db") => unit(&mut info, "dB"),
+        ("mixer", "channels") => {
+            range(&mut info, 1.0, MAX_MIXER_CHANNELS as f64);
+            choices(&mut info, &[json!("mono"), json!("stereo")]);
+        }
+        ("gain" | "mixer", "level_db") => unit(&mut info, "dB"),
         ("sampler", "level") => {
             range(&mut info, SAMPLER_LEVELS.0.into(), SAMPLER_LEVELS.1.into());
             unit(&mut info, "dB");
         }
-        ("gain", "muted") => choices(&mut info, &[json!(false), json!(true)]),
+        ("gain" | "mixer", "muted") => choices(&mut info, &[json!(false), json!(true)]),
         ("metronome", "accent") => choices(&mut info, &[json!(false), json!(true)]),
         ("sampler", "rows" | "columns") => range(&mut info, 1.0, MAX_PADS as f64),
         ("sampler", "mode") => choices(&mut info, &[json!("pads"), json!("melodic")]),
@@ -166,6 +172,7 @@ mod tests {
                 "step-sequencer",
                 "looper",
                 "gain",
+                "mixer",
                 "keyboard",
                 "synth",
                 "sampler",
@@ -195,6 +202,10 @@ mod tests {
             "a waveform is a choice"
         );
         assert_eq!(find(&list, "keyboard", "channel").default, json!(1));
+        let channels = find(&list, "mixer", "channels");
+        assert_eq!(channels.default, json!(["mono", "mono", "mono", "mono"]));
+        assert_eq!((channels.min, channels.max), (Some(1.0), Some(16.0)));
+        assert_eq!(channels.choices, [json!("mono"), json!("stereo")]);
     }
 
     #[test]
@@ -203,7 +214,8 @@ mod tests {
         for kind in &list.kinds {
             for setting in &kind.settings {
                 assert!(
-                    !["pattern", "clips", "pads", "sample"].contains(&setting.name.as_str()),
+                    !["pattern", "clips", "pads", "sample", "strips"]
+                        .contains(&setting.name.as_str()),
                     "{} lists {}",
                     kind.kind,
                     setting.name

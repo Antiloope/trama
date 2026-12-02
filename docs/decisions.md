@@ -484,6 +484,26 @@ and so do the pitch bend and modulation wheels, which reach it a block at
 a time; a choice, such as a waveform, changes at once, since there is
 nothing between a saw and a pulse to glide through.
 
+## A mixer is a small desk
+
+Cables that meet at a jack are summed and a gain sets a level, so a patch
+can mix without help; but a desk puts levels, pans and mutes in one place,
+where a row of faders and a row of buttons reach them. The mixer is that
+desk, and the gain stays for one level on its own, such as a metronome's.
+
+Its channels are a setting, 1 to 16, each mono or stereo, since a
+microphone and a synth meet on the same desk. Levels are in decibels with a
+gain's span, -60 to +6 dB: the bottom of a fader is not silence, as the mute
+is. A pan goes from -100 to 100, so a stick at rest is centred. A mono
+channel pans with the -3 dB law of most desks, constant power, so it sounds
+as loud wherever it sits; a stereo channel already has two sides, so its pan
+is a balance that lowers the side it turns away from. The core works out
+each channel's factor to each side, and the engine only multiplies and
+glides.
+
+It has no sends, since there are no effects to send to, no groups, since
+one mixer's output can reach another's stereo channel, and no solo.
+
 ## A control's travel covers an input's span
 
 An input that takes values takes them in its own unit, BPM, decibels or
@@ -554,8 +574,8 @@ The server opens an input only when the project lists `audio-in`. Opening
 a microphone shows that it is in use on Linux desktops and asks for
 permission on macOS, which no one should meet in a project that does not
 use one. Nothing is connected to an input until the patch says so, and the
-example monitor project's gains start muted, because a microphone next to
-speakers howls.
+example monitor project's mixer channels start muted, because a microphone
+next to speakers howls.
 
 ## A server owns the open project
 

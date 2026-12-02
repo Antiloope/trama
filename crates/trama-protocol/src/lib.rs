@@ -40,7 +40,10 @@ pub use engine::{
     EngineCommand, EngineEvent, MAX_BPM, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MIN_BPM, MidiOut,
     StepNote, TakeAction, TrackAction, TrackState,
 };
-pub use graph::{Cable, GraphDescription, Jack, MAX_GAIN, Node, NodeId, NodeKind};
+pub use graph::{
+    Cable, GraphDescription, Jack, MAX_GAIN, MAX_MIXER_CHANNELS, MixerSettings, Node, NodeId,
+    NodeKind,
+};
 pub use input::{Action, Control, Input};
 pub use midi::{Channel, MidiMessage};
 pub use name::{DeviceId, ModuleId, Name};

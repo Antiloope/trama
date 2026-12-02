@@ -1463,6 +1463,10 @@
     const fields = (kind) => kind.settings.map((s) => {
       const id = `setting-${s.name}`;
       const label = `${s.name}${s.unit ? ` (${s.unit})` : ''}`;
+      if (Array.isArray(s.default)) {
+        const each = s.choices && s.choices.length ? `, each ${s.choices.join(' or ')}` : '';
+        return `<div class="field"><label for="${id}">${esc(`${label}${each}`)}</label><input id="${id}" spellcheck="false" data-setting="${esc(s.name)}" data-list value="${esc(s.default.join(', '))}"></div>`;
+      }
       if (s.choices && s.choices.length) {
         return `<div class="field"><label for="${id}">${esc(label)}</label><select id="${id}" data-setting="${esc(s.name)}">${s.choices.map((c) => `<option value='${esc(JSON.stringify(c))}' ${JSON.stringify(c) === JSON.stringify(s.default) ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>`;
       }
@@ -1501,7 +1505,9 @@
         module = preset.module;
       } else {
         for (const element of $$('[data-setting]', card)) {
-          module[element.dataset.setting] = element.tagName === 'SELECT' ? JSON.parse(element.value) : Number(element.value);
+          const { value } = element;
+          if ('list' in element.dataset) module[element.dataset.setting] = value.split(/[\s,]+/).filter(Boolean);
+          else module[element.dataset.setting] = element.tagName === 'SELECT' ? JSON.parse(value) : Number(value);
         }
       }
       const answer = await attempt(() => post('/api/add', { name, module }));

@@ -7,7 +7,8 @@ its own. It is free software written in Rust, and runs on Linux and macOS.
 Trama runs as a server with one project open, a folder that holds
 everything a song needs, which commands in other terminals build, play,
 save and open through its API. A project is a patch: modules such as a step
-sequencer, a looper, a gain, a synth, a sampler, a recorder or a metronome,
+sequencer, a looper, a gain, a mixer, a synth, a sampler, a recorder or a
+metronome,
 connected to the devices the way a patchbay connects gear; [the
 architecture](docs/architecture.md) explains modules and connections.
 
@@ -17,7 +18,7 @@ playhead, a gamepad adds pitch bend and modulation, a synth with a MIDI
 input plays the notes and follows Trama's MIDI clock, and the looper
 records what reaches the sound card's inputs into loops that follow the
 tempo. In another, the sound card's inputs, a synth's audio or a
-microphone, play through Trama to its outputs. In the third, a sequencer
+microphone, play through Trama's mixer to its outputs. In the third, a sequencer
 plays a bass line on Trama's own synth, with no gear but the sound card.
 
 ## Supported devices
@@ -444,6 +445,49 @@ trama press clock.play
 - **Several**: any number of metronomes can follow the clock. One with no
   clock connected is silent, and `trama status` warns about it.
 
+### The mixer
+
+A `mixer` module mixes channels into a stereo main output, as a small desk
+does. Each channel is mono or stereo and has a level, a pan and a mute; the
+main output has a level and a mute of its own.
+
+```sh
+trama add mixer mix --channels mono,mono,stereo
+trama connect audio-in.1 mix.in_1
+trama connect bass.out mix.in_2
+trama connect drums.out_left mix.in_3_left
+trama connect drums.out_right mix.in_3_right
+trama connect mix.out_left audio-out.1
+trama connect mix.out_right audio-out.2
+trama set mix.level_1 -6         # decibels
+trama set mix.pan_2 -30          # -100 is all left, 100 all right
+trama press mix.mute_3           # muted; pressed again, it plays
+trama set mix.level -3           # the main output
+```
+
+- **Channels**: 1 to 16, each mono or stereo; four mono ones unless
+  `--channels` says otherwise. A mono channel's input is `in_1`, a stereo
+  one's `in_3_left` and `in_3_right`, and cables that reach one are summed.
+  Each has `level_1`, `pan_1` and `mute_1`, and the main output `level` and
+  `mute`.
+- **Levels**: in decibels, as a gain's: 0 leaves a channel as it comes, and
+  a knob or a fader covers -60 to +6 dB. The bottom of a fader is -60 dB,
+  not silence: the mute is for silence. Every change glides over 10 ms, so
+  nothing clicks.
+- **Pan**: from -100 (all left) to 100 (all right), 0 in the middle, where a
+  stick at rest leaves it. A mono channel pans with a -3 dB law: centred, it
+  reaches each side 3 dB down, and it sounds as loud wherever it is panned.
+  A stereo channel's pan is a balance: centred, both sides pass whole;
+  turned right, its left side goes down, to silence at 100, and the other
+  way round.
+- **Order**: each channel goes through its level, its pan and its mute; the
+  channels are summed, and the sum goes through the main level and mute.
+- **Lights**: every mute is red while muted and dim otherwise.
+- **Groups**: the main output of one mixer can reach a stereo channel of
+  another, whose level and mute then turn the whole group up, down or off.
+  A mixer has no sends and no solo.
+- **Stopping**: when Trama stops, the main output mutes, as a gain does.
+
 ### Recording
 
 A `recorder` module records what passes through it: what reaches its input
@@ -575,21 +619,21 @@ trama preset use lead bass
 #### Playing the sound card's inputs
 
 `examples/monitor` plays inputs 1 and 2 of the system's default input
-through a gain each, `in-1` and `in-2`, to both outputs. Monitoring starts
-muted, because a microphone next to speakers howls; turn an input up and
-set its level, in decibels:
+through a mixer, `mix`, a mono channel each, centred, to outputs 1 and 2
+(see "The mixer"). Monitoring starts muted, because a microphone next to
+speakers howls; unmute an input and set its level, in decibels:
 
 ```sh
 cargo run -- load examples/monitor
-trama press in-1.mute
-trama set in-1.level -6
+trama press mix.mute_1
+trama set mix.level_1 -6
 ```
 
-Cables that reach the same output are mixed. Trama opens every channel an
-input has, but on PipeWire the default input always has two: to reach the
-others, name the device as `trama doctor` lists it (`trama replace audio-in
-"My Interface"`), and add a gain for each with `trama add gain` and `trama
-connect`.
+Trama opens every channel an input has, but on PipeWire the default input
+always has two: to reach the others, name the device as `trama doctor`
+lists it (`trama replace audio-in "My Interface"`), and connect them to a
+mixer with a channel for each, such as `trama add mixer desk --channels
+mono,mono,mono,mono`.
 
 Any input plays through any output. Each device keeps time with a clock
 of its own, and two clocks drift apart by a few samples a second, so an

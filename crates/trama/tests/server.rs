@@ -640,9 +640,9 @@ fn an_example_turned_up_is_saved_elsewhere_and_stays_as_it_was() {
         .unwrap();
     let level = ControlRequest {
         action: Action::Move { value: -6.0 },
-        ..press("in-1", "level")
+        ..press("mix", "level_1")
     };
-    for request in [press("in-1", "mute"), level] {
+    for request in [press("mix", "mute_1"), level] {
         client.control(&request).unwrap();
     }
     let status = client.status().unwrap();
@@ -656,7 +656,7 @@ fn an_example_turned_up_is_saved_elsewhere_and_stays_as_it_was() {
         .unwrap();
     let saved = std::fs::read_to_string(copy.join("trama.yaml")).unwrap();
     assert!(
-        saved.contains("  in-1:\n    kind: gain\n    level_db: -6.0\n    muted: false\n"),
+        saved.contains("    strips:\n    - level_db: -6.0\n      pan: 0.0\n      muted: false\n"),
         "{saved}"
     );
     assert_eq!(

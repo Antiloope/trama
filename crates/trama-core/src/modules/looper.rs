@@ -123,30 +123,6 @@ impl From<LooperSettings> for LooperState {
     }
 }
 
-/// `prefix` and `suffix` around each track number, 1 to [`MAX_TRACKS`].
-macro_rules! numbered {
-    ($prefix:literal, $suffix:literal) => {
-        [
-            concat!($prefix, 1, $suffix),
-            concat!($prefix, 2, $suffix),
-            concat!($prefix, 3, $suffix),
-            concat!($prefix, 4, $suffix),
-            concat!($prefix, 5, $suffix),
-            concat!($prefix, 6, $suffix),
-            concat!($prefix, 7, $suffix),
-            concat!($prefix, 8, $suffix),
-            concat!($prefix, 9, $suffix),
-            concat!($prefix, 10, $suffix),
-            concat!($prefix, 11, $suffix),
-            concat!($prefix, 12, $suffix),
-            concat!($prefix, 13, $suffix),
-            concat!($prefix, 14, $suffix),
-            concat!($prefix, 15, $suffix),
-            concat!($prefix, 16, $suffix),
-        ]
-    };
-}
-
 /// The audio ports of each track: mono, then the left and right channels
 /// of stereo.
 const INPUTS: [[&str; MAX_TRACKS]; 3] = [

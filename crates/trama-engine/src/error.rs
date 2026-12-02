@@ -28,6 +28,9 @@ pub enum EngineError {
     InvalidSampler(NodeId),
     /// A recorder of other than one or two channels.
     InvalidRecorder(NodeId),
+    /// A mixer with no channels or too many, or a factor that is not a
+    /// number.
+    InvalidMixer(NodeId),
     /// Pad `pad` (from 0) given to sampler `node` plays no frame of its
     /// sample, or frames beyond it.
     InvalidPad {
@@ -100,6 +103,10 @@ impl fmt::Display for EngineError {
                  and a level within its limits"
             ),
             EngineError::InvalidRecorder(id) => write!(f, "recorder {id} needs 1 or 2 channels"),
+            EngineError::InvalidMixer(id) => write!(
+                f,
+                "mixer {id} needs 1 to 16 channels and levels that are numbers"
+            ),
             EngineError::InvalidPad { node, pad } => write!(
                 f,
                 "pad {pad} of sampler {node} plays no frame of its sample, or frames beyond it"

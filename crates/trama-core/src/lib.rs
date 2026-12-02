@@ -48,6 +48,7 @@ use modules::gain::Gain;
 use modules::keyboard::Keyboard;
 use modules::looper::Looper;
 use modules::metronome::Metronome;
+use modules::mixer::Mixer;
 use modules::recorder::Recorder;
 use modules::sampler::{Region, Sampler};
 use modules::step_sequencer::StepSequencer;
@@ -218,6 +219,7 @@ impl Core {
                 Box::new(StepSequencer::restore(id, state).map_err(invalid)?)
             }
             ModuleState::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
+            ModuleState::Mixer(state) => Box::new(Mixer::new(node, state).map_err(invalid)?),
             ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
             ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
             ModuleState::Synth(settings) => Box::new(Synth::new(node, settings).map_err(invalid)?),
