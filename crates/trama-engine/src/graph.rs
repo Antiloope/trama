@@ -5,12 +5,14 @@
 //! [`prepare`] checks a [`GraphDescription`] and works out, off the audio
 //! thread, everything running it needs: the order of the nodes, a buffer for
 //! every output jack, the buffers every input jack sums, the memory of each
-//! looper and the voices of each synth and sampler. Running a prepared
-//! graph never allocates, locks or blocks.
+//! looper and the voices of each synth and sampler. A recorder gets its
+//! tape apart, from the controller. Running a prepared graph never
+//! allocates, locks or blocks.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use rtrb::Producer;
 use trama_dsp::Ramp;
 use trama_protocol::{
     GraphDescription, MAX_GAIN, MAX_SCENES, MAX_TRACKS, MidiMessage, ModuleId, NodeId, NodeKind,
@@ -21,6 +23,7 @@ use crate::EngineError;
 use crate::clips::{ClipAudio, ClipCopy, Progress};
 use crate::looper::{Looper, LooperShape, Moment};
 use crate::patch::Outbox;
+use crate::recorder::{Recorder, TapeMark, TapePiece};
 use crate::sampler::{PadTable, Sampler};
 use crate::synth::Synth;
 
@@ -60,6 +63,7 @@ enum Process {
     Looper(Box<Looper>),
     Synth(Box<Synth>),
     Sampler(Box<Sampler>),
+    Recorder(Box<Recorder>),
 }
 
 struct GainState {
@@ -134,8 +138,8 @@ impl PreparedGraph {
     /// starts where it was in `old` and glides to its own level over `ramp`
     /// frames, so swapping graphs does not click; every looper that `old`
     /// also has takes over its memory, loops and all; every synth that
-    /// `old` also has plays on with its voices, and every sampler with its
-    /// samples and voices.
+    /// `old` also has plays on with its voices, every sampler with its
+    /// samples and voices, and every recorder with its tape.
     pub(crate) fn continue_from(&mut self, old: &mut PreparedGraph, ramp: u32) {
         for node in &mut self.nodes {
             match &mut node.process {
@@ -159,6 +163,11 @@ impl PreparedGraph {
                 Process::Sampler(sampler) => {
                     if let Some(previous) = old.sampler_mut(node.id) {
                         sampler.continue_from(previous);
+                    }
+                }
+                Process::Recorder(recorder) => {
+                    if let Some(previous) = old.recorder_mut(node.id) {
+                        recorder.continue_from(previous);
                     }
                 }
                 _ => {}
@@ -312,6 +321,53 @@ impl PreparedGraph {
         }
     }
 
+    /// The recorders it runs, with their channels.
+    pub(crate) fn recorders(&self) -> Vec<(NodeId, u8)> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match &node.process {
+                Process::Recorder(recorder) => Some((node.id, recorder.channels())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Gives the recorder `id` the tape it copies what it hears to.
+    pub(crate) fn give_tape(&mut self, id: NodeId, tape: Producer<TapePiece>) {
+        if let Some(recorder) = self.recorder_mut(id) {
+            recorder.give_tape(tape);
+        }
+    }
+
+    /// Marks the tape of the recorder `id` with `mark` at sample `at`.
+    /// Returns false if there is no such recorder.
+    pub(crate) fn mark(&mut self, id: NodeId, mark: TapeMark, at: u64, out: &mut Outbox) -> bool {
+        match self.recorder_mut(id) {
+            Some(recorder) => {
+                recorder.mark(mark, at, out);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Marks the tape of every recorder with `mark` at sample `at`.
+    pub(crate) fn mark_all(&mut self, mark: TapeMark, at: u64, out: &mut Outbox) {
+        for node in &mut self.nodes {
+            if let Process::Recorder(recorder) = &mut node.process {
+                recorder.mark(mark, at, out);
+            }
+        }
+    }
+
+    fn recorder_mut(&mut self, id: NodeId) -> Option<&mut Recorder> {
+        let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        match &mut self.nodes[self.by_id[found].1].process {
+            Process::Recorder(recorder) => Some(recorder),
+            _ => None,
+        }
+    }
+
     fn looper_mut(&mut self, id: NodeId) -> Option<&mut Looper> {
         let found = self.by_id.binary_search_by_key(&id, |&(id, _)| id).ok()?;
         match &mut self.nodes[self.by_id[found].1].process {
@@ -393,6 +449,11 @@ impl PreparedGraph {
                     let (left, right) = jacks.split_at_mut(MAX_FRAMES);
                     sampler.run(&mut left[..len], &mut right[..len], moment.piece_start);
                 }
+                Process::Recorder(recorder) => {
+                    let jacks = node.outputs * MAX_FRAMES;
+                    let outputs = &mut buffers[node.first_output * MAX_FRAMES..][..jacks];
+                    recorder.run(&gathered[..], outputs, len, moment.piece_start, out);
+                }
                 &mut Process::AudioOutput { channel } if channel < output_channels => {
                     let start = offset * output_channels + channel;
                     let samples = output
@@ -472,6 +533,9 @@ pub(crate) fn prepare(
             }
             NodeKind::Sampler(settings) if !settings.is_valid() => {
                 return Err(EngineError::InvalidSampler(node.id));
+            }
+            NodeKind::Recorder { channels } if !(1..=2).contains(&channels) => {
+                return Err(EngineError::InvalidRecorder(node.id));
             }
             NodeKind::Looper {
                 tracks,
@@ -575,6 +639,9 @@ pub(crate) fn prepare(
                 }
                 NodeKind::Sampler(settings) => {
                     Process::Sampler(Box::new(Sampler::new(settings, sample_rate)))
+                }
+                NodeKind::Recorder { channels } => {
+                    Process::Recorder(Box::new(Recorder::new(channels)))
                 }
             },
             inputs: first_jack..input_jacks.len(),

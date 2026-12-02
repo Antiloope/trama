@@ -18,6 +18,7 @@ use trama_core::modules::keyboard::KeyboardSettings;
 use trama_core::modules::looper::{
     LoopTiming, LooperSettings, LooperState, PlayingPress, RecordedClip,
 };
+use trama_core::modules::recorder::RecorderSettings;
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::modules::step_sequencer::{Step, StepSequencerSettings, StepSequencerState};
 use trama_core::music::Scale;
@@ -67,6 +68,7 @@ pub enum ModuleEntry {
     Keyboard(KeyboardEntry),
     Synth(SynthModuleEntry),
     Sampler(SamplerEntry),
+    Recorder(RecorderEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +113,25 @@ fn full_velocity() -> u8 {
 pub struct GainEntry {
     pub level_db: f32,
     pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecorderEntry {
+    /// 1 or 2.
+    pub channels: u8,
+    /// Seconds.
+    pub capture: u32,
+}
+
+impl Default for RecorderEntry {
+    fn default() -> RecorderEntry {
+        let settings = RecorderSettings::default();
+        RecorderEntry {
+            channels: settings.channels,
+            capture: settings.capture,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,6 +586,10 @@ impl From<&ModuleState> for ModuleEntry {
             }),
             ModuleState::Synth(settings) => ModuleEntry::Synth(settings.into()),
             ModuleState::Sampler(state) => ModuleEntry::Sampler(state.into()),
+            ModuleState::Recorder(settings) => ModuleEntry::Recorder(RecorderEntry {
+                channels: settings.channels,
+                capture: settings.capture,
+            }),
         }
     }
 }
@@ -580,6 +605,7 @@ impl ModuleEntry {
             ModuleEntry::Keyboard(_) => "keyboard",
             ModuleEntry::Synth(_) => "synth",
             ModuleEntry::Sampler(_) => "sampler",
+            ModuleEntry::Recorder(_) => "recorder",
         }
     }
 
@@ -666,6 +692,10 @@ impl ModuleEntry {
             }),
             ModuleEntry::Synth(entry) => ModuleState::Synth(entry.settings()?),
             ModuleEntry::Sampler(entry) => ModuleState::Sampler(entry.state()?),
+            ModuleEntry::Recorder(entry) => ModuleState::Recorder(RecorderSettings {
+                channels: entry.channels,
+                capture: entry.capture,
+            }),
         })
     }
 }
@@ -926,7 +956,19 @@ mod tests {
             }),
         )
         .unwrap();
-        for (from, to) in [("kb.notes", "lead.notes"), ("lead.out", "monitor.in")] {
+        core.add_module(
+            module("mix"),
+            ModuleSettings::Recorder(RecorderSettings {
+                channels: 1,
+                capture: 60,
+            }),
+        )
+        .unwrap();
+        for (from, to) in [
+            ("kb.notes", "lead.notes"),
+            ("lead.out", "monitor.in"),
+            ("monitor.out", "mix.in"),
+        ] {
             let connection = Connection::new(core.point(from).unwrap(), core.point(to).unwrap());
             core.connect(connection).unwrap();
         }
@@ -956,6 +998,7 @@ mod tests {
             "channel: 1",
             "- degree: 3\n      velocity: 64",
             "  kb:\n    kind: keyboard\n    channel: 2",
+            "  mix:\n    kind: recorder\n    channels: 1\n    capture: 60",
             "- scene: 2\n      track: 1\n      bars: 2",
             "- loops.out_1_left -> monitor.in",
             "- monitor.out -> audio-out.1",

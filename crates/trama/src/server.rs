@@ -15,6 +15,8 @@
 //! - the disk's, which writes the project's files, so the project never
 //!   waits for the disk;
 //! - the reader's, which import samples and decode those samplers play;
+//! - the recordings', which reads the recorders' tapes and writes their
+//!   takes;
 //! - the sound card's audio threads, which run the engine's processor;
 //!   [`AudioOptions`] say how this computer runs them, whatever project
 //!   is open;
@@ -30,6 +32,7 @@ mod disk;
 mod http;
 mod project;
 mod reader;
+mod recordings;
 
 use std::fmt;
 use std::fs;
@@ -44,8 +47,9 @@ use crate::api::Status;
 use crate::presets::Presets;
 use crate::user_data::{LockError, Running, ServerLock, UserData};
 use disk::Disk;
-use project::ToProject;
+use project::{ToProject, Workers};
 use reader::Reader;
+use recordings::Recordings;
 
 pub struct ServerConfig {
     /// 0 picks any free port.
@@ -134,14 +138,18 @@ impl Server {
         lock.write_port(port)
             .map_err(io_error("writing the port into the lock file"))?;
 
-        let disk = Disk::start().map_err(io_error("starting the disk's thread"))?;
-        let reader = Reader::start().map_err(io_error("starting the threads that read samples"))?;
+        let scratch = config.user_data.scratch_project();
+        let workers = Workers {
+            disk: Disk::start().map_err(io_error("starting the disk's thread"))?,
+            reader: Reader::start().map_err(io_error("starting the threads that read samples"))?,
+            recordings: Recordings::start(scratch.clone())
+                .map_err(io_error("starting the recordings' thread"))?,
+        };
         let (to_project, inbox) = crossbeam_channel::unbounded();
         let (hardware, audio) = (config.hardware, config.audio);
-        let scratch = config.user_data.scratch_project();
         let project = thread::Builder::new()
             .name("project".into())
-            .spawn(move || project::run(hardware, audio, scratch, disk, reader, &inbox))
+            .spawn(move || project::run(hardware, audio, scratch, workers, &inbox))
             .map_err(io_error("starting the project's thread"))?;
         let (stop_api, api_stopping) = watch::channel(false);
         let presets = Presets::new(config.user_data.presets());

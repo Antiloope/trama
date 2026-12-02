@@ -50,7 +50,7 @@
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
-use trama_protocol::Notification;
+use trama_protocol::{Notification, TakeState};
 
 use crate::project::file::ModuleEntry;
 use crate::project::gear::DeviceEntry;
@@ -123,8 +123,8 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInfo {
     pub name: String,
-    /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard`, `synth` or
-    /// `sampler`.
+    /// `clock`, `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`,
+    /// `sampler` or `recorder`.
     pub kind: String,
 }
 
@@ -205,6 +205,17 @@ pub enum Change {
         module: String,
         step: Option<u8>,
     },
+    /// What the take of recorder `module` does now.
+    Take {
+        module: String,
+        state: Take,
+    },
+    /// A recorder's take, or what it kept, is on disk, in `folder`.
+    Recorded {
+        module: String,
+        /// Inside the project's `recordings/`.
+        folder: String,
+    },
     /// What is open, whether it has unsaved changes, or its autosave.
     Project(Project),
     ModuleAdded(ModuleInfo),
@@ -245,6 +256,15 @@ pub struct PadSample {
     pub end: Option<u64>,
 }
 
+/// What a recorder's take does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Take {
+    Stopped,
+    Recording,
+    Paused,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// MIDI note number.
@@ -278,6 +298,14 @@ impl Change {
             Notification::Playhead { module, step } => Change::Playhead {
                 module: module.to_string(),
                 step: step.map(|step| step.saturating_add(1)),
+            },
+            Notification::Take { module, state } => Change::Take {
+                module: module.to_string(),
+                state: match state {
+                    TakeState::Stopped => Take::Stopped,
+                    TakeState::Recording => Take::Recording,
+                    TakeState::Paused => Take::Paused,
+                },
             },
             Notification::Light { .. } | Notification::Midi { .. } => return None,
         })
@@ -703,14 +731,24 @@ pub fn describe(status: &Status, port: u16) -> String {
         },
     );
     for change in &status.state {
-        if let Change::Transport {
-            clock,
-            playing,
-            bpm,
-        } = change
-        {
-            let transport = if *playing { "playing" } else { "stopped" };
-            line(clock, &format!("{transport}, {bpm} BPM"));
+        match change {
+            Change::Transport {
+                clock,
+                playing,
+                bpm,
+            } => {
+                let transport = if *playing { "playing" } else { "stopped" };
+                line(clock, &format!("{transport}, {bpm} BPM"));
+            }
+            Change::Take { module, state } => line(
+                module,
+                match state {
+                    Take::Stopped => "not recording",
+                    Take::Recording => "recording",
+                    Take::Paused => "recording, paused",
+                },
+            ),
+            _ => {}
         }
     }
     for warning in &status.warnings {

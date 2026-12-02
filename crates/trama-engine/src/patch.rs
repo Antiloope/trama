@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Patches ready to run on the audio thread: the audio graph, loopers,
-//! synths and samplers included, the clocks, and the step players that
+//! synths, samplers and recorders included, the clocks, and the step players that
 //! follow them and play their notes on devices and on the graph's synths
 //! and samplers.
 //!
@@ -121,6 +121,11 @@ impl PreparedPatch {
         self.graph.loopers()
     }
 
+    /// The recorders it runs, with their channels.
+    pub(crate) fn recorders(&self) -> Vec<(NodeId, u8)> {
+        self.graph.recorders()
+    }
+
     /// Starts clock `id` at sample `at`. Does nothing if it is playing or
     /// the patch has no such clock.
     pub(crate) fn play(&mut self, id: ModuleId, at: u64, out: &mut Outbox) {
@@ -227,8 +232,8 @@ impl PreparedPatch {
     /// also has keeps holding its note if it still sends it to the same
     /// devices and nodes on the same channel. Devices that stop getting a
     /// clock that is playing get a stop, and notes that would be left
-    /// hanging are released. Loopers, gains, synths and samplers carry over
-    /// as the graph says.
+    /// hanging are released. Loopers, gains, synths, samplers and recorders
+    /// carry over as the graph says.
     pub(crate) fn continue_from(
         &mut self,
         old: &mut PreparedPatch,

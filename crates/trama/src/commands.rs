@@ -20,8 +20,8 @@ use trama::api::{
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, Mode, ModuleEntry, Play, Press, SamplerEntry,
-    SequencerEntry, SynthModuleEntry, Timing,
+    GainEntry, KeyboardEntry, LooperEntry, Mode, ModuleEntry, Play, Press, RecorderEntry,
+    SamplerEntry, SequencerEntry, SynthModuleEntry, Timing,
 };
 use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
@@ -177,6 +177,21 @@ pub enum AddModule {
         /// How many samples it plays at once, 1 to 16.
         #[arg(long)]
         voices: Option<u8>,
+    },
+    /// A recorder: audio in, the same audio out, and takes of it in the
+    /// project's recordings/. Press its `record`, `pause` and `keep`:
+    /// `trama press <name>.record`.
+    Recorder {
+        name: String,
+        #[command(flatten)]
+        from: FromPreset,
+        /// Audio channels: 1 or 2.
+        #[arg(long)]
+        channels: Option<u8>,
+        /// How many of the last seconds it heard `keep` keeps; 0 keeps
+        /// none.
+        #[arg(long)]
+        capture: Option<u32>,
     },
 }
 
@@ -419,6 +434,22 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
                 ..base
             };
             (name, ModuleEntry::Sampler(entry))
+        }
+        AddModule::Recorder {
+            name,
+            from,
+            channels,
+            capture,
+        } => {
+            let base = match preset(client, &from, "recorder")? {
+                Some(ModuleEntry::Recorder(entry)) => entry,
+                _ => RecorderEntry::default(),
+            };
+            let entry = RecorderEntry {
+                channels: channels.unwrap_or(base.channels),
+                capture: capture.unwrap_or(base.capture),
+            };
+            (name, ModuleEntry::Recorder(entry))
         }
     };
     client.add(&AddRequest {

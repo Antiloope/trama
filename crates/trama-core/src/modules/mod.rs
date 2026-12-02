@@ -3,13 +3,14 @@
 //! The modules Trama ships.
 //!
 //! Every project has one [`clock`], its main clock. Step sequencers,
-//! gains, loopers, keyboards, synths and samplers are added as needed,
-//! each with settings of its own.
+//! gains, loopers, keyboards, synths, samplers and recorders are added as
+//! needed, each with settings of its own.
 
 pub mod clock;
 pub mod gain;
 pub mod keyboard;
 pub mod looper;
+pub mod recorder;
 pub mod sampler;
 pub mod step_sequencer;
 pub mod synth;
@@ -17,6 +18,7 @@ pub mod synth;
 use gain::GainSettings;
 use keyboard::KeyboardSettings;
 use looper::{LooperSettings, LooperState};
+use recorder::RecorderSettings;
 use sampler::SamplerState;
 use step_sequencer::{StepSequencerSettings, StepSequencerState};
 use trama_protocol::{SamplerSettings, SynthSettings};
@@ -30,6 +32,7 @@ pub enum ModuleSettings {
     Keyboard(KeyboardSettings),
     Synth(SynthSettings),
     Sampler(SamplerSettings),
+    Recorder(RecorderSettings),
 }
 
 /// A module as it is: its settings and what was played into it, but not
@@ -50,11 +53,14 @@ pub enum ModuleState {
     /// A synth's settings are all it has.
     Synth(SynthSettings),
     Sampler(SamplerState),
+    /// A recorder's settings are all it has: its takes are on disk.
+    Recorder(RecorderSettings),
 }
 
 impl ModuleState {
     /// What kind of module it is, as people call it: `clock`,
-    /// `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`, `sampler`.
+    /// `step-sequencer`, `gain`, `looper`, `keyboard`, `synth`, `sampler`,
+    /// `recorder`.
     pub fn kind(&self) -> &'static str {
         match self {
             ModuleState::Clock { .. } => "clock",
@@ -64,6 +70,7 @@ impl ModuleState {
             ModuleState::Keyboard(_) => "keyboard",
             ModuleState::Synth(_) => "synth",
             ModuleState::Sampler(_) => "sampler",
+            ModuleState::Recorder(_) => "recorder",
         }
     }
 }
@@ -80,6 +87,7 @@ impl From<ModuleSettings> for ModuleState {
             ModuleSettings::Keyboard(settings) => ModuleState::Keyboard(settings),
             ModuleSettings::Synth(settings) => ModuleState::Synth(settings),
             ModuleSettings::Sampler(settings) => ModuleState::Sampler(SamplerState::from(settings)),
+            ModuleSettings::Recorder(settings) => ModuleState::Recorder(settings),
         }
     }
 }

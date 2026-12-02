@@ -31,6 +31,12 @@
 //! and hands back; to load one, a patch is prepared with it in its looper's
 //! memory.
 //!
+//! A recorder sends on what reaches it and copies it to a [`Tape`], which
+//! the controller hands out when the recorder joins the patch and which is
+//! read outside the engine. Its takes are the reader's: the engine only
+//! marks the tape where each starts, pauses, resumes and stops, and where
+//! the commands sent with a mark took effect.
+//!
 //! A sampler's samples come from outside, apart from the patch: the
 //! controller hands the processor a table of [`Pad`]s, in the same queue as
 //! the patches, and gets the table it replaces back. It keeps every
@@ -47,6 +53,7 @@ mod graph;
 mod looper;
 mod patch;
 mod processor;
+mod recorder;
 mod sampler;
 mod synth;
 
@@ -59,6 +66,7 @@ pub use error::EngineError;
 use looper::{LooperShape, touched};
 use patch::PreparedPatch;
 pub use processor::EngineProcessor;
+pub use recorder::{PIECE_FRAMES, Tape, TapeMark, TapePiece};
 use rtrb::{Consumer, Producer, RingBuffer};
 use sampler::PadTable;
 pub use sampler::{Pad, Sample};
@@ -138,6 +146,8 @@ impl Engine {
                 patches_in_flight: 0,
                 events: event_rx,
                 loopers: Vec::new(),
+                recorders: Vec::new(),
+                tapes: Vec::new(),
                 samples: Vec::new(),
                 copies: copies_tx,
                 copied: copied_rx,
@@ -164,6 +174,11 @@ pub struct EngineController {
     /// the order they are sent, so the next patch replaces that one, and
     /// its loopers take over that one's memory instead of allocating.
     loopers: Vec<(NodeId, LooperShape)>,
+    /// The recorders of the last patch sent, with their channels: the
+    /// next patch's recorders take over their tapes.
+    recorders: Vec<(NodeId, u8)>,
+    /// Tapes of new recorders, until they are taken.
+    tapes: Vec<Tape>,
     /// Every sample handed to the processor that it may still hold. One
     /// that nothing else holds is freed here.
     samples: Vec<Arc<Sample>>,
@@ -201,6 +216,20 @@ impl EngineController {
         }
     }
 
+    /// Queues `commands` so that they all take effect at the start of the
+    /// same block, after everything sent before them: two recorders told
+    /// to start together start on the same sample. Sends none, and says
+    /// so, if the queue has no room for them all.
+    pub fn send_all(&mut self, commands: &[EngineCommand]) -> Result<(), EngineError> {
+        self.free_retired_patches();
+        let chunk = self
+            .inbox
+            .write_chunk_uninit(commands.len())
+            .map_err(|_| EngineError::QueueFull)?;
+        chunk.fill_from_iter(commands.iter().map(|&c| ToProcessor::Command(c)));
+        Ok(())
+    }
+
     /// Prepares `patch` here, off the audio thread, and queues it. The
     /// processor starts running it at the start of the next block, after
     /// everything sent before it; commands sent afterwards reach the new
@@ -211,13 +240,16 @@ impl EngineController {
         if self.patches_in_flight >= PATCHES_IN_FLIGHT {
             return Err(EngineError::QueueFull);
         }
-        let prepared = Box::new(patch::prepare(patch, self.sample_rate, &self.loopers)?);
+        let mut prepared = Box::new(patch::prepare(patch, self.sample_rate, &self.loopers)?);
+        let running = self.recorders.clone();
+        self.give_tapes(&mut prepared, &running);
         self.send_patch(prepared)
     }
 
     /// Like [`EngineController::set_patch`], but every looper of `patch`
-    /// starts with memory of its own, holding `clips`, as when a project is
-    /// opened: nothing carries over from the patch before. A clip at
+    /// starts with memory of its own, holding `clips`, and every recorder
+    /// with a tape of its own, as when a project is opened: nothing
+    /// carries over from the patch before. A clip at
     /// another sample rate is converted. Returns the clips that are for no
     /// looper of `patch`, or do not fit in its memory.
     pub fn set_patch_with_clips(
@@ -231,8 +263,29 @@ impl EngineController {
         }
         let mut prepared = Box::new(patch::prepare(patch, self.sample_rate, &[])?);
         let refused = prepared.graph.preload(clips, self.sample_rate);
+        self.give_tapes(&mut prepared, &[]);
         self.send_patch(prepared)?;
         Ok(refused)
+    }
+
+    /// Gives every recorder of `prepared` that is not in `running` a tape
+    /// of its own; those in it take over their tapes in the swap.
+    fn give_tapes(&mut self, prepared: &mut PreparedPatch, running: &[(NodeId, u8)]) {
+        for (node, channels) in prepared.recorders() {
+            if !running.contains(&(node, channels)) {
+                let (writer, tape) = recorder::tape(node, channels, self.sample_rate);
+                prepared.graph.give_tape(node, writer);
+                self.tapes.push(tape);
+            }
+        }
+    }
+
+    /// The tapes of the recorders that joined the patches sent since it was
+    /// last asked, to read what they hear. A recorder that leaves the
+    /// patch, or is given a new tape, lets go of its old one, which then
+    /// says it is done.
+    pub fn take_tapes(&mut self) -> Vec<Tape> {
+        std::mem::take(&mut self.tapes)
     }
 
     /// Gives the sampler `node` the pads `pads`, by pad from 0, in place of
@@ -267,10 +320,12 @@ impl EngineController {
 
     fn send_patch(&mut self, prepared: Box<PreparedPatch>) -> Result<(), EngineError> {
         let loopers = prepared.loopers();
+        let recorders = prepared.recorders();
         match self.inbox.push(ToProcessor::Patch(prepared)) {
             Ok(()) => {
                 self.patches_in_flight += 1;
                 self.loopers = loopers;
+                self.recorders = recorders;
                 Ok(())
             }
             Err(rtrb::PushError::Full(_)) => Err(EngineError::QueueFull),

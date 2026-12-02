@@ -14,6 +14,7 @@ use crate::clips::{COPY_FRAMES_PER_BLOCK, ClipCopy, Progress};
 use crate::graph::{Frames, MAX_FRAMES};
 use crate::looper::Moment;
 use crate::patch::{Outbox, PreparedPatch};
+use crate::recorder::TapeMark;
 use crate::{EngineConfig, RAMP_SECONDS, Retired, ToProcessor};
 
 /// The half of the engine that lives on the audio thread.
@@ -229,6 +230,23 @@ impl EngineProcessor {
                 if !patch.graph.play(node, at, message) {
                     self.out.dropped += 1;
                 }
+            }
+            EngineCommand::Take { node, action } => {
+                if patch
+                    .graph
+                    .mark(node, TapeMark::Take(action), at, &mut self.out)
+                {
+                    self.out.event(EngineEvent::Take {
+                        node,
+                        action,
+                        at_sample: at,
+                    });
+                }
+            }
+            EngineCommand::MarkTapes { id } => {
+                patch
+                    .graph
+                    .mark_all(TapeMark::Commands(id), at, &mut self.out);
             }
         }
     }
