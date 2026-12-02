@@ -143,7 +143,8 @@ From fastest to slowest:
    and the real devices (`trama replace synth "My Synth"`).
 
 CI (`.github/workflows/ci.yml`) runs tests 1 to 5 on Linux and macOS for
-every push, runs formatting and clippy on Linux only, and checks licenses.
+every push to a pull request that targets `main`, runs formatting and clippy
+on Linux only, and checks licenses.
 It caches the build of the dependencies between runs. Tests 6 and 7 need a
 MIDI system and hardware, so they are run by hand.
 

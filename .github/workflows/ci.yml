@@ -1,10 +1,11 @@
-# Builds and tests Trama on Linux and macOS on every push, so "it works on
-# both computers" is checked by a machine and not by memory.
+# Builds and tests Trama on Linux and macOS on every push to a pull request
+# that targets main, so "it works on both computers" is checked by a machine
+# and not by memory.
 name: CI
 
 on:
-  push:
   pull_request:
+    branches: [main]
 
 jobs:
   test:
