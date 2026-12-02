@@ -142,8 +142,9 @@ From fastest to slowest:
 7. **With the gear**: `trama doctor`, then the server with the examples
    and the real devices (`trama replace synth "My Synth"`).
 
-CI (`.github/workflows/ci.yml`) runs formatting, clippy and tests 1 to 5 on
-Linux and macOS for every push, and checks licenses. Tests 6 and 7 need a
+CI (`.github/workflows/ci.yml`) runs tests 1 to 5 on Linux and macOS for
+every push, runs formatting and clippy on Linux only, and checks licenses.
+It caches the build of the dependencies between runs. Tests 6 and 7 need a
 MIDI system and hardware, so they are run by hand.
 
 ## Documentation
