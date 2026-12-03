@@ -1,10 +1,11 @@
-# Builds and tests Trama on Linux and macOS on every push, so "it works on
-# both computers" is checked by a machine and not by memory.
+# Builds and tests Trama on Linux and macOS on every push to a pull request
+# that targets main, so "it works on both computers" is checked by a machine
+# and not by memory.
 name: CI
 
 on:
-  push:
   pull_request:
+    branches: [main]
 
 jobs:
   test:
@@ -25,9 +26,18 @@ jobs:
           sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libudev-dev libclang-dev
 
       # rustup reads rust-toolchain.toml and installs the right toolchain.
+      # Compiling the dependencies takes minutes and they rarely change, so
+      # their build is cached between runs.
+      - uses: Swatinem/rust-cache@v2
+
+      # Only Linux runs formatting and lints, which saves a whole build on
+      # macOS; both systems build and run the tests. The few branches that
+      # only macOS compiles are built but not linted.
       - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - name: Lint
+        if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
