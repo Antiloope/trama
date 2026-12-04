@@ -370,6 +370,15 @@ fn the_page_is_served_and_kept_to_itself() {
         ("/", "text/html", "<script src=\"/trama.js\""),
         ("/trama.js", "text/javascript", "/api/changes"),
         ("/trama.css", "text/css", "--audio"),
+        ("/design", "text/html", "/design/tokens.css"),
+        ("/design/tokens.css", "text/css", "--plan-edge"),
+        ("/design/parts.js", "text/javascript", "./parts/knob.js"),
+        ("/design/parts/knob.js", "text/javascript", "t-knob"),
+        (
+            "/design/fonts/OFL-carlito.txt",
+            "text/plain",
+            "Reserved Font Name",
+        ),
     ] {
         let response = raw_get(port, path, &host);
         let lower = response.to_lowercase();
@@ -379,6 +388,21 @@ fn the_page_is_served_and_kept_to_itself() {
         assert!(lower.contains("x-frame-options: deny"), "{path}");
         assert!(lower.contains("frame-ancestors 'none'"), "{path}");
         assert!(lower.contains("script-src 'self';"), "{path}");
+    }
+}
+
+#[test]
+fn the_design_system_serves_only_its_own_files() {
+    let running = start();
+    let port = running.server.port();
+    let host = format!("Host: localhost:{port}\r\n");
+    for path in [
+        "/design/nothing.js",
+        "/design/../Cargo.toml",
+        "/design/parts/",
+    ] {
+        let response = raw_get(port, path, &host);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
     }
 }
 

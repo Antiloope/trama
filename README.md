@@ -192,6 +192,8 @@ once see the same project and its changes.
   in; replaces a missing device with another of its kind; removes them.
 - It plays and stops the main clock, sets its tempo, and saves, opens and
   closes projects, choosing folders with a browser of this computer's.
+- `http://localhost:8726/design` shows Trama's design system: its tokens,
+  and each of its parts in every state, in the light and the dark theme.
 - Settings, in the top bar, are what belongs to this computer and not to the
   project, and are kept for the next time Trama runs on it. The block size
   of the sound card is chosen there, from 64 to 1024 frames. A new block
@@ -697,3 +699,7 @@ the MIDI clock was.
 
 Trama is free software, licensed under the GNU General Public License,
 version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+The typefaces of its design system, DM Sans, DM Mono and Carlito, are
+bundled under the SIL Open Font License 1.1; their licences are in
+`crates/trama/src/page/design/fonts`.

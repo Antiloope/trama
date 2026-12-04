@@ -909,7 +909,7 @@ trama/
 │   ├── trama-core/       the brain: the patch, modules, connections, scales
 │   ├── trama-io/         adapters: sound card in and out, Launchpad X, MIDI controllers, synths, gamepads
 │   └── trama/            the program and its server: wires everything together, reads samples, serves the web page
-├── docs/                 this document and the decision log
+├── docs/                 this document, the decision log, and how to use the design system
 ├── examples/             example projects
 └── scripts/              repository checks
 ```
@@ -1066,6 +1066,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `GET /api/folders`   | the folders in `?path=`, an absolute path, hidden ones left out, marking those that hold a project; without `path`, in the folder that holds the open project, or the home folder |
 | `GET /api/changes`   | a WebSocket of changes                                          |
 | `GET /`              | the web page, with `/trama.css` and `/trama.js` (see "The web page") |
+| `GET /design`        | the design system: every part in each of its states; its files are below it (see "The design system") |
 
 Folders are absolute paths: the commands make them so, since the server
 runs elsewhere. Requests that change something answer 204, or the JSON they
@@ -1147,6 +1148,17 @@ from framing it.
   explains that the project opens again with the sound card, and asks what
   to do with unsaved changes the way it does when a project is opened over
   them. The top bar shows the block size the sound card runs with.
+
+### The design system
+
+The design system's tokens and parts live in
+`crates/trama/src/page/design` and are served under `/design`, with a page
+at `/design` that shows every part in each of its states, in both themes.
+`tokens.css` holds every colour, size, radius, shadow and duration as CSS
+variables, each colour as `light-dark()` so a page follows the system's
+theme or a `data-theme` it sets. Each part is a Custom Element in its own
+ES module, with a shadow root of its own, and `parts.js` imports them all.
+`docs/design-system.md` says how to use them.
 
 **One server at a time.** The server holds `server.lock` in the user data
 folder locked, with its port written in it. A second server finds it
