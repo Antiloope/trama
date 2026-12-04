@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The page's shortcuts: saving and opening projects, disconnecting the
+// selected cable, and Escape, which cancels learning or clears what is
+// selected. A dialog, a menu or a field keeps its own keys.
+
+import { matches } from '/design/parts.js';
+import { V } from '../core/store.js';
+import { clearSelection } from './canvas.js';
+import { disconnectSelected } from './detail.js';
+import { open, save, saveAs } from './project.js';
+
+const SHORTCUTS = [
+  ['mod+s', save],
+  ['mod+shift+s', saveAs],
+  ['mod+o', open],
+];
+
+const typing = (event) => event.composedPath().some((node) => node instanceof Element && node.matches('input, textarea, select, [contenteditable]'));
+
+export function startKeys() {
+  addEventListener('keydown', (event) => {
+    if (document.querySelector('t-dialog')) return;
+    const shortcut = SHORTCUTS.find(([keys]) => matches(event, keys));
+    if (shortcut) {
+      event.preventDefault();
+      shortcut[1]();
+      return;
+    }
+    if (typing(event)) return;
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      if (V.selected && V.selected.type === 'cable') {
+        event.preventDefault();
+        disconnectSelected();
+      }
+    } else if (event.key === 'Escape') {
+      if (V.learning) V.learning.abort.abort();
+      else clearSelection();
+    }
+  });
+}

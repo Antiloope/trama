@@ -367,9 +367,14 @@ fn the_page_is_served_and_kept_to_itself() {
     let port = running.server.port();
     let host = format!("Host: localhost:{port}\r\n");
     for (path, kind, part) in [
-        ("/", "text/html", "<script src=\"/trama.js\""),
-        ("/trama.js", "text/javascript", "/api/changes"),
-        ("/trama.css", "text/css", "--audio"),
+        (
+            "/",
+            "text/html",
+            "<script type=\"module\" src=\"/app/main.js\"",
+        ),
+        ("/app/main.js", "text/javascript", "/design/parts.js"),
+        ("/app/core/api.js", "text/javascript", "/api/changes"),
+        ("/trama.css", "text/css", "var(--panel-width)"),
         ("/design", "text/html", "/design/tokens.css"),
         ("/design/tokens.css", "text/css", "--plan-edge"),
         ("/design/parts.js", "text/javascript", "./parts/knob.js"),
@@ -392,7 +397,7 @@ fn the_page_is_served_and_kept_to_itself() {
 }
 
 #[test]
-fn the_design_system_serves_only_its_own_files() {
+fn the_page_serves_only_its_own_files() {
     let running = start();
     let port = running.server.port();
     let host = format!("Host: localhost:{port}\r\n");
@@ -400,6 +405,9 @@ fn the_design_system_serves_only_its_own_files() {
         "/design/nothing.js",
         "/design/../Cargo.toml",
         "/design/parts/",
+        "/app/nothing.js",
+        "/trama.js",
+        "/api/nothing",
     ] {
         let response = raw_get(port, path, &host);
         assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");

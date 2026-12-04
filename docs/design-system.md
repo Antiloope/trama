@@ -17,8 +17,10 @@ of its states, in both themes, so a change can be checked on the real thing.
 | `index.html`, `design.css`, `design.js` | the page at `/design`                      |
 
 There is nothing to build: the browser loads these files as they are.
-`crates/trama/src/server/design.rs` lists every file it serves, and a test
-fails when a file in the folder is missing from that list.
+`crates/trama/src/server/page.rs` lists every file the server serves, the
+page's and the design system's, and a test fails when a file of
+`crates/trama/src/page` is missing from that list. Trama's own page, at
+the server's address, is built from these parts.
 
 ## Using it on a page
 
@@ -31,7 +33,8 @@ fails when a file in the folder is missing from that list.
 ```
 
 A page's own CSS uses the tokens (`var(--accent)`, `var(--space-3)`,
-`var(--radius-box)`) and writes no colour or size of its own.
+`var(--radius-box)`) and writes no colour of its own; a size of its own
+is only for what sits inside a part and matches it, such as a jack's.
 
 ## Themes
 
@@ -80,6 +83,7 @@ system's.
 | ink        | `--ink`, `--mute`, `--accent`, `--on-accent`, `--soft`, `--on-soft` |
 | problems   | `--error`, `--error-line`, `--error-fill` |
 | ports      | `--audio`, `--control`, `--notes`, `--clock`, `--lights` |
+| zones      | `--zone-1` to `--zone-8`: the zones of a grid's pads, eight hues at the lightness of the ports |
 | lights     | `--lit`, `--unlit` |
 | the plan   | `--paper`, `--dots`, `--grid`, `--plan-line`, `--plan-edge`, `--plan-label`, `--plan-fill`, `--plan-hover`, `--frost`, `--frost-blur`, `--scrim` |
 | objects    | `--object`, `--object-shadow`, `--object-on`, `--object-on-shadow`, `--object-pressed`, `--object-pressed-shadow`, `--primary-shadow`, `--well`, `--well-shadow`, `--hole`, `--sheath`, `--plug` |
@@ -119,8 +123,8 @@ are. In short:
 | `<t-row>` | a row of a drawn list: its jacks' colours, a count or a `state`; `selected` |
 | `<t-empty>` | where nothing is yet: a dashed outline and a line on how to fill it |
 | `<t-box>` | a module's or a device's front: head, middle, strip of `<t-jack>`s; `selected`, `held`, `device`, `missing` |
-| `<t-jack>` | a jack: `kind`, `dir`, `name`, `connected`; `target` and `dim` while a cable is dragged |
-| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing |
+| `<t-jack>` | a jack: `kind`, `dir`, `name`, `connected`, `selected`; `count` folds that many jacks into one, `picked` numbers it among those picked for one drag, `colour` rings it in another token's colour; `target` and `dim` while a cable is dragged |
+| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose` |
 | `<t-sheet>` | the detail of what is selected, on frosted glass, with a leader line to its box; `problem` |
 | `<t-menu>` | a floating menu of `items`, with submenus, shortcuts, a chosen dot and destructive rows |
 | `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary |
@@ -138,7 +142,7 @@ colour alone.
    shadow root with the shared styles, and `define()` names it. Use only
    tokens for colours, sizes and durations.
 2. Import it in `parts.js` and list the file in
-   `crates/trama/src/server/design.rs`.
+   `crates/trama/src/server/page.rs`.
 3. Show it on the design page, in each of its states.
 4. Look at it in both themes, with the mouse, the keyboard and, where it
    moves, with reduced motion.

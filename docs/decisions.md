@@ -867,6 +867,26 @@ light and a dark theme, and a line that can be touched has 3:1 contrast
 in both. The page at `/design` shows every part in each of its states, so
 a change is checked on the real thing rather than on a picture.
 
+## The page is built from the parts, in layers of modules
+
+The page draws with the design system's parts and adds only layout and the
+few things that live inside them, so it looks like the design page and a
+change to a part reaches it with nothing else to do. Its JavaScript is ES
+modules the browser loads as they are, in four layers that each use only
+those below: helpers that know nothing of Trama, what the page knows and
+works out with no DOM, what it asks the server, and what it draws and
+what the person does. The rules of the patch, such as which jacks can
+meet, stay apart from the drawing, so each file reads on its own and a
+new view uses them without copying them. A store says what changed once
+per turn of the browser, and each view draws again from it with markup
+that is put in only when it changed; that is all a framework would bring
+here, without a build or a download.
+
+The theme follows the system unless the person picks light or dark in the
+settings. The choice is kept by the browser and not in `settings.yaml`:
+it belongs to the screen the page is on, and two browsers on one computer
+can differ.
+
 ## The canvas is part of the project
 
 Where each box sits on the page's canvas is saved in `trama.yaml`, so

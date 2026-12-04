@@ -169,36 +169,50 @@ browser on the same computer. The page is one more client of the server,
 like the commands: what it does, a command can do too, and several pages at
 once see the same project and its changes.
 
+- The side panel lists the kinds of module and the gear: the devices the
+  project uses and those plugged in that it does not. Dragging a row onto
+  the canvas, or clicking it, adds a module from its settings or a preset,
+  or a device. The Sounds view lists the project's samples. At its foot
+  are the main clock, to play and stop it and set its tempo, the warnings,
+  and the sound card.
 - The patch is a canvas: a box for each device and module, a cable for each
   connection, coloured by what it carries: audio, control, notes, clock,
   and the light back to a control, drawn over its press. A grid's box draws
   its pads, coloured by the zone each one goes to. A missing device and its
   cables stand out, and so does a `clock` input with no clock connected.
-- Dragging from what produces to what receives connects them; an input of
-  a module can also learn the next control that moves. Dragging across a
-  grid's pads marks a zone, or one pad. A cable's panel sets its map and
-  curve, and disconnects it; so does Delete, with the cable selected.
-  Dragging the bare background pans the canvas.
-- Many audio cables go in one drag. A folded group of audio ports (`audio
-  out ×16`) is one end: dropped on another folded group it connects them in
-  order; dropped on a channel of the sound card it goes on from there, one
-  channel after another, and comes round to the first after the last, so
-  a sampler's outputs spread over left and right; one cable dropped on a
-  folded group feeds every port of it. Shift+click picks rows, in the
-  order they are clicked, and dragging one of the picked rows makes all
+  The buttons at the bottom hide or show the cables of each kind, and
+  Arrange lays every box out in columns again.
+- Clicking a box, a jack or a cable shows its detail beside the canvas,
+  with what can be done to it: remove a box or replace a missing device,
+  keep a module's settings as a preset, learn the next control that moves into an input, set a
+  cable's map and curve, disconnect it. Delete disconnects the selected
+  cable, and Escape clears the selection.
+- Dragging from what produces to what receives connects them; dragging
+  from an input with one cable moves that cable, or lets it go. Dragging
+  across a grid's pads marks a zone, or one pad. Dragging the bare
+  background pans the canvas.
+- Many audio cables go in one drag. A folded group of audio jacks (`×16`)
+  is one end: dropped on another folded group it connects them in order;
+  dropped on a channel of the sound card it goes on from there, one channel
+  after another, and comes round to the first after the last, so a
+  sampler's outputs spread over left and right; one cable dropped on a
+  folded group feeds every port of it. Shift+click picks jacks, in the
+  order they are clicked, and dragging one of the picked jacks makes all
   their cables the same way; Escape or a click on the background drops
-  the picks. An unfolded group works one row at a time.
-- It adds modules, from their settings or a preset, and the devices plugged
-  in; replaces a missing device with another of its kind; removes them.
-- It plays and stops the main clock, sets its tempo, and saves, opens and
-  closes projects, choosing folders with a browser of this computer's.
+  the picks. A click unfolds a group, which then works one jack at a time,
+  and a button before its jacks folds it back.
+- The project's name, at the top of the panel, opens its menu: save, save
+  as, open and close projects, choosing folders with a browser of this
+  computer's, and autosave.
 - `http://localhost:8726/design` shows Trama's design system: its tokens,
   and each of its parts in every state, in the light and the dark theme.
-- Settings, in the top bar, are what belongs to this computer and not to the
-  project, and are kept for the next time Trama runs on it. The block size
-  of the sound card is chosen there, from 64 to 1024 frames. A new block
-  size opens the project again with the sound card, so the music stops, and
-  the page asks first if that would lose unsaved changes.
+- The settings button, at the foot of the panel, opens what belongs to this
+  computer and not to the project, kept for the next time Trama runs on it.
+  The block size of the sound card is chosen there, from 64 to 1024
+  frames. A new block size opens the project again with the sound card, so
+  the music stops, and the page asks first if that would lose unsaved
+  changes. The theme, the system's, dark or light, is chosen there too, and
+  kept by the browser.
 
 Where each box sits is saved in the project's `trama.yaml`, so moving one is
 a change like any other. A project without places is laid out in columns:
@@ -261,10 +275,10 @@ when it connects by itself. Trama never puts another device in a missing
 one's place: `trama replace` does, with a device of the same kind, and
 saving writes it to `gear.yaml`. A device plugged in that the project does
 not use is listed by `trama devices`, and nothing is connected to it. In
-the web page, "+ Device" lists them with the ports and sound card devices
-of one piece of gear together, such as a card's outputs and inputs; the
-system's own ports (the MIDI loopback, Trama's ports, the sound card's
-default) stay out of the list until "Show all".
+the web page, the panel's Gear lists them with the ports and sound card
+devices of one piece of gear together, such as a card's outputs and
+inputs; the system's own ports (the MIDI loopback, Trama's ports, the
+sound card's default) stay out of the list until "Show all".
 
 A MIDI port has two sides: a synth with keys can be a `midi-controller` on
 the port it sends on and a `midi-synth` on the one it listens to, two

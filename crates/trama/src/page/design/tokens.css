@@ -66,6 +66,16 @@
   --clock: light-dark(#AD3E68, #FE9CBA);
   --lights: light-dark(#977E05, #EED059);
 
+  /* Zones of a grid's pads, told apart by hue at the ports' lightness. */
+  --zone-1: light-dark(#B14D51, #FF9F9F);
+  --zone-2: light-dark(#986600, #EBB25F);
+  --zone-3: light-dark(#687C02, #B4C96D);
+  --zone-4: light-dark(#078661, #69D6AA);
+  --zone-5: light-dark(#088187, #43D5DC);
+  --zone-6: light-dark(#037BAB, #69CAFF);
+  --zone-7: light-dark(#6B64BA, #B6B4FE);
+  --zone-8: light-dark(#9B5295, #E9A1E3);
+
   /* Lights: lit glows, unlit is the empty slot where light can appear. */
   --lit: light-dark(#8B5CD6, #DCC4FF);
   --unlit: light-dark(#DCD5E6, #3A3442);
