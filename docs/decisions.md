@@ -845,6 +845,28 @@ connection in parts as well as its text, what each device offers as its
 adapter knows it, and each kind of module with its settings, their ranges
 and their defaults.
 
+## A design system of tokens and Custom Elements
+
+Trama's design system is one set of tokens (`tokens.css`) and one set of
+parts, each a native Custom Element in its own ES module, served by the
+program under `/design` like the page itself. The browser loads them as
+they are, so there is still nothing to install or build, and `cargo deny`
+stays the only licence check. A framework would help little: dragging boxes and
+drawing cables stay imperative code either way. The parts keep their
+styles in shadow roots, so a page's CSS cannot break them, and they read
+every colour and size from the tokens, so a theme is one set of values.
+Its typefaces, DM Sans, DM Mono and Carlito, are bundled under the SIL
+Open Font License, so the page looks the same on every computer and needs
+nothing from the network.
+
+Their look follows one rule: what is touched is an object, round, raised
+and lit; what is read is drawn, thin lavender lines on squared paper or
+frosted glass. Both share the ink, the lights, the radii and the type, so
+they feel related without looking the same. Every colour is given for a
+light and a dark theme, and a line that can be touched has 3:1 contrast
+in both. The page at `/design` shows every part in each of its states, so
+a change is checked on the real thing rather than on a picture.
+
 ## The canvas is part of the project
 
 Where each box sits on the page's canvas is saved in `trama.yaml`, so

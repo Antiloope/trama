@@ -115,7 +115,8 @@ From fastest to slowest:
    without a clock is a warning, boxes keep their places in the project,
    every kind of module is described with what `POST /api/add` takes,
    folders are listed with the projects among them, and a learn whose
-   client goes stops waiting. The page's JavaScript stays thin, with
+   client goes stops waiting. The design system is served file by file,
+   and only its own files. The page's JavaScript stays thin, with
    nothing to decide, so these tests of the API cover what it relies on;
    no browser runs in CI.
    `crates/trama/tests/examples.rs` opens the examples, checks that they

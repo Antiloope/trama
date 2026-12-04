@@ -12,8 +12,9 @@
 //! is not this server, or whose `Origin` is another site, is refused.
 //!
 //! It also serves the web page, embedded in the program: `/`, `/trama.css`
-//! and `/trama.js`. Their headers keep the page from loading anything from
-//! elsewhere and other sites from framing it.
+//! and `/trama.js`, and the design system under `/design`. Their headers
+//! keep the pages from loading anything from elsewhere and other sites
+//! from framing them.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
@@ -36,7 +37,7 @@ use tokio::task::JoinSet;
 use serde::Serialize;
 
 use super::project::{Refusal, Reply, ToProject};
-use super::{StartError, log};
+use super::{StartError, design, log};
 use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
     CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
@@ -132,6 +133,8 @@ async fn serve(
         .route("/", get(page))
         .route("/trama.css", get(page_css))
         .route("/trama.js", get(page_js))
+        .route("/design", get(design_page))
+        .route("/design/{*file}", get(design_file))
         .route(KINDS_PATH, get(kinds))
         .route(LAYOUT_PATH, post(layout))
         .route(FOLDERS_PATH, get(folders))
@@ -311,7 +314,7 @@ async fn only_this_server(State(api): State<Api>, request: Request, next: Next) 
 
 /// A file of the web page, with headers that let it load only from this
 /// server, talk only to it, and keep other sites from framing it.
-fn asset(port: u16, content_type: &str, body: &'static str) -> Response {
+fn asset(port: u16, content_type: &str, body: &'static [u8]) -> Response {
     // Browsers take no IPv6 address here; 'self' covers a page opened on
     // one.
     let sockets: Vec<String> = ["localhost", "127.0.0.1"]
@@ -339,15 +342,30 @@ fn asset(port: u16, content_type: &str, body: &'static str) -> Response {
 }
 
 async fn page(State(api): State<Api>) -> Response {
-    asset(api.port, "text/html; charset=utf-8", PAGE)
+    asset(api.port, "text/html; charset=utf-8", PAGE.as_bytes())
 }
 
 async fn page_css(State(api): State<Api>) -> Response {
-    asset(api.port, "text/css; charset=utf-8", PAGE_CSS)
+    asset(api.port, "text/css; charset=utf-8", PAGE_CSS.as_bytes())
 }
 
 async fn page_js(State(api): State<Api>) -> Response {
-    asset(api.port, "text/javascript; charset=utf-8", PAGE_JS)
+    asset(
+        api.port,
+        "text/javascript; charset=utf-8",
+        PAGE_JS.as_bytes(),
+    )
+}
+
+async fn design_page(State(api): State<Api>) -> Response {
+    design_file(State(api), Path("index.html".into())).await
+}
+
+async fn design_file(State(api): State<Api>, Path(file): Path<String>) -> Response {
+    match design::file(&file) {
+        Some((kind, body)) => asset(api.port, kind, body),
+        None => error(StatusCode::NOT_FOUND, format!("/design has no {file}")),
+    }
 }
 
 async fn kinds() -> Response {

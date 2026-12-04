@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Trama's design tokens: every colour, size, radius, shadow and duration
+   the parts use. Each colour is light-dark(light, dark), so an element
+   follows the system's theme, and data-theme="light" or "dark" on any
+   element fixes the theme of everything inside it. Parts read these and
+   write no colour or size of their own. */
+
+/* The typefaces, bundled under the SIL Open Font License (fonts/OFL-*.txt).
+   DM Sans and DM Mono hold Latin only; Carlito is whole, as its licence
+   reserves its name for copies that are not changed. */
+@font-face {
+  font-family: "DM Sans";
+  src: url("fonts/dm-sans.woff2") format("woff2");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/dm-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Mono";
+  src: url("fonts/dm-mono-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Carlito;
+  src: url("fonts/carlito.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root { color-scheme: light dark; }
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+:root {
+  /* Surfaces and ink, tinted by the seed hue (304°). */
+  --bg: light-dark(#F8F5FB, #100E14);
+  --surface: light-dark(#FFFFFF, #1B1820);
+  --raised: light-dark(#EEE8F5, #27232D);
+  --highest: light-dark(#E3DCEC, #332E3A);
+  --line: light-dark(#D4CEDD, #403A48);
+  --ink: light-dark(#1A1620, #E9E6EF);
+  --mute: light-dark(#5C5466, #B2AABE);
+  --accent: light-dark(#715296, #D3B2FE);
+  --on-accent: light-dark(#FFFFFF, #2D1E3E);
+  --soft: light-dark(#E8DAFD, #3F3051);
+  --on-soft: light-dark(#36244A, #E8DAFD);
+  --error: light-dark(#9E1618, #F45249);
+  --error-line: light-dark(rgba(158, 22, 24, 0.55), rgba(244, 82, 73, 0.6));
+  --error-fill: light-dark(rgba(158, 22, 24, 0.06), rgba(244, 82, 73, 0.1));
+
+  /* One colour per kind of port, all at the same lightness. */
+  --audio: light-dark(#B05A02, #FEA668);
+  --control: light-dark(#226BC0, #91C1FF);
+  --notes: light-dark(#1F812D, #86D489);
+  --clock: light-dark(#AD3E68, #FE9CBA);
+  --lights: light-dark(#977E05, #EED059);
+
+  /* Lights: lit glows, unlit is the empty slot where light can appear. */
+  --lit: light-dark(#8B5CD6, #DCC4FF);
+  --unlit: light-dark(#DCD5E6, #3A3442);
+
+  /* The plan: what is read is drawn in lavender ink on squared paper. */
+  --paper: light-dark(#F1EDF6, #131017);
+  --dots: light-dark(rgba(113, 82, 150, 0.2), rgba(211, 178, 254, 0.12));
+  --grid: light-dark(rgba(113, 82, 150, 0.06), rgba(211, 178, 254, 0.045));
+  --plan-line: light-dark(rgba(113, 82, 150, 0.39), rgba(211, 178, 254, 0.3));
+  /* Lines that can be touched are solid, for 3:1 against what is behind. */
+  --plan-edge: light-dark(#8F7AAE, #6E5D86);
+  --plan-label: light-dark(#6A5585, #B9A6D6);
+  --plan-fill: light-dark(rgba(113, 82, 150, 0.14), rgba(211, 178, 254, 0.16));
+  --plan-hover: light-dark(rgba(113, 82, 150, 0.07), rgba(211, 178, 254, 0.08));
+  --frost: light-dark(rgba(255, 255, 255, 0.84), rgba(22, 19, 27, 0.88));
+  --frost-blur: 12px;
+  --scrim: light-dark(rgba(40, 30, 60, 0.2), rgba(8, 7, 10, 0.55));
+
+  /* Objects: what is touched is raised and lit from above. */
+  --object: linear-gradient(light-dark(#FFFFFF, #36313D), light-dark(#F1ECF6, #2A2530));
+  --object-shadow:
+    inset 0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.1)),
+    0 1px 0 light-dark(rgba(50, 30, 80, 0.16), rgba(0, 0, 0, 0.8)),
+    0 4px 8px -3px light-dark(rgba(50, 30, 80, 0.28), rgba(0, 0, 0, 0.7));
+  --object-on: linear-gradient(light-dark(#FFFFFF, #3A3441), light-dark(#F6F2FA, #2C2733));
+  --object-on-shadow:
+    inset 0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.12)),
+    0 1px 0 light-dark(rgba(50, 30, 80, 0.16), rgba(0, 0, 0, 0.8)),
+    0 6px 10px -4px light-dark(rgba(50, 30, 80, 0.34), rgba(0, 0, 0, 0.8));
+  --object-pressed: linear-gradient(light-dark(#ECE6F2, #2A2530), light-dark(#F1ECF6, #2E2934));
+  --object-pressed-shadow:
+    inset 0 1px 3px light-dark(rgba(50, 30, 80, 0.22), rgba(0, 0, 0, 0.6)),
+    0 1px 0 light-dark(rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.04));
+  --primary-shadow:
+    0 1px 0 light-dark(rgba(50, 30, 80, 0.3), rgba(0, 0, 0, 0.6)),
+    0 0 13px light-dark(rgba(113, 82, 150, 0.4), rgba(211, 178, 254, 0.4));
+  --well: light-dark(#EAE4F1, #141118);
+  --well-shadow:
+    inset 0 2px 5px light-dark(rgba(50, 30, 80, 0.16), rgba(0, 0, 0, 0.75)),
+    0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.05));
+  --hole: light-dark(#2A2433, #060508);
+  --sheath: light-dark(#4A4256, #08070A);
+  --plug: light-dark(#5C5368, #3A3442);
+
+  /* Depth: a box at rest, a box held or chosen, what floats over all. */
+  --box: linear-gradient(light-dark(#FFFFFF, #2A2530), light-dark(#F4F0F8, #201C26));
+  --box-shadow:
+    inset 0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.08)),
+    0 1px 0 light-dark(rgba(50, 30, 80, 0.14), rgba(0, 0, 0, 0.8)),
+    0 10px 20px -7px light-dark(rgba(50, 30, 80, 0.3), rgba(0, 0, 0, 0.7));
+  --box-up-shadow:
+    inset 0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.1)),
+    0 1px 0 light-dark(rgba(50, 30, 80, 0.14), rgba(0, 0, 0, 0.8)),
+    0 18px 30px -8px light-dark(rgba(50, 30, 80, 0.36), rgba(0, 0, 0, 0.8));
+  --float-shadow: 0 24px 40px -13px light-dark(rgba(50, 30, 80, 0.3), rgba(0, 0, 0, 0.85));
+
+  /* Keyboard focus: a halo stuck to the edge, with no gap. */
+  --focus-ring: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+
+  /* Type. Carlito names objects, DM Sans names drawn things, DM Mono is
+     for values and labels. */
+  --font-name: Carlito, "DM Sans", sans-serif;
+  --font-ui: "DM Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+  --text-title: 24px;
+  --text-panel: 18px;
+  --text-heading: 15px;
+  --text-body: 13px;
+  --text-small: 12px;
+  --text-label: 11px;
+  --text-caps: 10.5px;
+  --text-box-name: 30px;
+
+  /* Space, in steps of 4 px. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Sizes. Anything pressed or dragged grows to 44 px on a touch screen. */
+  --row: 28px;
+  --button: 28px;
+  --button-large: 34px;
+  --panel-width: 280px;
+  --plan-grid: 12px;
+
+  /* Radii: an inner part is rounded less than the part around it. */
+  --radius-box: 20px;
+  --radius-menu: 16px;
+  --radius-well: 14px;
+  --radius-item: 10px;
+  --radius-key: 8px;
+  --radius-round: 999px;
+
+  /* Motion. */
+  --quick: 120ms;
+  --draw: 220ms;
+  --reveal: 260ms;
+  --theme-change: 200ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --row: 44px;
+    --button: 44px;
+    --button-large: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --quick: 0ms;
+    --draw: 0ms;
+    --reveal: 0ms;
+    --theme-change: 0ms;
+  }
+}

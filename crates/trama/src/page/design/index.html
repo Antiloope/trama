@@ -1,0 +1,441 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trama · design system</title>
+<link rel="stylesheet" href="/design/tokens.css">
+<link rel="stylesheet" href="/design/design.css">
+<script type="module" src="/design/design.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <span class="logo">trama</span>
+  <span class="what">design system</span>
+  <t-choices id="theme" look="drawn" value="system" aria-label="Theme">
+    <option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option>
+  </t-choices>
+  <nav aria-label="Sections">
+    <a href="#tokens">Tokens</a><a href="#icons">Icons</a><a href="#lights">Lights</a><a href="#buttons">Buttons</a>
+    <a href="#choices">Choices</a><a href="#fields">Fields</a><a href="#controls">Controls</a><a href="#lists">Lists</a>
+    <a href="#boxes">Boxes</a><a href="#detail">Detail</a><a href="#menus">Menus</a><a href="#dialogs">Dialogs</a><a href="#messages">Messages</a>
+  </nav>
+</header>
+
+<main>
+
+<section id="tokens">
+  <h2>Tokens</h2>
+  <p>Every colour, size, radius, shadow and duration is a variable in <code>/design/tokens.css</code>, in both themes. The theme above sets <code>data-theme</code> on the page; without it, the system's theme is used.</p>
+  <h3>Colours</h3>
+  <div class="swatches" id="swatches"></div>
+  <h3>Type</h3>
+  <div class="type-scale">
+    <div><code>name · Carlito 30</code><span style="font-family: var(--font-name); font-size: var(--text-box-name); line-height: 1">bass</span></div>
+    <div><code>title · 24 / 600</code><span style="font-size: var(--text-title); font-weight: 600">Save night-set first?</span></div>
+    <div><code>panel · 18 / 600</code><span style="font-size: var(--text-panel); font-weight: 600">Modules</span></div>
+    <div><code>heading · 15 / 600</code><span style="font-size: var(--text-heading); font-weight: 600">Sound</span></div>
+    <div><code>body · 13</code><span>Drag something from the list, or press ⌘K.</span></div>
+    <div><code>value · DM Mono 12</code><span style="font-family: var(--font-mono); font-size: var(--text-small); font-variant-numeric: tabular-nums">1.45 kHz · −2.4 dB · L 30</span></div>
+    <div><code>label · 11 / 500</code><span style="font-size: var(--text-label); font-weight: 500; color: var(--mute)">cutoff</span></div>
+    <div><code>caps · DM Mono 10.5</code><span style="font-family: var(--font-mono); font-size: var(--text-caps); letter-spacing: 0.1em; text-transform: uppercase; color: var(--plan-label)">Main clock</span></div>
+  </div>
+  <h3>Radii</h3>
+  <div class="radii">
+    <figure class="spec"><i style="border-radius: var(--radius-box)"></i><figcaption>box, frame · 20</figcaption></figure>
+    <figure class="spec"><i style="border-radius: var(--radius-menu)"></i><figcaption>menu · 16</figcaption></figure>
+    <figure class="spec"><i style="border-radius: var(--radius-well)"></i><figcaption>well · 14</figcaption></figure>
+    <figure class="spec"><i style="border-radius: var(--radius-item)"></i><figcaption>menu item · 10</figcaption></figure>
+    <figure class="spec"><i style="border-radius: var(--radius-key)"></i><figcaption>row, key · 8</figcaption></figure>
+    <figure class="spec"><i style="border-radius: var(--radius-round); width: 96px; height: 28px"></i><figcaption>button, field · round</figcaption></figure>
+  </div>
+  <h3>Depth</h3>
+  <div class="floor depth">
+    <figure class="spec"><i style="background: var(--box); box-shadow: var(--box-shadow)"></i><figcaption>a box at rest</figcaption></figure>
+    <figure class="spec"><i style="background: var(--box); box-shadow: var(--box-up-shadow); transform: translateY(-4px)"></i><figcaption>held or chosen</figcaption></figure>
+    <figure class="spec"><i style="background: var(--frost); box-shadow: inset 0 0 0 1px var(--plan-edge), var(--float-shadow)"></i><figcaption>floating over all</figcaption></figure>
+    <figure class="spec"><span class="well-sample"></span><figcaption>a sunk well</figcaption></figure>
+  </div>
+  <h3>Space, sizes and motion</h3>
+  <table class="plain">
+    <tr><td>--space-1 … 6</td><td>4, 8, 12, 16, 24, 32 px</td></tr>
+    <tr><td>--row, --button</td><td>28 px; --button-large 34 px; all 44 px on a touch screen</td></tr>
+    <tr><td>--panel-width</td><td>280 px, on a 12 px grid (--plan-grid)</td></tr>
+    <tr><td>--quick</td><td>120 ms: hover, press, tooltips</td></tr>
+    <tr><td>--draw</td><td>220 ms: a line that draws</td></tr>
+    <tr><td>--reveal</td><td>260 ms: a sheet that reveals</td></tr>
+    <tr><td>--theme-change</td><td>200 ms. With reduced motion, all of these are 0 and nothing pulses.</td></tr>
+  </table>
+</section>
+
+<section id="icons">
+  <h2>Icons</h2>
+  <p>Drawn in ink on a 16 px square, with 1.5 px lines and round ends. The error icon is the one filled exception. <code>&lt;t-icon name="settings"&gt;</code></p>
+  <div class="icons" id="icons-grid"></div>
+</section>
+
+<section id="lights">
+  <h2>Lights</h2>
+  <p>What is live glows, a fixed value is filled ink, off is an outline, and missing is red. <code>&lt;t-light state colour pulse&gt;</code></p>
+  <div class="specs">
+    <figure class="spec centre"><t-light state="live"></t-light><figcaption>live</figcaption></figure>
+    <figure class="spec centre"><t-light state="fixed"></t-light><figcaption>fixed</figcaption></figure>
+    <figure class="spec centre"><t-light state="off"></t-light><figcaption>off</figcaption></figure>
+    <figure class="spec centre"><t-light state="missing"></t-light><figcaption>missing</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="record" pulse></t-light><figcaption>recording</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="audio"></t-light><figcaption>audio</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="control"></t-light><figcaption>control</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="notes"></t-light><figcaption>notes</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="clock"></t-light><figcaption>clock</figcaption></figure>
+    <figure class="spec centre"><t-light state="live" colour="lights"></t-light><figcaption>lights</figcaption></figure>
+  </div>
+</section>
+
+<section id="buttons">
+  <h2>Buttons</h2>
+  <p>Objects are raised and sink when pressed; when on, they rise over their light. Drawn buttons are a line of ink that fills when on. Hover and press them.</p>
+  <h3>Objects · <code>&lt;t-button&gt;</code></h3>
+  <div class="specs">
+    <figure class="spec"><t-button icon="play">Play</t-button><figcaption>at rest</figcaption></figure>
+    <figure class="spec"><t-button toggle>Loop</t-button><figcaption>toggle, off</figcaption></figure>
+    <figure class="spec"><t-button toggle on>Loop</t-button><figcaption>toggle, on</figcaption></figure>
+    <figure class="spec"><t-button toggle on light="record" icon="record">Rec</t-button><figcaption>record, on</figcaption></figure>
+    <figure class="spec"><t-button momentary>Tap</t-button><figcaption>momentary: lit while held</figcaption></figure>
+    <figure class="spec"><t-button size="large" icon="play" label="Play"></t-button><figcaption>large, icon only</figcaption></figure>
+    <figure class="spec"><t-button disabled>Play</t-button><figcaption>disabled</figcaption></figure>
+  </div>
+  <h3>The one primary action · <code>look="primary"</code></h3>
+  <div class="specs">
+    <figure class="spec"><t-button look="primary">Save and open</t-button><figcaption>primary</figcaption></figure>
+    <figure class="spec"><t-button look="primary" size="large">Connect the main clock</t-button><figcaption>large</figcaption></figure>
+    <figure class="spec"><t-button look="primary" disabled>Save</t-button><figcaption>disabled</figcaption></figure>
+  </div>
+  <h3>Drawn · <code>look="drawn"</code></h3>
+  <div class="specs">
+    <figure class="spec"><t-button look="drawn">Preset</t-button><figcaption>at rest</figcaption></figure>
+    <figure class="spec"><t-button look="drawn" toggle on>Solo</t-button><figcaption>on</figcaption></figure>
+    <figure class="spec"><t-button look="drawn" danger>Remove</t-button><figcaption>destructive</figcaption></figure>
+    <figure class="spec"><t-button look="drawn" icon="settings" label="Settings"></t-button><figcaption>icon only</figcaption></figure>
+    <figure class="spec"><t-button look="drawn" size="large">Try now</t-button><figcaption>large</figcaption></figure>
+    <figure class="spec"><t-button look="drawn" disabled>Duplicate</t-button><figcaption>disabled</figcaption></figure>
+  </div>
+</section>
+
+<section id="choices">
+  <h2>Choices</h2>
+  <p>One choice among a few. The chosen key rises over its light; on a drawn strip the chosen part fills. Arrows move the choice. <code>&lt;t-choices&gt;&lt;option&gt;</code></p>
+  <div class="specs">
+    <figure class="spec">
+      <t-choices label="View" value="modules"><option value="modules">Modules</option><option value="takes">Takes</option><option value="sounds">Sounds</option><option value="projects">Projects</option></t-choices>
+      <figcaption>keys in a drawn frame</figcaption>
+    </figure>
+    <figure class="spec">
+      <t-choices value="saw" aria-label="Wave"><option value="sine">Sine</option><option value="saw">Saw</option><option value="square">Square</option><option value="noise">Noise</option></t-choices>
+      <figcaption>keys</figcaption>
+    </figure>
+    <figure class="spec">
+      <t-choices value="notes" aria-label="Show cables"><option value="audio" data-light="audio">Audio</option><option value="control" data-light="control">Control</option><option value="notes" data-light="notes">Notes</option><option value="clock" data-light="clock">Clock</option><option value="lights" data-light="lights">Lights</option></t-choices>
+      <figcaption>lights in the colour of each kind</figcaption>
+    </figure>
+    <figure class="spec">
+      <t-choices look="drawn" value="48" aria-label="Sample rate"><option value="44.1">44.1</option><option value="48">48</option><option value="96">96</option></t-choices>
+      <figcaption>drawn strip</figcaption>
+    </figure>
+    <figure class="spec">
+      <t-choices look="drawn" value="all" aria-label="Results"><option value="all" data-count="24">All</option><option value="modules" data-count="9">Modules</option><option value="gear" data-count="4">Gear</option><option value="presets" data-count="11">Presets</option></t-choices>
+      <figcaption>with counts</figcaption>
+    </figure>
+    <figure class="spec">
+      <t-choices disabled value="saw" aria-label="Wave"><option value="sine">Sine</option><option value="saw">Saw</option></t-choices>
+      <figcaption>disabled</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="fields">
+  <h2>Fields</h2>
+  <p>Text fields and selects are drawn and fully round; a number field is a sunk well with its unit, which can be dragged sideways.</p>
+  <div class="specs">
+    <figure class="spec"><t-field placeholder="Find anything" icon="search" keys="mod+k" readonly label="Find"></t-field><figcaption>opens the finder</figcaption></figure>
+    <figure class="spec"><t-field value="night-set" label="Name"></t-field><figcaption>text</figcaption></figure>
+    <figure class="spec"><t-field value="night/set" invalid label="Name"></t-field><figcaption>invalid</figcaption></figure>
+    <figure class="spec"><t-field placeholder="Name" disabled label="Name"></t-field><figcaption>disabled</figcaption></figure>
+    <figure class="spec">
+      <t-select value="system" label="Sound card"><option value="system">System default</option><option value="usb">USB audio 2</option><option value="hdmi">HDMI</option></t-select>
+      <figcaption>select</figcaption>
+    </figure>
+    <figure class="spec"><t-number value="120" min="20" max="300" step="1" unit="BPM" label="Tempo"></t-number><figcaption>number</figcaption></figure>
+    <figure class="spec"><t-number value="54" min="50" max="75" step="1" unit="%" label="Swing"></t-number><figcaption>number</figcaption></figure>
+    <figure class="spec"><t-number value="0.5" min="0" max="2" step="0.1" unit="s" disabled label="Glide"></t-number><figcaption>disabled</figcaption></figure>
+  </div>
+  <h3>Shortcuts · <code>&lt;t-keycap keys="mod+k"&gt;</code></h3>
+  <div class="specs">
+    <figure class="spec"><t-keycap keys="mod+k"></t-keycap><figcaption>mod+k</figcaption></figure>
+    <figure class="spec"><t-keycap keys="mod+s"></t-keycap><figcaption>mod+s</figcaption></figure>
+    <figure class="spec"><t-keycap keys="mod+shift+s"></t-keycap><figcaption>mod+shift+s</figcaption></figure>
+    <figure class="spec"><t-keycap keys="mod+enter"></t-keycap><figcaption>mod+enter</figcaption></figure>
+    <figure class="spec"><t-keycap keys="tab"></t-keycap><figcaption>tab</figcaption></figure>
+    <figure class="spec"><t-keycap keys="esc"></t-keycap><figcaption>esc</figcaption></figure>
+  </div>
+</section>
+
+<section id="controls">
+  <h2>Controls that set a value</h2>
+  <p>Drag up or down (Shift for finer), use the wheel or the keyboard, double click for the default. While a hand holds one, the hand wins over a cable.</p>
+  <h3>Knobs · <code>&lt;t-knob&gt;</code></h3>
+  <div class="specs">
+    <figure class="spec centre"><t-knob label="level" min="0" max="100" value="40" default="80" unit="%"></t-knob><figcaption>from the start</figcaption></figure>
+    <figure class="spec centre"><t-knob label="cutoff" min="20" max="20000" value="1450" default="20000" unit="Hz" curve="exponential"></t-knob><figcaption>on a curve</figcaption></figure>
+    <figure class="spec centre"><t-knob label="pan" min="-100" max="100" value="-30" default="0" unit="pan"></t-knob><figcaption>from the centre</figcaption></figure>
+    <figure class="spec centre"><t-knob label="gain" min="-24" max="24" value="-2.4" default="0" unit="dB"></t-knob><figcaption>in dB</figcaption></figure>
+    <figure class="spec centre"><t-knob label="resonance" min="0" max="100" value="62" unit="%" source="keys/knob-1" kind="control"></t-knob><figcaption>moved by a cable</figcaption></figure>
+    <figure class="spec centre"><t-knob label="drive" min="0" max="100" value="30" unit="%" disabled></t-knob><figcaption>disabled</figcaption></figure>
+  </div>
+  <h3>Faders · <code>&lt;t-fader&gt;</code></h3>
+  <div class="specs">
+    <figure class="spec centre"><t-fader label="level" min="-60" max="6" value="0" default="0" unit="dB"></t-fader><figcaption>0 dB at 85 %</figcaption></figure>
+    <figure class="spec centre"><t-fader label="send" min="-60" max="6" value="-12" default="-60" unit="dB"></t-fader><figcaption>at −12 dB</figcaption></figure>
+    <figure class="spec centre"><t-fader label="mix" min="0" max="100" value="70" unit="%" source="pads/fader-2" kind="control"></t-fader><figcaption>moved by a cable</figcaption></figure>
+    <figure class="spec centre"><t-fader label="level" min="-60" max="6" value="-6" unit="dB" disabled></t-fader><figcaption>disabled</figcaption></figure>
+  </div>
+  <h3>A button that presses, a toggle, a number</h3>
+  <div class="specs">
+    <figure class="spec"><t-button momentary>Tap</t-button><figcaption>Tap</figcaption></figure>
+    <figure class="spec"><t-button toggle on>Loop</t-button><figcaption>Loop</figcaption></figure>
+    <figure class="spec"><t-number value="120" min="20" max="300" unit="BPM" label="Tempo"></t-number><figcaption>tempo</figcaption></figure>
+  </div>
+</section>
+
+<section id="lists">
+  <h2>The panel, lists and frames</h2>
+  <p>The side panel is drawn on squared paper with a ruler at its right edge. Rows are drawn until touched; section titles and frames are drawn too. <code>&lt;t-panel&gt; &lt;t-section&gt; &lt;t-row&gt; &lt;t-frame&gt;</code></p>
+  <div class="panel-stage">
+    <t-panel>
+      <button slot="head" class="project" type="button">
+        <span class="logo">trama</span>
+        <span class="name">night-set<span class="state"><t-light state="fixed"></t-light>unsaved</span></span>
+      </button>
+      <t-choices slot="head" label="View" value="modules"><option value="modules">Modules</option><option value="takes">Takes</option><option value="sounds">Sounds</option><option value="projects">Projects</option></t-choices>
+      <t-field slot="head" placeholder="Find anything" icon="search" keys="mod+k" readonly label="Find"></t-field>
+
+      <t-section>Modules</t-section>
+      <t-row jacks="in:notes in:control out:audio" count="2">synth</t-row>
+      <t-row jacks="in:clock out:notes" count="1">step sequencer</t-row>
+      <t-row jacks="in:notes out:audio">sampler</t-row>
+      <t-row jacks="in:audio in:audio out:audio" count="1" selected>mixer</t-row>
+      <t-row jacks="in:audio out:audio">looper</t-row>
+      <t-section>Gear</t-section>
+      <t-row jacks="out:notes out:control in:lights" state="new">pads</t-row>
+      <t-row jacks="out:notes" state="placed">keys</t-row>
+      <t-row jacks="out:control" state="missing">pedal</t-row>
+
+      <t-frame slot="foot" label="Main clock">
+        <div class="clock-row">
+          <t-button icon="play" label="Play"></t-button>
+          <t-button icon="record" light="record" toggle label="Record"></t-button>
+          <t-number value="120" min="20" max="300" unit="BPM" label="Tempo"></t-number>
+        </div>
+        <div class="steps" id="steps"></div>
+      </t-frame>
+      <div slot="foot" class="foot-row">
+        <t-tooltip text="Settings" keys="mod+,"><t-button look="drawn" icon="settings" label="Settings"></t-button></t-tooltip>
+        <t-tooltip text="You"><t-button look="drawn" icon="person" label="You"></t-button></t-tooltip>
+        <span class="sound"><t-light state="live"></t-light>48 kHz · 128</span>
+      </div>
+    </t-panel>
+  </div>
+</section>
+
+<section id="boxes">
+  <h2>Boxes, jacks and cables</h2>
+  <p>A box is the front of a piece of equipment: its name in Carlito, what it does in the middle, and a sunk strip of jacks, inputs on the left and outputs on the right. Cables hang between them. Click a box's name to select it. <code>&lt;t-box&gt; &lt;t-jack&gt; &lt;t-cables&gt;</code></p>
+  <div class="floor patch" id="patch">
+    <t-box name="keys" kind="MIDI controller" device style="left: 32px; top: 40px">
+      <span class="tempo">C3 · 64</span>
+      <t-jack slot="jacks" dir="in" kind="lights" name="lights" connected id="j-keys-lights"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="notes" name="notes" connected id="j-keys-notes"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="control" name="knob-1" connected id="j-keys-knob"></t-jack>
+    </t-box>
+    <t-box name="clock" kind="main clock" style="left: 40px; top: 300px">
+      <span class="tempo"><t-light state="live" colour="clock"></t-light>120 BPM</span>
+      <t-jack slot="jacks" dir="out" kind="clock" name="clock" connected id="j-clock-out"></t-jack>
+    </t-box>
+    <t-box name="seq" kind="step sequencer" selected style="left: 300px; top: 210px">
+      <span class="box-steps"><span class="on"></span><span></span><span class="playing"></span><span></span><span class="on"></span><span class="on"></span><span></span><span></span></span>
+      <t-jack slot="jacks" dir="in" kind="clock" name="clock" connected id="j-seq-clock"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="notes" name="notes" connected id="j-seq-notes"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="lights" name="lights" connected id="j-seq-lights"></t-jack>
+    </t-box>
+    <t-box name="bass" kind="synth" style="left: 560px; top: 30px">
+      <span class="box-knobs"><t-knob label="cutoff" min="20" max="20000" value="900" unit="Hz" curve="exponential"></t-knob><t-knob label="res" min="0" max="100" value="62" unit="%" source="keys/knob-1" kind="control"></t-knob></span>
+      <t-jack slot="jacks" dir="in" kind="notes" name="notes" connected id="j-bass-notes"></t-jack>
+      <t-jack slot="jacks" dir="in" kind="control" name="res" connected id="j-bass-res"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="audio" name="out" connected id="j-bass-out"></t-jack>
+    </t-box>
+    <t-box name="mix" kind="mixer" style="left: 860px; top: 120px">
+      <span class="meters"><span style="height: 70%"></span><span style="height: 40%"></span><span style="height: 85%"></span></span>
+      <t-jack slot="jacks" dir="in" kind="audio" name="1" connected id="j-mix-1"></t-jack>
+      <t-jack slot="jacks" dir="in" kind="audio" name="2"></t-jack>
+      <t-jack slot="jacks" dir="in" kind="control" name="level" connected id="j-mix-level"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="audio" name="out"></t-jack>
+    </t-box>
+    <t-box name="pedal" kind="MIDI controller" device missing style="left: 620px; top: 330px">
+      <t-jack slot="jacks" dir="out" kind="control" name="press" connected id="j-pedal"></t-jack>
+    </t-box>
+    <t-cables id="cables"></t-cables>
+  </div>
+  <h3>Jacks · <code>&lt;t-jack&gt;</code></h3>
+  <div class="specs">
+    <figure class="spec centre"><t-jack kind="audio" name="in"></t-jack><figcaption>empty</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="audio" name="in" connected></t-jack><figcaption>with a cable</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="notes" name="notes" target></t-jack><figcaption>can take the cable</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="clock" name="clock" dim></t-jack><figcaption>cannot</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="control" name="cv"></t-jack><figcaption>control</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="lights" name="lights"></t-jack><figcaption>lights</figcaption></figure>
+  </div>
+</section>
+
+<section id="detail">
+  <h2>The detail of a selected box</h2>
+  <p>A line leaves the top of the box, turns, and reaches a drawn sheet at the top of the view, where nothing covers it. A problem rises the same way, in red, with its fix. <code>&lt;t-sheet&gt; &lt;t-ladder&gt;</code></p>
+  <div class="specs"><t-button look="drawn" id="replay" icon="undo">Play it again</t-button></div>
+  <div class="floor detail" id="detail-floor">
+    <t-sheet id="bass-sheet" heading="bass" kind="synth · playing" style="left: 40px; top: 24px; --sheet-width: 420px">
+      <div class="columns">
+        <div>
+          <h4>Jacks</h4>
+          <div class="pairs">
+            <span>notes</span><span class="to">← seq.notes</span>
+            <span>res</span><span class="to">← keys/knob-1</span>
+            <span>out</span><span class="to">→ mix.1</span>
+          </div>
+        </div>
+        <div>
+          <h4>Values</h4>
+          <div class="values">
+            <span>cutoff</span><t-ladder value="0.55"></t-ladder><span class="v">900 Hz</span>
+            <span>res</span><t-ladder value="0.62" live></t-ladder><span class="v">62 %</span>
+            <span>level</span><t-ladder value="0.8"></t-ladder><span class="v">−3.0 dB</span>
+          </div>
+        </div>
+      </div>
+      <t-button slot="actions" look="drawn">Preset</t-button>
+      <t-button slot="actions" look="drawn">Duplicate</t-button>
+      <t-button slot="actions" look="drawn" danger>Remove</t-button>
+    </t-sheet>
+    <t-box id="bass-box" name="bass" kind="synth" selected style="left: 150px; top: 340px">
+      <span class="tempo">saw · 900 Hz</span>
+      <t-jack slot="jacks" dir="in" kind="notes" name="notes" connected></t-jack>
+      <t-jack slot="jacks" dir="in" kind="control" name="res" connected></t-jack>
+      <t-jack slot="jacks" dir="out" kind="audio" name="out" connected></t-jack>
+    </t-box>
+    <t-sheet id="seq-sheet" problem heading="seq has no clock" style="left: 640px; top: 24px; --sheet-width: 360px">
+      <span style="font-size: var(--text-small); color: var(--mute)">Without a clock its steps do not move.</span>
+      <t-button slot="actions" look="primary">Connect the main clock</t-button>
+      <t-button slot="actions" look="drawn">Another…</t-button>
+    </t-sheet>
+    <t-box id="seq-box" name="seq" kind="step sequencer" light="missing" selected style="left: 740px; top: 330px">
+      <span class="box-steps"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></span>
+      <t-jack slot="jacks" dir="in" kind="clock" name="clock"></t-jack>
+      <t-jack slot="jacks" dir="out" kind="notes" name="notes"></t-jack>
+    </t-box>
+  </div>
+</section>
+
+<section id="menus">
+  <h2>Menus</h2>
+  <p>A drawn sheet that floats. Rows rise when touched; the chosen one has a dot of ink; what removes goes last, in red. ↑ ↓ move, → opens a submenu, ↵ chooses, esc closes. <code>&lt;t-menu&gt;</code></p>
+  <div class="specs"><t-button look="drawn" id="open-menu" icon="open">Open the project menu</t-button></div>
+  <div class="menus">
+    <figure class="spec"><t-menu inline id="menu-project"></t-menu><figcaption>the project</figcaption></figure>
+    <figure class="spec"><t-menu inline id="menu-box"></t-menu><figcaption>a box, on right click</figcaption></figure>
+    <figure class="spec"><t-menu inline id="menu-card"></t-menu><figcaption>a choice, with its dot</figcaption></figure>
+  </div>
+</section>
+
+<section id="dialogs">
+  <h2>Dialogs</h2>
+  <p>A drawn sheet over a floor that darkens. The title asks, one line explains, and one primary action sits at the right. Esc cancels and ↵ presses the primary action. <code>&lt;t-dialog&gt;</code></p>
+  <div class="specs">
+    <t-button look="drawn" data-open="dialog-save">Open “Save first?”</t-button>
+    <t-button look="drawn" data-open="dialog-open">Open “Open a project”</t-button>
+    <t-button look="drawn" data-open="dialog-sound">Open “Sound”</t-button>
+  </div>
+  <div class="dialogs" id="dialogs">
+    <t-dialog inline id="dialog-save" heading="Save night-set first?">
+      <span slot="lead">Opening sunday-loops closes this project. It has three changes since it was saved:</span>
+      <ul class="changes"><li>added bass</li><li>moved seq</li><li>tempo 118 → 120 BPM</li></ul>
+      <t-button slot="actions" look="drawn" danger>Don't save</t-button>
+      <t-button slot="actions" look="drawn" data-close>Cancel</t-button>
+      <t-button slot="actions" look="primary" data-close>Save and open</t-button>
+    </t-dialog>
+    <t-dialog inline id="dialog-open" heading="Open a project">
+      <div class="path"><t-button look="drawn" icon="folder">home</t-button><t-button look="drawn">music</t-button><t-button look="drawn" toggle on>trama</t-button></div>
+      <div class="files list-stage">
+        <t-row>live sets</t-row>
+        <t-row count="2 days ago" selected>sunday-loops</t-row>
+        <t-row count="1 week ago">live-01</t-row>
+        <t-row count="3 weeks ago">sketch</t-row>
+      </div>
+      <t-button slot="actions" look="drawn" data-close>Cancel</t-button>
+      <t-button slot="actions" look="primary" data-close>Open</t-button>
+    </t-dialog>
+    <t-dialog inline id="dialog-sound" heading="Sound">
+      <span slot="lead">Kept on this computer, for every project.</span>
+      <label class="setting"><span>Sound card</span>
+        <t-select value="system" label="Sound card"><option value="system">System default</option><option value="usb">USB audio 2</option><option value="hdmi">HDMI</option></t-select>
+      </label>
+      <div class="setting"><span>Sample rate · kHz</span>
+        <t-choices look="drawn" value="48" id="rate" aria-label="Sample rate"><option value="44.1">44.1</option><option value="48">48</option><option value="96">96</option></t-choices>
+      </div>
+      <div class="setting"><span>Block · frames</span>
+        <t-choices look="drawn" value="128" id="block" aria-label="Block"><option value="64">64</option><option value="128">128</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option></t-choices>
+      </div>
+      <div class="setting"><span>Page</span>
+        <t-choices look="drawn" value="system" id="page-theme" aria-label="Page theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></t-choices>
+      </div>
+      <div class="latency"><b id="latency">2.7</b>ms each way</div>
+      <t-button slot="actions" look="drawn" data-close>Cancel</t-button>
+      <t-button slot="actions" look="primary" data-close>Apply</t-button>
+    </t-dialog>
+  </div>
+</section>
+
+<section id="messages">
+  <h2>Messages</h2>
+  <p>Short messages float at the bottom centre, one at a time, for 4 s, or 8 s with an action; live ones stay. A problem always shows the error icon and text. <code>&lt;t-message&gt;</code>, <code>say()</code>, <code>&lt;t-banner&gt;</code>, <code>&lt;t-empty&gt;</code>, <code>&lt;t-tooltip&gt;</code></p>
+  <div class="specs">
+    <t-button look="drawn" id="say-info">Say “Saved”</t-button>
+    <t-button look="drawn" id="say-undo">Say with Undo</t-button>
+    <t-button look="drawn" id="say-live">Start recording</t-button>
+    <t-button look="drawn" id="say-problem">Say a problem</t-button>
+  </div>
+  <div class="floor messages">
+    <t-message>Saved night-set</t-message>
+    <t-message>Removed bass<t-button slot="end" look="drawn">Undo</t-button></t-message>
+    <t-message kind="live">Recording to takes<span slot="end" class="time">00:42</span><t-button slot="end" look="drawn">Stop</t-button></t-message>
+    <t-message kind="problem">Could not open sunday-loops: the file is damaged.<t-button slot="end" look="drawn">Details</t-button></t-message>
+  </div>
+  <h3>The whole page</h3>
+  <div class="floor banner-stage">
+    <div class="dimmed"><t-box name="bass" kind="synth" style="position: absolute; left: 80px; top: 30px"></t-box></div>
+    <t-banner>Lost the connection to Trama. Trying again in 4 s.<t-button slot="actions" look="drawn">Try now</t-button></t-banner>
+  </div>
+  <h3>Nothing there</h3>
+  <div class="empties">
+    <t-empty class="floor">Drag something from the list, or press <t-keycap keys="mod+k"></t-keycap></t-empty>
+    <div class="list-stage"><t-section>Takes</t-section><t-empty shape="row">No takes yet. Press record to keep one.</t-empty></div>
+  </div>
+  <h3>Tooltips</h3>
+  <div class="specs">
+    <t-tooltip text="Settings" keys="mod+,"><t-button look="drawn" icon="settings" label="Settings"></t-button></t-tooltip>
+    <t-tooltip text="Save" keys="mod+s"><t-button icon="check" label="Save"></t-button></t-tooltip>
+    <t-tooltip text="Zoom" side="bottom"><t-button look="drawn" icon="zoom" label="Zoom"></t-button></t-tooltip>
+  </div>
+</section>
+
+</main>
+</body>
+</html>
