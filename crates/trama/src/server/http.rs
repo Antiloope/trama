@@ -11,10 +11,10 @@
 //! same computer can send requests to localhost, so a request whose `Host`
 //! is not this server, or whose `Origin` is another site, is refused.
 //!
-//! It also serves the web page, embedded in the program: `/`, `/trama.css`
-//! and `/trama.js`, and the design system under `/design`. Their headers
-//! keep the pages from loading anything from elsewhere and other sites
-//! from framing them.
+//! It also serves the web page, embedded in the program: `/`, the files it
+//! is made of, and the design system under `/design`. Their headers keep
+//! the pages from loading anything from elsewhere and other sites from
+//! framing them.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
@@ -37,7 +37,7 @@ use tokio::task::JoinSet;
 use serde::Serialize;
 
 use super::project::{Refusal, Reply, ToProject};
-use super::{StartError, design, log};
+use super::{StartError, log, page};
 use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
     CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
@@ -48,10 +48,6 @@ use crate::api::{
 use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH};
 use crate::presets::{Preset, Presets};
 use crate::settings::Settings;
-
-const PAGE: &str = include_str!("../page/index.html");
-const PAGE_CSS: &str = include_str!("../page/trama.css");
-const PAGE_JS: &str = include_str!("../page/trama.js");
 
 /// The changes a WebSocket client may have waiting before it is let go.
 const WATCHER_QUEUE: usize = 4096;
@@ -130,11 +126,9 @@ async fn serve(
     stopping: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let app = Router::new()
-        .route("/", get(page))
-        .route("/trama.css", get(page_css))
-        .route("/trama.js", get(page_js))
+        .route("/", get(home))
         .route("/design", get(design_page))
-        .route("/design/{*file}", get(design_file))
+        .route("/{*file}", get(page_file))
         .route(KINDS_PATH, get(kinds))
         .route(LAYOUT_PATH, post(layout))
         .route(FOLDERS_PATH, get(folders))
@@ -341,30 +335,18 @@ fn asset(port: u16, content_type: &str, body: &'static [u8]) -> Response {
         .into_response()
 }
 
-async fn page(State(api): State<Api>) -> Response {
-    asset(api.port, "text/html; charset=utf-8", PAGE.as_bytes())
-}
-
-async fn page_css(State(api): State<Api>) -> Response {
-    asset(api.port, "text/css; charset=utf-8", PAGE_CSS.as_bytes())
-}
-
-async fn page_js(State(api): State<Api>) -> Response {
-    asset(
-        api.port,
-        "text/javascript; charset=utf-8",
-        PAGE_JS.as_bytes(),
-    )
+async fn home(State(api): State<Api>) -> Response {
+    page_file(State(api), Path("index.html".into())).await
 }
 
 async fn design_page(State(api): State<Api>) -> Response {
-    design_file(State(api), Path("index.html".into())).await
+    page_file(State(api), Path("design/index.html".into())).await
 }
 
-async fn design_file(State(api): State<Api>, Path(file): Path<String>) -> Response {
-    match design::file(&file) {
+async fn page_file(State(api): State<Api>, Path(file): Path<String>) -> Response {
+    match page::file(&file) {
         Some((kind, body)) => asset(api.port, kind, body),
-        None => error(StatusCode::NOT_FOUND, format!("/design has no {file}")),
+        None => error(StatusCode::NOT_FOUND, format!("the page has no /{file}")),
     }
 }
 

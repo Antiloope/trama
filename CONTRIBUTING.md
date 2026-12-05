@@ -115,8 +115,8 @@ From fastest to slowest:
    without a clock is a warning, boxes keep their places in the project,
    every kind of module is described with what `POST /api/add` takes,
    folders are listed with the projects among them, and a learn whose
-   client goes stops waiting. The design system is served file by file,
-   and only its own files. The page's JavaScript stays thin, with
+   client goes stops waiting. The page and the design system are served
+   file by file, and only their own files. The page's JavaScript stays thin, with
    nothing to decide, so these tests of the API cover what it relies on;
    no browser runs in CI.
    `crates/trama/tests/examples.rs` opens the examples, checks that they
@@ -201,6 +201,13 @@ file before the agent finishes. Agents read the same rules from `AGENTS.md`
     for it; examples use made-up names ("My Synth").
 - Nothing on the audio thread may allocate, lock, block, print or touch
   files.
+- The web page is drawn with the design system's parts
+  (`docs/design-system.md`), and its CSS takes its colours, typefaces,
+  radii and durations from the tokens. Its modules in
+  `crates/trama/src/page/app` keep to their layers, as
+  `docs/architecture.md` describes: `lib/`, `core/`, `actions/`, `ui/`,
+  each using only those below; `core/` and `actions/` never touch the
+  DOM. A new file is listed in `crates/trama/src/server/page.rs`.
 
 ## Changes
 

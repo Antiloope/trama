@@ -27,10 +27,10 @@
 //! folder's lock (see [`crate::user_data`]).
 
 mod audio_in;
-mod design;
 mod devices;
 mod disk;
 mod http;
+mod page;
 mod project;
 mod reader;
 mod recordings;

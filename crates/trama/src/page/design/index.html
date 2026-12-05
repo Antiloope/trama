@@ -250,7 +250,7 @@
 
 <section id="boxes">
   <h2>Boxes, jacks and cables</h2>
-  <p>A box is the front of a piece of equipment: its name in Carlito, what it does in the middle, and a sunk strip of jacks, inputs on the left and outputs on the right. Cables hang between them. Click a box's name to select it. <code>&lt;t-box&gt; &lt;t-jack&gt; &lt;t-cables&gt;</code></p>
+  <p>A box is the front of a piece of equipment: its name in Carlito, what it does in the middle, and a sunk strip of jacks, inputs on the left and outputs on the right. Cables hang between them; one whose light comes back along it carries a dotted line of light, and one that stands for several says how many. Click a box's name or a cable to select it. <code>&lt;t-box&gt; &lt;t-jack&gt; &lt;t-cables&gt;</code></p>
   <div class="floor patch" id="patch">
     <t-box name="keys" kind="MIDI controller" device style="left: 32px; top: 40px">
       <span class="tempo">C3 · 64</span>
@@ -294,6 +294,10 @@
     <figure class="spec centre"><t-jack kind="clock" name="clock" dim></t-jack><figcaption>cannot</figcaption></figure>
     <figure class="spec centre"><t-jack kind="control" name="cv"></t-jack><figcaption>control</figcaption></figure>
     <figure class="spec centre"><t-jack kind="lights" name="lights"></t-jack><figcaption>lights</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="control" name="cutoff" selected></t-jack><figcaption>selected</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="audio" name="out-1" picked="2"></t-jack><figcaption>picked second</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="audio" name="audio out" count="16"></t-jack><figcaption>folded</figcaption></figure>
+    <figure class="spec centre"><t-jack kind="control" name="pads" colour="zone-4" dir="out" connected></t-jack><figcaption>a zone</figcaption></figure>
   </div>
 </section>
 

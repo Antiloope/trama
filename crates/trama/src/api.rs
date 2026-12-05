@@ -49,9 +49,9 @@
 //! - `GET /api/changes` is a WebSocket. Each message is an [`Event`]: a
 //!   snapshot first, then every change, with none lost between them. Every
 //!   client gets a new snapshot when another project opens.
-//! - `GET /` is the web page, which is made of `/trama.css` and
-//!   `/trama.js`. `GET /design` shows the design system, whose tokens and
-//!   parts are served below it, as `/design/tokens.css` and
+//! - `GET /` is the web page, which is made of `/trama.css` and the
+//!   modules below `/app/`. `GET /design` shows the design system, whose
+//!   tokens and parts are served below it, as `/design/tokens.css` and
 //!   `/design/parts.js`.
 //!
 //! Requests answer 204 when they have nothing to say, and 400 with an

@@ -24,6 +24,7 @@ $('#page-theme').addEventListener('change', (event) => useTheme(event.target.val
 const SWATCHES = [
   'bg', 'surface', 'raised', 'highest', 'line', 'ink', 'mute', 'accent', 'on-accent', 'soft', 'on-soft', 'error',
   'audio', 'control', 'notes', 'clock', 'lights', 'lit', 'unlit',
+  'zone-1', 'zone-2', 'zone-3', 'zone-4', 'zone-5', 'zone-6', 'zone-7', 'zone-8',
   'paper', 'plan-line', 'plan-edge', 'plan-label', 'plan-fill', 'well', 'hole',
 ];
 function drawSwatches() {
@@ -169,19 +170,27 @@ $('#say-live').addEventListener('click', () => {
 });
 
 // The patch: cables between the jacks, and choosing a box by its name.
+// A click on a cable selects it.
 const CABLES = [
   ['j-clock-out', 'j-seq-clock', 'clock'],
   ['j-seq-notes', 'j-bass-notes', 'notes'],
-  ['j-keys-knob', 'j-bass-res', 'control'],
-  ['j-bass-out', 'j-mix-1', 'audio'],
+  ['j-keys-knob', 'j-bass-res', 'control', 'cable', { lit: true }],
+  ['j-bass-out', 'j-mix-1', 'audio', 'cable', { count: 2 }],
   ['j-seq-lights', 'j-keys-lights', 'lights', 'light'],
   ['j-pedal', 'j-mix-level', 'control', 'missing'],
 ];
+let chosenCable = '2';
 function drawPatch() {
   const layer = $('#cables');
-  layer.cables = CABLES.map(([from, to, kind, look]) => ({ from: layer.at($(`#${from}`)), to: layer.at($(`#${to}`)), kind, look }));
+  layer.cables = CABLES.map(([from, to, kind, look, more], index) => ({
+    from: layer.at($(`#${from}`)), to: layer.at($(`#${to}`)), kind, look, ...more, id: String(index), selected: String(index) === chosenCable,
+  }));
   pointSheets();
 }
+$('#cables').addEventListener('choose', (event) => {
+  chosenCable = event.detail;
+  drawPatch();
+});
 for (const box of document.querySelectorAll('#patch t-box')) {
   box.shadowRoot.querySelector('.head').addEventListener('click', () => {
     for (const other of document.querySelectorAll('#patch t-box')) other.toggleAttribute('selected', other === box);

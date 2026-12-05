@@ -6,32 +6,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Trama</title>
+<link rel="stylesheet" href="/design/tokens.css">
 <link rel="stylesheet" href="/trama.css">
-<script src="/trama.js" defer></script>
+<script type="module" src="/app/main.js"></script>
 </head>
 <body>
-<div id="app">
-  <header id="top">
-    <span class="logo">trama</span>
-    <span class="group"><span id="project"></span><span id="unsaved" hidden>unsaved</span>
-      <label class="group quiet"><input type="checkbox" id="autosave"> autosave</label></span>
-    <span class="group"><button id="save">Save</button><button id="save-as">Save as…</button><button id="open">Open…</button><button id="close">Close</button></span>
-    <span class="group"><button id="play" class="primary">▶ Play</button><label class="quiet" for="bpm">BPM</label><input id="bpm" type="number" min="1" step="1"></span>
-    <span class="group"><span id="card" class="quiet"></span><button id="settings">Settings</button><button id="warnings" class="link" hidden></button><span id="live">● connecting</span></span>
-  </header>
-  <main id="patch">
-    <div id="stage-wrap">
-      <div id="toolbar">
-        <button id="add-module">+ Module</button><button id="add-device">+ Device</button><button id="arrange">Arrange</button>
-        <label class="group"><input type="checkbox" id="lights-back" checked> lights back</label>
-        <span class="legend"><span><i class="audio"></i>audio</span><span><i class="control"></i>control</span><span><i class="notes"></i>notes</span><span><i class="clock"></i>clock</span><span><i class="lights"></i>light back</span></span>
+<t-panel id="panel">
+  <div slot="head" class="panel-head">
+    <button id="project" class="project" type="button" aria-haspopup="menu">
+      <span class="logo">trama</span>
+      <span class="project-line"><span id="project-name"></span><span id="project-state" class="unsaved" hidden>unsaved</span></span>
+    </button>
+    <t-choices id="view" label="View" value="modules">
+      <option value="modules">Modules</option>
+      <option value="sounds">Sounds</option>
+    </t-choices>
+  </div>
+  <div id="list" class="list"></div>
+  <div slot="foot" class="panel-foot">
+    <t-frame id="clock" label="Main clock">
+      <div class="clock">
+        <t-button id="play" light icon="play">Play</t-button>
+        <t-number id="tempo" value="120" min="1" max="999" unit="BPM" label="Tempo"></t-number>
       </div>
-      <div id="stage"><div id="world"><svg id="wires"></svg><div id="boxes"></div><svg id="drawing"></svg></div></div>
+    </t-frame>
+    <div class="footer">
+      <t-tooltip text="Sound"><t-button id="sound" look="drawn" icon="settings" label="Sound"></t-button></t-tooltip>
+      <t-button id="warnings" look="drawn" danger hidden></t-button>
+      <span class="card"><t-light id="card-light" state="off"></t-light><span id="card"></span></span>
     </div>
-    <aside id="side"></aside>
-  </main>
-</div>
-<div id="modal" hidden><div class="card"></div></div>
-<div id="toast" hidden></div>
+  </div>
+</t-panel>
+<main id="canvas">
+  <t-menu id="project-menu"></t-menu>
+  <div id="stage">
+    <div id="world">
+      <div id="boxes"></div>
+      <t-cables id="cables"></t-cables>
+    </div>
+  </div>
+  <t-empty id="empty" hidden>Drag something from the list onto the canvas</t-empty>
+  <div id="filters" role="group" aria-label="Cables shown"></div>
+  <t-button id="arrange" look="drawn">Arrange</t-button>
+  <t-sheet id="detail" hidden></t-sheet>
+  <t-banner id="lost" hidden><span id="lost-text">Lost the connection to Trama</span><t-button id="lost-retry" slot="actions" look="drawn">Try now</t-button></t-banner>
+</main>
 </body>
 </html>

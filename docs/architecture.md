@@ -1065,7 +1065,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/layout`   | where the box of the device or module `name` sits on the web page's canvas, `x` and `y` |
 | `GET /api/folders`   | the folders in `?path=`, an absolute path, hidden ones left out, marking those that hold a project; without `path`, in the folder that holds the open project, or the home folder |
 | `GET /api/changes`   | a WebSocket of changes                                          |
-| `GET /`              | the web page, with `/trama.css` and `/trama.js` (see "The web page") |
+| `GET /`              | the web page, with `/trama.css` and its modules below `/app/` (see "The web page") |
 | `GET /design`        | the design system: every part in each of its states; its files are below it (see "The design system") |
 
 Folders are absolute paths: the commands make them so, since the server
@@ -1109,22 +1109,53 @@ what it says, draws it, and changes the project only through the API, so
 whatever it does a command can do, and whatever the server refuses comes
 back with its reason. It decides nothing the server decides. Its headers
 let it load and talk to nothing but this server, and keep other sites
-from framing it.
+from framing it. `crates/trama/src/server/page.rs` lists every file it
+serves, and a test checks that none of the folder is left out.
 
+It is drawn with the parts of the design system (see "The design
+system"): `index.html` places them, `trama.css` lays them out with the
+tokens and styles the few things of its own inside them, and its
+JavaScript is ES modules in `app/`, in layers that each use only those
+below:
+
+| Layer       | What it holds |
+|-------------|---------------|
+| `lib/`      | helpers that know nothing of Trama: markup that escapes what it is given and is put in only when it changed, and following a pointer from press to release |
+| `core/`     | what the page knows and works out, with no DOM: the store of what the changes say and of what only this page knows (what is selected, the folded groups, the picks), the rules of the patch (which jacks can meet, the cables, the columns), the zones of a grid, the API |
+| `actions/`  | what the page asks the server, keeping the store in step: the changes as they come, the patch, the project |
+| `ui/`       | drawing the store with the parts, and what the person does: the panel and its list, the canvas with its boxes and cables, the detail of what is selected, the dialogs, the shortcuts, the connection |
+| `main.js`   | starts it all, and draws again whenever the store says what changed |
+
+The store tells the views what changed once per turn of the browser,
+whatever came in: what modules show as they play redraws only the boxes
+and the clock, and anything else the whole page.
+
+- The side panel lists the kinds of module and the gear (`GET /api/kinds`,
+  `GET /api/devices`); a row dropped on the canvas, or clicked, adds what
+  it stands for where it lands. The devices plugged in that the project
+  does not use come with the ports and sound card devices of one piece
+  of gear together; the system's plumbing (Trama's own MIDI ports, the
+  MIDI loopback, the sound card's default and unnamed devices) is left out
+  until "Show all" asks for it. `trama-io` decides what belongs together
+  and what is plumbing, from the names alone: the client of an ALSA port,
+  the words that a card's outputs and inputs share.
 - Devices and modules are boxes, connections are cables, one colour per
   kind of port; a press and its light back are drawn as one cable. A
   grid's box draws its pads and the buttons beside its rows, as its
-  device `offers` them, coloured by the zone each goes to. Many audio jacks
-  of a module fold into a group, and the cables that reach a folded group
-  are drawn together. A missing device and its cables stand out, and so
-  does a `clock` input with no clock connected.
+  device `offers` them, coloured by the zone each goes to. Many jacks of a
+  module fold into a group, and the cables that reach a folded group are
+  drawn together, with how many they are. A missing device and its cables
+  stand out, and so does a `clock` input with no clock connected.
 - Each box's place is saved in `trama.yaml` (`POST /api/layout`), so every
   page shows the same canvas, and moving a box changes the project. A box
   without a place goes in a column: devices that send, then modules by
   how far they are from them, then devices that receive.
+- What is selected, a box, a jack or a cable, shows its detail on a sheet
+  beside the canvas, with what can be done to it; the canvas scrolls a box
+  out from under the sheet.
 - Dragging from what produces to what receives connects them; dragging
   across a grid's pads marks a zone, and dragging the bare background
-  scrolls the canvas. A folded group of audio ports, or the rows picked
+  scrolls the canvas. A folded group of audio ports, or the jacks picked
   with Shift+click, is one end that brings many points, and the page makes
   one `POST /api/connect` for each cable: many outputs to many inputs go
   in order, one output feeds every input, and many outputs dropped on one
@@ -1132,22 +1163,16 @@ from framing it.
   next inputs of its kind in a module. The form to add a module comes from
   `GET /api/kinds`, and folders to open and save projects from
   `GET /api/folders`.
-- The form to add a device lists what `GET /api/devices` says is there,
-  with the ports and sound card devices of one piece of gear under one
-  heading, in a list that scrolls above the name and the buttons. The
-  system's plumbing (Trama's own MIDI ports, the MIDI loopback, the sound
-  card's default and unnamed devices) is left out until "Show all" asks for
-  it. `trama-io` decides what belongs together and what is plumbing, from
-  the names alone: the client of an ALSA port, the words that a card's
-  outputs and inputs share.
 - Warnings are in the status, not in the changes, so the page asks for the
   status again when the patch or the devices change.
-- Settings, in the top bar, open a dialog with the settings of this computer
-  from `GET /api/settings`. Its block size is a choice among those the
-  server offers, and applying it is a `POST /api/settings`; the page
-  explains that the project opens again with the sound card, and asks what
-  to do with unsaved changes the way it does when a project is opened over
-  them. The top bar shows the block size the sound card runs with.
+- The settings button, at the foot of the panel, opens a dialog with the
+  settings of this computer from `GET /api/settings`. Its block size is a
+  choice among those the server offers, and applying it is a
+  `POST /api/settings`; the page explains that the project opens again
+  with the sound card, and asks what to do with unsaved changes the way it
+  does when a project is opened over them. The foot of the panel shows the
+  sound card and the block size it runs with. The theme is chosen there
+  too, and kept by the browser, since it belongs to the screen.
 
 ### The design system
 
