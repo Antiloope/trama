@@ -124,6 +124,8 @@ pub(super) enum ToProject {
     ChangeSettings(SettingsRequest, Reply<()>),
     /// A module's entry as a preset keeps it.
     Preset(String, Reply<ModuleEntry>),
+    /// A module's entry as a preset keeps it, the main clock's included.
+    Module(String, Reply<ModuleEntry>),
     /// Give the module of the request the preset's entry.
     UsePreset(UsePresetRequest, ModuleEntry, Reply<()>),
     Import(ImportRequest, Reply<ImportReply>),
@@ -491,6 +493,9 @@ impl OpenProject {
             }
             ToProject::Preset(module, reply) => {
                 let _ = reply.send(self.preset(&module));
+            }
+            ToProject::Module(module, reply) => {
+                let _ = reply.send(self.module_entry(&module));
             }
             ToProject::UsePreset(request, entry, reply) => {
                 let _ = reply.send(self.use_preset(&request, &entry));
@@ -1471,6 +1476,12 @@ impl OpenProject {
                 "the main clock keeps no preset: its tempo is set with its tempo input",
             ));
         }
+        self.module_entry(name)
+    }
+
+    /// Module `name`'s entry, as [`Self::preset`] keeps it.
+    fn module_entry(&self, name: &str) -> Result<ModuleEntry, Refusal> {
+        let id = module_id(name).map_err(Refusal::Bad)?;
         let state = self
             .core
             .module_state(id)

@@ -14,7 +14,9 @@
 //!   ([`RemoveRequest`]), `/api/connect` ([`ConnectRequest`]) and
 //!   `/api/disconnect` ([`DisconnectRequest`]), which answer the
 //!   [`Connections`] they made or removed; `GET /api/connections` answers
-//!   every connection, and `GET /api/ports/<module>` a module's [`Ports`].
+//!   every connection, `GET /api/ports/<module>` a module's [`Ports`],
+//!   and `GET /api/modules/<module>` its settings ([`ModuleReply`]), as
+//!   `POST /api/add` takes them.
 //!   Connecting what is connected already changes its transform.
 //!   `POST /api/learn` ([`LearnRequest`]) waits for a control to move and
 //!   connects it; a client that cuts the request stops it waiting.
@@ -96,6 +98,7 @@ pub const USE_PATH: &str = "/api/use";
 pub const REPLACE_PATH: &str = "/api/replace";
 /// Followed by `/` and a module's name.
 pub const PORTS_PATH: &str = "/api/ports";
+pub const MODULES_PATH: &str = "/api/modules";
 /// Alone, or followed by `/` and a preset's name.
 pub const PRESETS_PATH: &str = "/api/presets";
 pub const SAVE_PRESET_PATH: &str = "/api/save-preset";
@@ -757,6 +760,15 @@ pub struct PortInfo {
     /// `exponential`, when the span is covered along that curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<String>,
+}
+
+/// A module's settings, as `POST /api/add` takes them: what a preset
+/// keeps, so without the recordings of a looper or the samples of a
+/// sampler, which belong to the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModuleReply {
+    pub name: String,
+    pub module: ModuleEntry,
 }
 
 /// Every preset there is: the user's, and Trama's that none of the user's

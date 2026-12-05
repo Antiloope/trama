@@ -10,8 +10,10 @@ import { S, keepConnections } from '../core/store.js';
 export const add = (name, module) => post('/api/add', { name, module });
 export const remove = (name, discard) => post('/api/remove', { name, discard: Boolean(discard) });
 export const use = (name, device, discard) => post('/api/use', { name, device, discard: Boolean(discard) });
-export const replace = (name, other) => post('/api/replace', { name, with: other });
+export const replace = (name, other, discard) => post('/api/replace', { name, with: other, discard: Boolean(discard) });
 export const devices = () => get('/api/devices');
+// A module's settings, as `add` takes them.
+export const settingsOf = async (name) => (await get(`/api/modules/${encodeURIComponent(name)}`)).module;
 
 export function place(name, at) {
   const x = Math.round(at.x);
@@ -45,13 +47,17 @@ export async function connectMany(pairs) {
 }
 
 // Disconnects `connections`, and with `lights` the lights that came back
-// along them.
+// along them. Answers what it disconnected.
 export async function disconnect(connections, lights = true) {
+  const gone = [];
   for (const c of connections) {
     if (!S.connections.some((x) => x.text === c.text)) continue;
-    await post('/api/disconnect', { from: c.from.text, to: c.to.text, lights });
-    S.connections = S.connections.filter((x) => x.text !== c.text);
+    const answer = await post('/api/disconnect', { from: c.from.text, to: c.to.text, lights });
+    const texts = new Set([c.text, ...((answer && answer.connections) || []).map((x) => x.text)]);
+    gone.push(...S.connections.filter((x) => texts.has(x.text)));
+    S.connections = S.connections.filter((x) => !texts.has(x.text));
   }
+  return gone;
 }
 
 // Waits for a control of the project to move, and connects it to `to`.

@@ -103,7 +103,7 @@ table.plain td:first-child { font-family: var(--font-mono); font-size: var(--tex
 .meters span { width: 6px; border-radius: 2px; background: var(--lit); box-shadow: 0 0 5px var(--lit); }
 
 /* The detail */
-.detail { height: 560px; overflow: hidden; }
+.detail { height: 760px; overflow: hidden; }
 .detail > t-sheet { position: absolute; }
 .detail > t-box { position: absolute; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); }

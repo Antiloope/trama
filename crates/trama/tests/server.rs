@@ -1149,6 +1149,46 @@ fn presets_are_saved_listed_and_given_to_modules() {
 }
 
 #[test]
+fn a_module_tells_its_settings_as_add_takes_them() {
+    let test = start();
+    let client = Client::at(test.server.port());
+    client
+        .add(&AddRequest {
+            name: "keys".into(),
+            module: client.preset("pad").unwrap().module,
+        })
+        .unwrap();
+    client
+        .control(&ControlRequest {
+            module: "keys".into(),
+            input: "cutoff".into(),
+            cell: None,
+            note: None,
+            action: Action::Move { value: 333.0 },
+        })
+        .unwrap();
+
+    let keys = client.module("keys").unwrap();
+    assert_eq!(keys.name, "keys");
+    let fields = serde_json::to_value(&keys.module).unwrap();
+    assert_eq!(fields["kind"], "synth");
+    assert_eq!(fields["cutoff"], 333.0);
+
+    client
+        .add(&AddRequest {
+            name: "copy".into(),
+            module: keys.module.clone(),
+        })
+        .unwrap();
+    assert_eq!(client.module("copy").unwrap().module, keys.module);
+
+    let clock = serde_json::to_value(client.module("clock").unwrap().module).unwrap();
+    assert_eq!(clock["kind"], "clock");
+    let refused = client.module("nothing").unwrap_err();
+    assert!(refused.to_string().contains("no module"), "{refused}");
+}
+
+#[test]
 fn samples_are_imported_and_put_on_pads_through_the_api() {
     let running = start();
     let port = running.server.port();

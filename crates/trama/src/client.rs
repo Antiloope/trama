@@ -22,7 +22,9 @@ use crate::api::{
     SavePresetRequest, SaveRequest, SettingsReply, SettingsRequest, Status, UNLOAD_PATH, USE_PATH,
     USE_PRESET_PATH, UnloadRequest, UsePresetRequest, UseRequest,
 };
-use crate::api::{FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, Place};
+use crate::api::{
+    FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, MODULES_PATH, ModuleReply, Place,
+};
 use crate::user_data::{Running, UserData};
 
 /// How long a client waits for the server to answer. Saving waits for
@@ -167,6 +169,11 @@ impl Client {
 
     pub fn ports(&self, module: &str) -> anyhow::Result<Ports> {
         self.get(&format!("{PORTS_PATH}/{module}"))
+    }
+
+    /// Module `module`'s settings, as `POST /api/add` takes them.
+    pub fn module(&self, module: &str) -> anyhow::Result<ModuleReply> {
+        self.get(&format!("{MODULES_PATH}/{module}"))
     }
 
     pub fn kinds(&self) -> anyhow::Result<KindList> {

@@ -303,7 +303,7 @@
 
 <section id="detail">
   <h2>The detail of a selected box</h2>
-  <p>A line leaves the top of the box, turns, and reaches a drawn sheet at the top of the view, where nothing covers it. A problem rises the same way, in red, with its fix. <code>&lt;t-sheet&gt; &lt;t-ladder&gt;</code></p>
+  <p>A line leaves the top of the box, turns, and reaches a drawn sheet at the top of the view, where nothing covers it. A problem rises the same way, in red, with its fix. A box too high for that has the sheet beside it, and the line goes across. <code>&lt;t-sheet&gt; &lt;t-ladder&gt;</code></p>
   <div class="specs"><t-button look="drawn" id="replay" icon="undo">Play it again</t-button></div>
   <div class="floor detail" id="detail-floor">
     <t-sheet id="bass-sheet" heading="bass" kind="synth · playing" style="left: 40px; top: 24px; --sheet-width: 420px">
@@ -345,6 +345,14 @@
       <t-jack slot="jacks" dir="in" kind="clock" name="clock"></t-jack>
       <t-jack slot="jacks" dir="out" kind="notes" name="notes"></t-jack>
     </t-box>
+    <t-box id="lead-box" name="lead" kind="synth" selected style="left: 40px; top: 600px">
+      <t-jack slot="jacks" dir="in" kind="notes" name="notes" connected></t-jack>
+      <t-jack slot="jacks" dir="out" kind="audio" name="out"></t-jack>
+    </t-box>
+    <t-sheet id="lead-sheet" heading="lead" kind="synth · stopped" style="left: 320px; top: 580px; --sheet-width: 320px">
+      <span style="font-size: var(--text-small); color: var(--mute)">Its output goes nowhere yet.</span>
+      <t-button slot="actions" look="drawn">Duplicate</t-button>
+    </t-sheet>
   </div>
 </section>
 

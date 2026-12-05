@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The page's shortcuts: saving and opening projects, disconnecting the
-// selected cable, and Escape, which cancels learning or clears what is
-// selected. A dialog, a menu or a field keeps its own keys.
+// The page's shortcuts: saving and opening projects; Delete or Backspace,
+// which disconnects the selected cable or removes the selected box; ⌘D,
+// which duplicates the selected module; and Escape, which cancels
+// learning or clears what is selected. A dialog, a menu or a field keeps
+// its own keys.
 
 import { matches } from '/design/parts.js';
 import { V } from '../core/store.js';
 import { clearSelection } from './canvas.js';
-import { disconnectSelected } from './detail.js';
+import { cancelLearning, disconnect, duplicate, removeBox } from './edit.js';
 import { open, save, saveAs } from './project.js';
 
 const SHORTCUTS = [
@@ -27,14 +29,20 @@ export function startKeys() {
       shortcut[1]();
       return;
     }
-    if (typing(event)) return;
+    if (typing(event) || document.querySelector('t-menu:popover-open')) return;
+    const s = V.selected;
     if (event.key === 'Delete' || event.key === 'Backspace') {
-      if (V.selected && V.selected.type === 'cable') {
+      if (!s || (s.type !== 'cable' && !s.box)) return;
+      event.preventDefault();
+      if (s.type === 'cable') disconnect(s.text);
+      else removeBox(s.box);
+    } else if (matches(event, 'mod+d')) {
+      if (s && s.type === 'module') {
         event.preventDefault();
-        disconnectSelected();
+        duplicate(s.box);
       }
     } else if (event.key === 'Escape') {
-      if (V.learning) V.learning.abort.abort();
+      if (V.learning) cancelLearning();
       else clearSelection();
     }
   });

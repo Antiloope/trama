@@ -887,6 +887,30 @@ settings. The choice is kept by the browser and not in `settings.yaml`:
 it belongs to the screen the page is on, and two browsers on one computer
 can differ.
 
+## The detail rises over what is selected, and Undo is the page's
+
+The detail of what is selected sits at the top of the view, over it, with
+a line from it, so the eye goes from the box to what it says and nothing
+covers the box. When a box sits too high for that, the sheet goes beside
+it rather than over it.
+
+Removing a module or disconnecting cables happens at once, with an Undo,
+rather than behind a question: it is quicker, and a slip costs one click.
+The server keeps no history, so the page keeps what goes, as the requests
+that make it again, before it asks the server to remove it, and Undo sends
+them. A module's settings come from `GET /api/modules/<module>`, which
+answers what a preset keeps, so Undo and Duplicate give back its settings
+but not a looper's recordings or a sampler's samples. A device is not put
+back that way, since what describes it in `gear.yaml` is not the page's to
+keep, so removing one asks first.
+
+A problem shows where it is: a module with no clock, a device that is not
+plugged in, or a warning that names a box lights that box red, and its
+detail says what is wrong and offers the fix. The server's warnings are
+sentences, so the page tells which box one is about from the name it
+starts with, or the box it says it is of; the warnings about no box stay
+at the foot of the panel.
+
 ## The canvas is part of the project
 
 Where each box sits on the page's canvas is saved in `trama.yaml`, so

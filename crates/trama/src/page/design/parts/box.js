@@ -10,9 +10,9 @@
 //   outputs on the right (dir="out"), with a line between them. The box
 //   grows sideways to fit them.
 //
-// `device` keeps the light on. `missing` is a device in the project but
-// not plugged in: the box fades, its light turns red, and its middle says
-// so. `selected` raises the box 4 px and lights the floor under it;
+// `device` keeps the light on, unless `light` is missing. `missing` is a
+// device in the project but not plugged in: the box fades, its light turns
+// red, and its middle says so. `selected` raises the box 4 px and lights the floor under it;
 // `held`, while it is dragged, raises it further.
 
 import { define, shade, escape } from './shared.js';
@@ -33,6 +33,7 @@ const STYLE = `
   transition: transform var(--quick) var(--ease), box-shadow var(--quick) var(--ease);
 }
 :host([selected]) { transform: translateY(-4px); box-shadow: var(--box-up-shadow); }
+:host(:focus-visible) { outline: var(--focus-ring); }
 :host([held]) { transform: translateY(-6px); box-shadow: var(--box-up-shadow); cursor: grabbing; }
 .floor {
   position: absolute;
@@ -96,7 +97,8 @@ class Box extends HTMLElement {
     this.nameText.innerHTML = escape(this.getAttribute('name'));
     this.kindText.innerHTML = escape(this.getAttribute('kind'));
     const missing = this.hasAttribute('missing');
-    const state = missing ? 'missing' : this.hasAttribute('device') ? 'live' : this.getAttribute('light') || 'live';
+    const light = this.getAttribute('light');
+    const state = missing || light === 'missing' ? 'missing' : this.hasAttribute('device') ? 'live' : light || 'live';
     this.light.setAttribute('state', state);
     this.light.toggleAttribute('pulse', false);
     if (!this.hasAttribute('role')) this.setAttribute('role', 'group');

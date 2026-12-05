@@ -53,7 +53,8 @@ let after = [];
 
 // Calls `listener(what)` with the Set of what changed: `patch` (boxes,
 // cables, the project), `state` (what modules show as they play), `page`
-// (what only this page knows) or `lists` (the panel's lists).
+// (what only this page knows), `lists` (the panel's lists) or `settings`
+// (a module's settings, which no change carries).
 export function listen(listener) {
   listeners.add(listener);
 }

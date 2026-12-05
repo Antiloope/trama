@@ -24,7 +24,9 @@ import { drawBoxes } from './ui/boxes.js';
 import { startConnection } from './ui/connection.js';
 import { drawDetail, startDetail } from './ui/detail.js';
 import { startKeys } from './ui/keys.js';
+import { startMenus } from './ui/menus.js';
 import { drawClock, drawPanel, startPanel } from './ui/panel.js';
+import { startSheet } from './ui/sheet.js';
 import { theme, useTheme } from './ui/theme.js';
 import { $ } from './lib/html.js';
 
@@ -41,7 +43,7 @@ listen((what) => {
   }
   drawPanel();
   drawCanvas();
-  drawDetail();
+  drawDetail(what);
   drawFilters();
 });
 
@@ -49,6 +51,8 @@ startPanel();
 startCanvas();
 startFilters();
 startDetail();
+startSheet();
+startMenus();
 startKeys();
 startConnection();
 

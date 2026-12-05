@@ -89,19 +89,30 @@ button { font: inherit; color: inherit; }
 #world { position: relative; cursor: grab; }
 #boxes { position: absolute; inset: 0; }
 #boxes > t-box { position: absolute; }
-#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #arrange, #canvas.lost #detail { opacity: 0.4; pointer-events: none; }
+#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #arrange, #canvas.lost #detail, #canvas.lost #hint { opacity: 0.4; pointer-events: none; }
 
 #empty { position: absolute; left: 50%; top: 40%; translate: -50% -50%; pointer-events: none; }
 #filters { position: absolute; left: var(--space-4); bottom: var(--space-4); display: flex; gap: var(--space-1); }
 #arrange { position: absolute; right: var(--space-4); bottom: var(--space-4); }
+/* At the top of the view; ui/sheet.js sets its left, over what is selected. */
 #detail {
   position: absolute;
   top: var(--space-4);
-  right: var(--space-4);
   z-index: 2;
-  /* Clear of the Arrange button below it. */
-  max-height: calc(100% - var(--space-4) * 3 - var(--space-6));
-  overflow: auto;
+  --sheet-width: min(380px, calc(100% - var(--space-4) * 2));
+}
+#detail.wide { --sheet-width: min(540px, calc(100% - var(--space-4) * 2)); }
+#detail::part(sheet) { max-height: 52vh; overflow: auto; }
+#hint {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  translate: -50% 0;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  color: var(--plan-label);
+  pointer-events: none;
 }
 #lost { position: absolute; left: 0; right: 0; top: 0; z-index: 3; }
 
@@ -173,7 +184,30 @@ t-box .middle:empty { display: none; }
 .note.problem { color: var(--error); }
 .row-of { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .pairs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-.choice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-family: var(--font-mono); font-size: var(--text-small); }
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-5); }
+.columns t-section { margin-bottom: var(--space-1); }
+.jacks { display: flex; flex-direction: column; gap: 2px; }
+.jack-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  font-size: var(--text-small);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+.jack-row:hover { background: var(--plan-hover); }
+.jack-row:focus-visible { outline: var(--focus-ring); }
+.jack-row .kind { width: 7px; height: 7px; border-radius: 50%; background: var(--kind); }
+.jack-row .to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--mute); }
+.values { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: var(--space-1) var(--space-2); align-items: center; font-size: var(--text-small); }
+.values .setting-name { overflow-wrap: anywhere; }
+.values .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--mute); text-align: right; }
 
 /* ---------- dialogs ---------- */
 

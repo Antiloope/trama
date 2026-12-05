@@ -45,7 +45,7 @@ use crate::api::{
     RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH,
     STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
-use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH};
+use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply};
 use crate::presets::{Preset, Presets};
 use crate::settings::Settings;
 
@@ -148,6 +148,7 @@ async fn serve(
         .route(USE_PATH, post(use_device))
         .route(REPLACE_PATH, post(replace))
         .route(&format!("{PORTS_PATH}/{{module}}"), get(ports))
+        .route(&format!("{MODULES_PATH}/{{module}}"), get(module))
         .route(PRESETS_PATH, get(presets))
         .route(&format!("{PRESETS_PATH}/{{name}}"), get(preset))
         .route(SAVE_PRESET_PATH, post(save_preset))
@@ -491,6 +492,17 @@ async fn replace(
 async fn connections(State(api): State<Api>) -> Response {
     match api.ask(ToProject::Connections).await {
         Some(connections) => Json(connections).into_response(),
+        None => stopping(),
+    }
+}
+
+async fn module(State(api): State<Api>, Path(name): Path<String>) -> Response {
+    match api
+        .ask(|reply| ToProject::Module(name.clone(), reply))
+        .await
+    {
+        Some(Ok(module)) => Json(ModuleReply { name, module }).into_response(),
+        Some(Err(refusal)) => refused(refusal),
         None => stopping(),
     }
 }
