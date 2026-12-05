@@ -1043,6 +1043,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/disconnect` | disconnect, with the light back unless `lights` is false; answers the connections removed |
 | `GET /api/connections` | every connection                                              |
 | `GET /api/ports/<module>` | a module's inputs and outputs, with the span of each control input that takes values |
+| `GET /api/modules/<module>` | a module's settings, as `POST /api/add` takes them: what a preset keeps, the main clock's tempo included |
 | `GET /api/kinds`     | every kind of module `POST /api/add` takes, with its settings: their defaults, ranges or choices, and units |
 | `GET /api/presets`   | every preset: the user's, and Trama's that none of the user's hides |
 | `GET /api/presets/<name>` | a preset, with the module it describes, as `POST /api/add` takes it |
@@ -1122,8 +1123,8 @@ below:
 |-------------|---------------|
 | `lib/`      | helpers that know nothing of Trama: markup that escapes what it is given and is put in only when it changed, and following a pointer from press to release |
 | `core/`     | what the page knows and works out, with no DOM: the store of what the changes say and of what only this page knows (what is selected, the folded groups, the picks), the rules of the patch (which jacks can meet, the cables, the columns), the zones of a grid, the API |
-| `actions/`  | what the page asks the server, keeping the store in step: the changes as they come, the patch, the project |
-| `ui/`       | drawing the store with the parts, and what the person does: the panel and its list, the canvas with its boxes and cables, the detail of what is selected, the dialogs, the shortcuts, the connection |
+| `actions/`  | what the page asks the server, keeping the store in step: the changes as they come, the patch, the project, and what Undo puts back |
+| `ui/`       | drawing the store with the parts, and what the person does: the panel and its list, the canvas with its boxes and cables, the detail of what is selected and where its sheet goes, the menus, what is done to the patch from them, the dialogs, the shortcuts, the connection |
 | `main.js`   | starts it all, and draws again whenever the store says what changed |
 
 The store tells the views what changed once per turn of the browser,
@@ -1151,8 +1152,23 @@ and the clock, and anything else the whole page.
   without a place goes in a column: devices that send, then modules by
   how far they are from them, then devices that receive.
 - What is selected, a box, a jack or a cable, shows its detail on a sheet
-  beside the canvas, with what can be done to it; the canvas scrolls a box
-  out from under the sheet.
+  at the top of the view, centred over it, with a line from its top up to
+  the sheet. When it sits too high, the canvas scrolls it down if it can,
+  and otherwise the sheet goes beside it, with the line going across. A
+  module's detail shows its settings from `GET /api/modules/<module>`,
+  asked again every two seconds while it is shown, as controls move them
+  and no change says so. A problem with what is selected turns the sheet
+  red and offers its fix as the primary action.
+- A box's menu and a cable's open on right click; with the keyboard, the
+  menu key opens a box's, and Enter on a jack lists the jacks a cable from
+  it can go to, by the same rules as a drag.
+- Removing a module or disconnecting cables offers an Undo. Before it
+  asks the server, the page keeps what goes as the requests that make it
+  again: the module's settings (`GET /api/modules/<module>`) and place,
+  and each connection with its map, curve and light back. Undo sends them
+  again; what the server refuses then, it says. A device asks before it
+  goes instead, as what describes it in `gear.yaml` is not the page's to
+  keep.
 - Dragging from what produces to what receives connects them; dragging
   across a grid's pads marks a zone, and dragging the bare background
   scrolls the canvas. A folded group of audio ports, or the jacks picked
@@ -1164,7 +1180,9 @@ and the clock, and anything else the whole page.
   `GET /api/kinds`, and folders to open and save projects from
   `GET /api/folders`.
 - Warnings are in the status, not in the changes, so the page asks for the
-  status again when the patch or the devices change.
+  status again when the patch or the devices change. A warning that starts
+  with a box's name, or says what of a box it is about, goes on that box
+  and its detail; the others are listed at the foot of the panel.
 - The settings button, at the foot of the panel, opens a dialog with the
   settings of this computer from `GET /api/settings`. Its block size is a
   choice among those the server offers, and applying it is a

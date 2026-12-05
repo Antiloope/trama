@@ -203,11 +203,14 @@ function pointSheets() {
     const b = $(box);
     $(sheet).point(b.offsetLeft + b.offsetWidth / 2, b.offsetTop - 4, b.getAttribute('name'));
   }
+  const beside = $('#lead-box');
+  $('#lead-sheet').point(beside.offsetLeft + beside.offsetWidth, beside.offsetTop + 22, beside.getAttribute('name'));
 }
 function replay() {
   pointSheets();
   $('#bass-sheet').reveal();
   setTimeout(() => $('#seq-sheet').reveal(), 300);
+  setTimeout(() => $('#lead-sheet').reveal(), 600);
 }
 $('#replay').addEventListener('click', replay);
 

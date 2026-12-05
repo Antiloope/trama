@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The side panel: the project and its menu, the view keys and the list,
-// the main clock, and a footer with the Sound dialog, the warnings and the
-// sound card's state.
+// the main clock, and a footer with the Sound dialog, the warnings that
+// belong to no box, and the sound card's state.
 
 import * as patch from '../actions/patch.js';
 import { S, V, changed } from '../core/store.js';
-import { portOf } from '../core/patch.js';
+import { looseWarnings, portOf } from '../core/patch.js';
 import { $, fill, html } from '../lib/html.js';
 import { ask } from './dialogs/dialog.js';
 import { soundDialog } from './dialogs/sound.js';
@@ -53,9 +53,10 @@ function drawFooter() {
     ? `${card.name} · ${card.sample_rate / 1000} kHz${card.block_size ? ` · ${card.block_size}` : ''}`
     : 'no sound card: nothing plays');
   $('#card').title = card ? `${card.name}, ${card.sample_rate / 1000} kHz, ${card.channels} out${card.input ? `, ${card.input.channels} in` : ''}${card.block_size ? `, blocks of ${card.block_size} frames` : ''}` : '';
+  const loose = looseWarnings();
   const warnings = $('#warnings');
-  warnings.hidden = !S.warnings.length;
-  fill(warnings, `${S.warnings.length} warning${S.warnings.length === 1 ? '' : 's'}`);
+  warnings.hidden = !loose.length;
+  fill(warnings, `${loose.length} warning${loose.length === 1 ? '' : 's'}`);
 }
 
 function projectMenu(fromKeyboard) {
@@ -85,7 +86,7 @@ export function startPanel() {
   $('#sound').addEventListener('click', soundDialog);
   $('#warnings').addEventListener('click', () => ask({
     heading: 'Warnings',
-    body: html`<ul class="plain">${S.warnings.map((w) => html`<li>${w}</li>`)}</ul>`,
+    body: html`<ul class="plain">${looseWarnings().map((w) => html`<li>${w}</li>`)}</ul>`,
     actions: [{ label: 'Close', look: 'primary' }],
   }));
   startList();

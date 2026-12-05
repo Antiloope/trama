@@ -9,7 +9,8 @@
 // point(x, y, name) draws the leader line from a box to the sheet: from
 // (x, y), in the coordinates of the element the sheet is placed in, it
 // goes up, turns, and reaches the sheet, with a tick at each end and the
-// box's name along it. reveal() draws the line in 220 ms after 40 ms, and
+// box's name along it. A point no lower than the sheet's bottom is beside
+// it: the line goes across, to the sheet's nearer side. reveal() draws the line in 220 ms after 40 ms, and
 // shows the sheet from left to right in 260 ms from 180 ms.
 
 import { define, shade, escape, FROST } from './shared.js';
@@ -80,6 +81,10 @@ class Sheet extends HTMLElement {
   point(x, y, name = '') {
     const local = { x: x - this.offsetLeft, y: y - this.offsetTop };
     const bottom = this.offsetHeight;
+    if (local.y < bottom + 14) {
+      this.across(local, name);
+      return;
+    }
     const end = Math.min(this.offsetWidth - 28, Math.max(28, local.x));
     const turn = bottom + Math.max(14, (local.y - bottom) / 2);
     this.line.setAttribute('d', `M ${local.x} ${local.y} V ${turn} H ${end} V ${bottom}`);
@@ -89,6 +94,20 @@ class Sheet extends HTMLElement {
     this.label.setAttribute('x', String(leftward ? local.x + 6 : local.x - 6));
     this.label.setAttribute('y', String(turn - 6));
     this.label.setAttribute('text-anchor', leftward ? 'start' : 'end');
+  }
+
+  across(local, name) {
+    const width = this.offsetWidth;
+    const right = local.x > width / 2;
+    const edge = right ? width : 0;
+    const at = Math.min(this.offsetHeight - 28, Math.max(28, local.y));
+    const turn = (local.x + edge) / 2;
+    this.line.setAttribute('d', `M ${local.x} ${local.y} H ${turn} V ${at} H ${edge}`);
+    this.ticks.setAttribute('d', `M ${local.x} ${local.y - 6} V ${local.y + 6} M ${edge} ${at - 6} V ${at + 6}`);
+    this.label.textContent = name;
+    this.label.setAttribute('x', String(right ? local.x - 6 : local.x + 6));
+    this.label.setAttribute('y', String(local.y - 6));
+    this.label.setAttribute('text-anchor', right ? 'end' : 'start');
   }
 
   clearPoint() {

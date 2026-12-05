@@ -1,32 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The detail of what is selected, on a <t-sheet> over the canvas: a
-// module, a device, a cable, an input or an output, or a control of a
-// device, with what can be done to it. Learning a control shows here too,
-// and in a live message, until a control moves or it is cancelled.
+// The detail of what is selected, on a <t-sheet> at the top of the view:
+// a module, a device, a cable, an input or an output, or a control of a
+// device, with what can be done to it. A module and a device show their
+// jacks, each with where it goes, and a module its settings, each with a
+// ladder. A problem turns the sheet red, says what is wrong, and offers
+// its fix as the primary action. Learning a control shows here too, and
+// in a live message, until a control moves or it is cancelled.
 
 import * as patch from '../actions/patch.js';
 import { S, V, changed } from '../core/store.js';
 import {
-  cableOf, describe, deviceInfo, isLive, isSoundCard, lightBack, lightsOf, needsClock, ownerOf, partOf, portOf, travel,
+  cableOf, describe, deviceInfo, deviceJacks, isLive, isSoundCard, lightBack, lightsOf, mainClockOutput, needsClock,
+  ownerOf, partOf, portOf, stateOf, travel, warningsOf,
 } from '../core/patch.js';
 import { zonePart, zoneText } from '../core/zones.js';
 import { $, fill, flag, html } from '../lib/html.js';
-import { drop, uncover } from './canvas.js';
-import { confirm } from './dialogs/dialog.js';
-import { savePreset, usePreset } from './dialogs/presets.js';
-import { attempt, refused, say } from './messages.js';
-import { keepingChanges } from './project.js';
+import { drop } from './canvas.js';
+import {
+  cancelLearning, connectClock, disconnect, duplicate, learn, lightBackTo, removeBox, transform,
+} from './edit.js';
+import { presetMenu, replaceMenu } from './menus.js';
+import { placeSheet } from './sheet.js';
 
-const LEARN_SECONDS = 30;
 const MOST = 16;
+// Where a jack goes, before "+2".
+const SHOWN_ENDS = 2;
+const SETTINGS_EVERY = 2000;
+const REPLACEABLE = ['grid', 'gamepad', 'midi-synth', 'midi-controller'];
+const KINDS = ['audio', 'control', 'notes', 'clock', 'lights'];
 
 const sheet = $('#detail');
+const hint = $('#hint');
 let shown = null;
 
-export function drawDetail() {
+// The settings of the modules shown, as the server last said them.
+const settings = new Map();
+
+export function drawDetail(what = new Set()) {
   const s = V.selected;
   const detail = V.learning ? learning() : s && detailOf(s);
+  hint.hidden = Boolean(detail) || !$('#empty').hidden;
   if (!detail) {
     // What is selected is gone, or has not arrived yet.
     sheet.hidden = true;
@@ -37,13 +51,17 @@ export function drawDetail() {
   sheet.setAttribute('heading', detail.heading);
   sheet.setAttribute('kind', detail.kind || '');
   sheet.toggleAttribute('problem', Boolean(detail.problem));
+  sheet.classList.toggle('wide', Boolean(detail.wide));
   fill(sheet, html`${detail.body}${detail.actions || ''}`);
   const key = V.learning ? `learning ${V.learning.to}` : JSON.stringify(s);
   if (key !== shown) {
     shown = key;
+    placeSheet({ scroll: true });
     sheet.reveal();
-    if (s && (s.type === 'module' || s.type === 'device')) uncover(s.box);
-    if (s && s.type === 'device') fillReplacements(s.box);
+    if (s && s.type === 'module') readSettings(s.box);
+  } else {
+    placeSheet({ move: false });
+    if (what.has('settings') && s && s.type === 'module') readSettings(s.box);
   }
 }
 
@@ -59,6 +77,8 @@ function detailOf(s) {
   }
 }
 
+// ---------- pieces ----------
+
 const list = (connections) => (connections.length
   ? html`<ul class="connections">${connections.slice(0, MOST).map((c) => html`<li>${c.text}</li>`)}</ul>${connections.length > MOST ? html`<p class="hint">and ${connections.length - MOST} more</p>` : ''}`
   : html`<p class="hint">None.</p>`);
@@ -66,38 +86,106 @@ const list = (connections) => (connections.length
 const facts = (rows) => html`<dl class="facts">${rows.map(([name, value]) => html`<dt>${name}</dt><dd>${value}</dd>`)}</dl>`;
 const note = (text, problem) => html`<p class="note ${problem ? 'problem' : ''}">${problem ? html`<t-icon name="error"></t-icon>` : ''}<span>${text}</span></p>`;
 const button = (label, act) => html`<t-button slot="actions" look="drawn" data-act="${act}">${label}</t-button>`;
+const primary = (label, act) => html`<t-button slot="actions" look="primary" data-act="${act}">${label}</t-button>`;
 const inline = (label, act) => html`<t-button look="drawn" data-act="${act}">${label}</t-button>`;
 const danger = (label, act) => html`<t-button slot="actions" look="drawn" danger data-act="${act}">${label}</t-button>`;
+
+// What is wrong with box `name`: what the server says, or what the page
+// sees before the server says it.
+const problemsOf = (name, seen) => {
+  const said = warningsOf(name);
+  return said.length ? said : seen;
+};
+
+// Where `point` goes, or what reaches it: "← seq.notes", "→ mix.1, mix.2 +3".
+function endsOf(point) {
+  const from = S.connections.filter((c) => c.to.text === point).map((c) => c.from.text);
+  const to = S.connections.filter((c) => c.from.text === point).map((c) => c.to.text);
+  const few = (ends) => `${ends.slice(0, SHOWN_ENDS).join(', ')}${ends.length > SHOWN_ENDS ? ` +${ends.length - SHOWN_ENDS}` : ''}`;
+  return [from.length && `← ${few(from)}`, to.length && `→ ${few(to)}`].filter(Boolean).join(' ') || '—';
+}
+
+// A row of the column of jacks, which selects the jack.
+const jackRow = ({ name, kind, point, type }) => html`<button type="button" class="jack-row" data-act="select" data-type="${type}" data-point="${point}" title="${point}">
+  <span class="kind" style="--kind: var(--${KINDS.includes(kind) ? kind : 'audio'})"></span><span class="jack-name">${name}</span><span class="to">${endsOf(point)}</span></button>`;
+
+const jacksColumn = (rows) => html`<div><t-section>Jacks</t-section>${rows.length ? html`<div class="jacks">${rows.map(jackRow)}</div>` : html`<p class="hint">None.</p>`}</div>`;
+
+// ---------- a module ----------
+
+// A setting's value as it reads, and how far along its range it is, from
+// 0 to 1, or null when it has no range. A range of more than two decades
+// is read along a logarithm, as an ear hears a frequency.
+function shownValue(value, info = {}) {
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (Array.isArray(value)) return value.every((v) => typeof v !== 'object') ? value.join(', ') : `${value.length}`;
+  if (typeof value === 'number') return `${Number(value.toPrecision(4))}${info.unit ? ` ${info.unit}` : ''}`;
+  if (value && typeof value === 'object') return '…';
+  return String(value ?? '—');
+}
+
+function amount(value, info = {}) {
+  const { min, max } = info;
+  if (typeof value !== 'number' || min == null || max == null || max <= min) return null;
+  if (min > 0 && max / min >= 100) return Math.log(Math.max(value, min) / min) / Math.log(max / min);
+  return (value - min) / (max - min);
+}
+
+function settingsColumn(name, kind) {
+  const values = settings.get(name);
+  if (!values) return html`<div><t-section>Settings</t-section><p class="hint">Reading…</p></div>`;
+  const infos = ((S.kinds.find((k) => k.kind === kind) || {}).settings) || [];
+  const names = infos.length ? infos.map((i) => i.name) : Object.keys(values).filter((n) => n !== 'kind');
+  const rows = names.filter((n) => n in values).map((n) => {
+    const info = infos.find((i) => i.name === n);
+    const along = amount(values[n], info);
+    return html`<span class="setting-name">${n}</span>${along == null ? html`<span></span>` : html`<t-ladder value="${along}"></t-ladder>`}<span class="v">${shownValue(values[n], info)}</span>`;
+  });
+  return html`<div><t-section>Settings</t-section>${rows.length ? html`<div class="values">${rows}</div>` : html`<p class="hint">None.</p>`}</div>`;
+}
 
 function moduleDetail(name) {
   const module = S.modules.get(name);
   if (!module) return null;
-  const mine = S.connections.filter((c) => c.from.of === name || c.to.of === name);
-  const ports = module.ports
-    ? [...module.ports.inputs.map((p) => [p.name, `in · ${p.kind}${p.grid ? ` · ${p.grid[0]}×${p.grid[1]}` : ''}${p.span ? ` · ${p.span}` : ''}${p.several ? '' : ' · one'}`]),
-      ...module.ports.outputs.filter((p) => p.kind !== 'lights').map((p) => [p.name, `out · ${p.kind}`])]
-    : [];
+  const main = name === 'clock';
   const clockless = needsClock(name);
+  const problems = problemsOf(name, clockless.length ? [`${name} has no clock connected, so it does not play.`] : []);
+  const ports = module.ports || { inputs: [], outputs: [] };
+  const rows = [
+    ...ports.inputs.map((p) => ({ name: p.name, kind: p.kind, point: `${name}.${p.name}`, type: 'input' })),
+    ...ports.outputs.filter((p) => p.kind !== 'lights').map((p) => ({ name: p.name, kind: p.kind, point: `${name}.${p.name}`, type: 'output' })),
+  ];
+  const state = stateOf(name);
+  const fix = clockless.length && mainClockOutput() ? primary('Connect the main clock', 'clock') : '';
   return {
-    heading: name,
-    kind: name === 'clock' ? `${module.kind} · the main clock` : module.kind,
-    problem: clockless.length > 0,
+    heading: clockless.length ? `${name} has no clock` : name,
+    kind: [main ? 'the main clock' : module.kind, state].filter(Boolean).join(' · '),
+    problem: problems.length > 0,
+    wide: true,
     body: html`
-      ${clockless.length ? note(`Without a clock connected to ${clockless.join(', ')}, it does not play. Drag a clock output to it, such as clock.clock.`, true) : ''}
-      <t-section>Jacks</t-section>${facts(ports)}
-      <t-section>Connections · ${mine.length}</t-section>${list(mine)}
-      ${name === 'clock' ? html`<p class="hint">The main clock belongs to the project: it cannot be removed.</p>` : ''}`,
-    actions: html`
-      ${['synth', 'gain', 'keyboard'].includes(module.kind) ? button('Use a preset…', 'use-preset') : ''}
-      ${button('Save as a preset…', 'save-preset')}
-      ${name === 'clock' ? '' : danger('Remove', 'remove')}`,
+      ${problems.map((p) => note(p, true))}
+      <div class="columns">${jacksColumn(rows)}${settingsColumn(name, module.kind)}</div>
+      ${main ? html`<p class="hint">The main clock belongs to the project: it cannot be removed.</p>` : ''}`,
+    actions: main ? fix : html`${fix}${button('Preset', 'preset')}${button('Duplicate', 'duplicate')}${danger('Remove', 'remove')}`,
   };
 }
+
+async function readSettings(name) {
+  try {
+    const values = await patch.settingsOf(name);
+    const before = JSON.stringify(settings.get(name));
+    settings.set(name, values);
+    if (JSON.stringify(values) !== before) changed('page');
+  } catch {
+    // A module removed meanwhile has no settings to show.
+  }
+}
+
+// ---------- a device ----------
 
 function deviceDetail(name) {
   const device = deviceInfo(name);
   if (!device) return null;
-  const mine = S.connections.filter((c) => c.from.of === name || c.to.of === name);
   const o = device.offers || {};
   const offers = [
     o.pads && `${o.pads.rows} rows × ${o.pads.columns} columns of pads, with a button beside each row`,
@@ -107,38 +195,32 @@ function deviceDetail(name) {
     o.midi_input && 'a MIDI input, for notes and MIDI clock',
     o.channels && `${o.channels} channels`,
   ].filter(Boolean);
-  const replaceable = ['grid', 'gamepad', 'midi-synth', 'midi-controller'].includes(device.kind);
+  const replaceable = REPLACEABLE.includes(device.kind);
   const live = isLive(device);
+  const system = isSoundCard(name) && !S.devices.has(name);
+  const problems = problemsOf(name, live ? [] : [`${name} is not plugged in, so its connections do nothing.`]);
+  const rows = deviceJacks(device).filter((j) => j.point).map((j) => ({ name: j.name, kind: j.kind, point: j.point, type: 'point' }));
+  let actions = '';
+  if (!live && replaceable) actions = html`${primary('Use another device…', 'replace')}${danger('Remove', 'remove')}`;
+  else if (!system) actions = html`${replaceable ? button('Replace…', 'replace') : ''}${danger('Remove', 'remove')}`;
   return {
-    heading: name,
-    kind: `${device.kind}${live ? '' : ' · missing'}`,
-    problem: !live,
+    heading: live ? name : `${name} is not plugged in`,
+    kind: device.kind,
+    problem: problems.length > 0,
+    wide: true,
     body: html`
-      ${facts([['looks for', device.looks_for], ['connected as', device.connected || 'nothing: it is missing']])}
-      ${live ? '' : note('Its connections do nothing until it is plugged in, and Trama connects it by itself then. Trama never picks another in its place: replace it below.', true)}
-      <t-section>Offers</t-section>${offers.length ? html`<ul class="plain">${offers.map((t) => html`<li>${t}</li>`)}</ul>` : html`<p class="hint">Nothing known.</p>`}
-      <t-section>Connections · ${mine.length}</t-section>${list(mine)}
-      ${replaceable ? html`<t-section>Replace with another ${device.kind}</t-section><div data-replacements><p class="hint">Looking…</p></div>` : ''}
-      ${isSoundCard(name) && !S.devices.has(name) ? html`<p class="hint">The system's default.</p>` : ''}`,
-    actions: isSoundCard(name) && !S.devices.has(name) ? '' : danger('Remove from the project', 'remove'),
+      ${problems.map((p) => note(p, true))}
+      ${live ? '' : html`<p class="hint">Trama connects it by itself once it is plugged in, and never picks another in its place.</p>`}
+      ${facts([['looks for', device.looks_for], ['connected as', device.connected || 'nothing']])}
+      <div class="columns">${jacksColumn(rows)}
+        <div><t-section>Offers</t-section>${offers.length ? html`<ul class="plain">${offers.map((t) => html`<li>${t}</li>`)}</ul>` : html`<p class="hint">Nothing known.</p>`}</div>
+      </div>
+      ${system ? html`<p class="hint">The system's default.</p>` : ''}`,
+    actions,
   };
 }
 
-async function fillReplacements(name) {
-  const device = deviceInfo(name);
-  let others = [];
-  try {
-    others = (await patch.devices()).others.filter((o) => o.kind === device.kind);
-  } catch (error) {
-    refused(error);
-    return;
-  }
-  const holder = $('[data-replacements]', sheet);
-  if (!holder || !V.selected || V.selected.box !== name) return;
-  fill(holder, others.length
-    ? others.map((o) => html`<div class="choice"><span>${o.name}</span><t-button look="drawn" data-act="replace" data-with="${o.name}">Use this one</t-button></div>`)
-    : html`<p class="hint">No other ${device.kind} is plugged in.</p>`);
-}
+// ---------- a cable, a jack, a control ----------
 
 function cableDetail(text) {
   const cable = cableOf(text);
@@ -150,14 +232,14 @@ function cableDetail(text) {
   // A control connected to an input that has a light of the same name
   // can light it back.
   const lightable = cable.kind === 'control' && fromDevice && lightsOf(c.to.of).has(c.to.port);
-  let transform = '';
+  let transformer = '';
   const port = portOf(c.to.of, c.to.port, 'inputs');
   const moves = travel(c.from);
   if (connections.length === 1 && cable.kind === 'control' && port && port.span && moves) {
     const [low, high] = port.span.split('..');
     const map = (c.map || `${moves[0]}..${moves[1]}:${low}..${high}`).match(/^(-?[\d.]+)\.\.(-?[\d.]+):(-?[\d.]+)\.\.(-?[\d.]+)$/) || [];
     const field = (key, label, value) => html`<label class="setting"><span>${label}</span><t-field data-map="${key}" value="${value}" label="${label}"></t-field></label>`;
-    transform = html`<t-section>Transform</t-section>
+    transformer = html`<t-section>Transform</t-section>
       <div class="pairs">
         ${field('from-low', 'control from', map[1] ?? moves[0])}${field('from-high', 'to', map[2] ?? moves[1])}
         ${field('to-low', `${c.to.port} from`, map[3] ?? low)}${field('to-high', 'to', map[4] ?? high)}
@@ -171,12 +253,12 @@ function cableDetail(text) {
     kind: connections.length > 1 ? `${connections.length} connections` : '',
     problem: cable.missing,
     body: html`
+      ${cable.missing ? note('One end is a device that is not plugged in: this does nothing until it is.', true) : ''}
       ${list(connections)}
       ${lightable ? html`<div class="row-of"><t-button toggle light="lights" data-act="light-back" ${flag('on', backs.length > 0)}>Light back</t-button>
         <span class="hint">${backs.length ? 'Its light shows on the control.' : 'Its light does not come back.'}</span></div>` : ''}
       ${backs.length && !lightable ? html`<t-section>Light back</t-section>${list(backs)}` : ''}
-      ${cable.missing ? note('One end is a missing device: this does nothing until it is plugged in.', true) : ''}
-      ${transform}`,
+      ${transformer}`,
     actions: danger(`Disconnect${connections.length > 1 ? ` all ${connections.length}` : ''}`, 'disconnect'),
   };
 }
@@ -188,16 +270,19 @@ function inputDetail(point) {
   const from = S.connections.filter((c) => c.to.text === point);
   const shape = port.grid ? `, shaped like a grid of ${port.grid[0]} × ${port.grid[1]}` : port.keyboard ? ', shaped like a keyboard' : '';
   const clockless = port.kind === 'clock' && !from.length;
+  let actions = '';
+  if (clockless && mainClockOutput()) actions = primary('Connect the main clock', 'clock-input');
+  else if (port.kind === 'control') actions = primary('Learn', 'learn');
   return {
-    heading: point,
+    heading: clockless ? `${point} has no clock` : point,
     kind: `input · ${port.kind}`,
     problem: clockless,
     body: html`
+      ${clockless ? note(`Without a clock connected here, ${module} does not play.`, true) : ''}
       <p class="hint">${port.kind}${shape}${port.span ? `, ${port.span}` : ''}, ${port.several ? 'takes several connections' : 'takes one connection'}${lightsOf(module).has(name) ? ', with a light output of the same name' : ''}.</p>
       <t-section>Connected from</t-section>${list(from)}
-      ${clockless ? note('Without a clock connected here, it does not play. Drag a clock output here, such as clock.clock.', true) : ''}
-      <p class="hint">${port.kind === 'control' ? 'Drag a control here, or press Learn and move one.' : 'Drag an output here to connect it.'}</p>`,
-    actions: port.kind === 'control' ? html`<t-button slot="actions" look="primary" data-act="learn">Learn</t-button>` : '',
+      <p class="hint">${port.kind === 'control' ? 'Drag a control here, or press Learn and move one.' : 'Drag an output here to connect it, or press Enter on a jack.'}</p>`,
+    actions,
   };
 }
 
@@ -207,7 +292,7 @@ function outputDetail(point) {
   return {
     heading: point,
     kind: `output · ${port.kind}`,
-    body: html`<t-section>Connected to</t-section>${list(S.connections.filter((c) => c.from.text === point))}<p class="hint">Drag it to an input to connect it.</p>`,
+    body: html`<t-section>Connected to</t-section>${list(S.connections.filter((c) => c.from.text === point))}<p class="hint">Drag it to an input to connect it, or press Enter on its jack.</p>`,
   };
 }
 
@@ -229,14 +314,15 @@ function pointDetail(point) {
       ${inputs.length ? html`<label class="setting"><span>to</span><t-select data-zone-to value="${inputs[0]}" label="Connect to">${inputs.map((i) => html`<option value="${i}">${i}</option>`)}</t-select></label>`
         : html`<p class="hint">No input of the patch takes ${many ? 'a zone' : 'one control'}.</p>`}
       <p class="hint">A pad already in a zone keeps its zone and gets one more connection; its light stays with the zone.</p>`;
-    actions = html`${button('Clear the selection', 'zone-clear')}${inputs.length ? html`<t-button slot="actions" look="primary" data-act="zone-connect">Connect</t-button>` : ''}`;
+    actions = html`${button('Clear the selection', 'zone-clear')}${inputs.length ? primary('Connect', 'zone-connect') : ''}`;
   } else if (!mine.length) {
     more = note('Not connected. Drag it to an input, or select an input and press Learn.');
   }
+  const missing = Boolean(device) && !isLive(device);
   return {
     heading: point,
-    kind: device && !isLive(device) ? 'its device is missing' : '',
-    problem: device && !isLive(device),
+    kind: missing ? 'its device is not plugged in' : '',
+    problem: missing,
     body: html`<p class="hint">${describe(point)}.</p><t-section>Connections</t-section>${list(mine)}${more}`,
     actions,
   };
@@ -264,118 +350,41 @@ export function startDetail() {
     const target = event.target.closest('[data-act]');
     if (target && !target.hasAttribute('disabled')) act(target.dataset.act, target);
   });
+  setInterval(() => {
+    // Controls move settings too, and nothing says so.
+    if (!document.hidden && V.selected && V.selected.type === 'module' && !sheet.hidden) readSettings(V.selected.box);
+  }, SETTINGS_EVERY);
 }
 
-async function act(what, target) {
+function act(what, target) {
   const s = V.selected;
   switch (what) {
+    case 'select':
+      V.selected = { type: target.dataset.type, point: target.dataset.point };
+      return changed('page');
     case 'learn': return learn(s.point);
-    case 'learn-cancel': return V.learning && V.learning.abort.abort();
+    case 'learn-cancel': return cancelLearning();
     case 'disconnect': return disconnect(s.text);
     case 'light-back': return lightBackTo(s.text, target.on);
-    case 'transform': return transform(s.text, false);
-    case 'untransform': return transform(s.text, true);
-    case 'remove': return removeBox(s.box);
-    case 'replace': {
-      const done = await attempt(() => patch.replace(s.box, target.dataset.with));
-      if (done !== undefined) say(`${s.box} is now ${target.dataset.with}`);
-      return undefined;
+    case 'transform': {
+      const value = (key) => $(`[data-map="${key}"]`, sheet).value.trim();
+      const curve = $('[data-curve]', sheet).value;
+      const map = `${value('from-low')}..${value('from-high')}:${value('to-low')}..${value('to-high')}`;
+      return transform(cableOf(s.text).connections[0], map, curve === 'linear' ? undefined : curve);
     }
+    case 'untransform': return transform(cableOf(s.text).connections[0]);
+    case 'remove': return removeBox(s.box);
+    case 'duplicate': return duplicate(s.box);
+    case 'preset': return presetMenu(s.box, target);
+    case 'replace': return replaceMenu(s.box, target);
+    case 'clock': return connectClock(s.box);
+    case 'clock-input': return connectClock(ownerOf(s.point), s.point);
     case 'zone-connect':
       return drop({ side: 'sends', point: zoneText() }, { side: 'receives', point: $('[data-zone-to]', sheet).value });
     case 'zone-clear':
       V.zone = null;
       V.selected = null;
       return changed('page');
-    case 'save-preset': return savePreset(s.box);
-    case 'use-preset': return usePreset(s.box);
     default: return undefined;
   }
-}
-
-async function disconnect(text) {
-  const cable = cableOf(text);
-  if (!cable) return;
-  await attempt(() => patch.disconnect(cable.connections));
-  V.selected = null;
-  changed('patch');
-}
-
-// Disconnects the cable that is selected, as Delete does.
-export function disconnectSelected() {
-  if (V.selected && V.selected.type === 'cable') disconnect(V.selected.text);
-}
-
-async function lightBackTo(text, on) {
-  const cable = cableOf(text);
-  if (!cable) return;
-  for (const c of cable.connections) {
-    const back = lightBack(c);
-    if (on && !back) await attempt(() => patch.connect(c.from.text, c.to.text, { lights: true, map: c.map, curve: c.curve }));
-    if (!on && back) await attempt(() => patch.disconnect([back], false));
-  }
-  changed('patch');
-}
-
-async function transform(text, remove) {
-  const c = cableOf(text).connections[0];
-  if (remove) {
-    await attempt(() => patch.connect(c.from.text, c.to.text, { lights: false }));
-  } else {
-    const value = (key) => $(`[data-map="${key}"]`, sheet).value.trim();
-    const curve = $('[data-curve]', sheet).value;
-    await attempt(() => patch.connect(c.from.text, c.to.text, {
-      map: `${value('from-low')}..${value('from-high')}:${value('to-low')}..${value('to-high')}`,
-      curve: curve === 'linear' ? undefined : curve,
-      lights: false,
-    }));
-  }
-  changed('patch');
-}
-
-async function removeBox(name) {
-  if (S.modules.has(name)) {
-    const count = S.connections.filter((c) => c.from.of === name || c.to.of === name).length;
-    const sure = await confirm({
-      heading: `Remove ${name}?`,
-      lead: count ? `Its ${count} connection${count === 1 ? '' : 's'} go too.` : 'Nothing is connected to it.',
-      label: 'Remove',
-    });
-    if (!sure) return;
-  }
-  const done = await keepingChanges((discard) => patch.remove(name, discard), 'remove it');
-  if (done === undefined) return;
-  V.selected = null;
-  changed('page');
-}
-
-// Waits for a control of the project to move, and connects it to `to`.
-async function learn(to) {
-  if (V.learning) return;
-  const port = portOf(ownerOf(to), partOf(to), 'inputs');
-  const abort = new AbortController();
-  let left = LEARN_SECONDS;
-  const message = say(`Learning ${to}: move a control · ${left} s`, { live: true, action: { label: 'Cancel', run: () => abort.abort() } });
-  V.learning = { to, shape: port && port.grid ? 'grid' : port && port.keyboard ? 'keyboard' : 'one', abort };
-  const timer = setInterval(() => {
-    left = Math.max(0, left - 1);
-    message.element.firstChild.textContent = `Learning ${to}: move a control · ${left} s`;
-  }, 1000);
-  changed('page');
-  try {
-    const made = await patch.learn(to, abort.signal);
-    message.end();
-    if (made.length) {
-      say(`Connected ${made[0].text}`);
-      V.selected = { type: 'cable', text: made[0].text };
-    } else {
-      say('No control moved');
-    }
-  } catch (error) {
-    message.end();
-    if (error.name !== 'AbortError') refused(error);
-  }
-  clearInterval(timer);
-  V.learning = null;
-  changed('patch');
 }

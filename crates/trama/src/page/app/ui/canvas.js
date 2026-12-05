@@ -14,6 +14,7 @@
 // - on the bare floor: a click clears the selection, a drag pans.
 
 import * as patch from '../actions/patch.js';
+import { remember } from '../actions/undo.js';
 import { S, V, changed, clearPicks } from '../core/store.js';
 import { canMeet, cableOf, columns, deviceList, isDevice, ownerOf, pairsOf, placeOf, reach } from '../core/patch.js';
 import { zoneText } from '../core/zones.js';
@@ -21,9 +22,11 @@ import { $, $$ } from '../lib/html.js';
 import { follow, under } from '../lib/pointer.js';
 import { drawBoxes } from './boxes.js';
 import { drawCables } from './cables.js';
+import { offerUndo } from './edit.js';
 import { attempt, say } from './messages.js';
+import { placeSheet } from './sheet.js';
 
-const ENDS = '[data-sends], [data-receives], [data-group-sends], [data-group-receives]';
+export const ENDS = '[data-sends], [data-receives], [data-group-sends], [data-group-receives]';
 const SENDS = '[data-sends], [data-group-sends]';
 const RECEIVES = '[data-receives], [data-group-receives]';
 
@@ -31,7 +34,6 @@ const stage = $('#stage');
 const world = $('#world');
 const boxes = $('#boxes');
 const layer = $('#cables');
-const sheet = $('#detail');
 
 export function drawCanvas() {
   drawBoxes(boxes);
@@ -53,6 +55,7 @@ export function queueCables() {
   requestAnimationFrame(() => {
     cablesQueued = false;
     drawCables();
+    placeSheet({ move: false });
   });
 }
 
@@ -85,9 +88,7 @@ export async function arrangeAll() {
 }
 
 function sizeWorld() {
-  // Room on the right for the detail's sheet, so the canvas can always
-  // scroll a box out from under it.
-  const right = 200 + (sheet.hidden ? 0 : sheet.offsetWidth);
+  const right = 200;
   // Never smaller than what is in view, so the view does not jump when
   // a box goes or the sheet closes.
   let width = stage.scrollLeft + stage.clientWidth;
@@ -98,20 +99,6 @@ function sizeWorld() {
   }
   world.style.width = `${width}px`;
   world.style.height = `${height}px`;
-}
-
-// Scrolls the canvas so the box named `name` is not under the detail's
-// sheet.
-export function uncover(name) {
-  const box = $(`t-box[data-box="${CSS.escape(name)}"]`, boxes);
-  if (!box || sheet.hidden) return;
-  sizeWorld();
-  const left = box.offsetLeft - stage.scrollLeft;
-  const top = box.offsetTop - stage.scrollTop;
-  const under = left + box.offsetWidth > sheet.offsetLeft
-    && top < sheet.offsetTop + sheet.offsetHeight
-    && top + box.offsetHeight > sheet.offsetTop;
-  if (under) stage.scrollBy({ left: left + box.offsetWidth - sheet.offsetLeft + 32, behavior: 'smooth' });
 }
 
 // Where a point of the window is on the canvas.
@@ -233,7 +220,7 @@ function pressHead(event, box) {
 
 // What a jack, a chip or a folded group stands for, or null for a folded
 // group that is not one end.
-function endOf(element) {
+export function endOf(element) {
   const d = element.dataset;
   if (d.sends) return { side: 'sends', point: d.sends };
   if (d.receives) return { side: 'receives', point: d.receives };
@@ -282,6 +269,7 @@ function pressJack(event, jack) {
       layer.dragging = null;
       clearTargets();
       if (moving && started) S.connections.push(moving);
+      const kept = moving && remember([moving]);
       if (!moved) {
         if (started) drawCables();
         else if (end.group) toggleFold(jack.dataset.fold);
@@ -297,7 +285,7 @@ function pressJack(event, jack) {
         const done = await attempt(() => patch.disconnect([moving]));
         if (done === undefined) return;
         if (other) await drop(origin, endOf(other), { map: moving.map, curve: moving.curve });
-        else say(`Disconnected ${moving.text}`);
+        else offerUndo(`Disconnected ${moving.text}`, kept);
         changed('patch');
         return;
       }

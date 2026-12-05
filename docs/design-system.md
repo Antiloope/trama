@@ -122,12 +122,12 @@ are. In short:
 | `<t-frame>` | a drawn frame named by its `label` |
 | `<t-row>` | a row of a drawn list: its jacks' colours, a count or a `state`; `selected` |
 | `<t-empty>` | where nothing is yet: a dashed outline and a line on how to fill it |
-| `<t-box>` | a module's or a device's front: head, middle, strip of `<t-jack>`s; `selected`, `held`, `device`, `missing` |
+| `<t-box>` | a module's or a device's front: head, middle, strip of `<t-jack>`s; `selected`, `held`, `device`, `missing`; `light="missing"` lights a device red too |
 | `<t-jack>` | a jack: `kind`, `dir`, `name`, `connected`, `selected`; `count` folds that many jacks into one, `picked` numbers it among those picked for one drag, `colour` rings it in another token's colour; `target` and `dim` while a cable is dragged |
-| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose` |
-| `<t-sheet>` | the detail of what is selected, on frosted glass, with a leader line to its box; `problem` |
+| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose`, and right-clicked, which fires `menu` |
+| `<t-sheet>` | the detail of what is selected, on frosted glass, with a leader line to its box, from below it or across from beside it; `problem` |
 | `<t-menu>` | a floating menu of `items`, with submenus, shortcuts, a chosen dot and destructive rows |
-| `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary |
+| `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary, as the focus stays on the dialog when it has no field |
 | `<t-message>`, `say()` | a short message at the bottom centre: 4 s, 8 s with an action, or until a live one ends |
 | `<t-banner>` | a problem with the whole page, across the top until it is gone |
 | `<t-tooltip>` | a drawn label with a name and a shortcut, after half a second or on keyboard focus |

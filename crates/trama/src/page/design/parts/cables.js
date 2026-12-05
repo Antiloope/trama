@@ -13,7 +13,8 @@
 // line of light along a cable whose light comes back along it. `count`
 // marks a cable that stands for several, with ×4 at its lowest point.
 // A cable with an `id` can be clicked, which fires `choose` with the id
-// as `detail`; `selected` makes it glow. `dragging` is one more cable,
+// as `detail`, and right-clicked, which fires `menu` with { id, x, y },
+// the pointer's place in the window; `selected` makes it glow. `dragging` is one more cable,
 // with a plug only at `from`, that follows the pointer while it is
 // dragged.
 
@@ -73,6 +74,13 @@ class Cables extends HTMLElement {
       if (!hit) return;
       event.stopPropagation();
       this.dispatchEvent(new CustomEvent('choose', { detail: hit.dataset.id, bubbles: true }));
+    });
+    this.svg.addEventListener('contextmenu', (event) => {
+      const hit = event.target.closest?.('.hit');
+      if (!hit) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.dispatchEvent(new CustomEvent('menu', { detail: { id: hit.dataset.id, x: event.clientX, y: event.clientY }, bubbles: true }));
     });
   }
 

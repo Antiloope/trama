@@ -173,20 +173,35 @@ once see the same project and its changes.
   project uses and those plugged in that it does not. Dragging a row onto
   the canvas, or clicking it, adds a module from its settings or a preset,
   or a device. The Sounds view lists the project's samples. At its foot
-  are the main clock, to play and stop it and set its tempo, the warnings,
-  and the sound card.
+  are the main clock, to play and stop it and set its tempo, the warnings
+  that belong to no box, and the sound card.
 - The patch is a canvas: a box for each device and module, a cable for each
   connection, coloured by what it carries: audio, control, notes, clock,
   and the light back to a control, drawn over its press. A grid's box draws
   its pads, coloured by the zone each one goes to. A missing device and its
-  cables stand out, and so does a `clock` input with no clock connected.
-  The buttons at the bottom hide or show the cables of each kind, and
-  Arrange lays every box out in columns again.
-- Clicking a box, a jack or a cable shows its detail beside the canvas,
-  with what can be done to it: remove a box or replace a missing device,
-  keep a module's settings as a preset, learn the next control that moves into an input, set a
-  cable's map and curve, disconnect it. Delete disconnects the selected
-  cable, and Escape clears the selection.
+  cables stand out, and so does a `clock` input with no clock connected; a
+  box with a warning lights red. The buttons at the bottom hide or show
+  the cables of each kind, and Arrange lays every box out in columns again.
+- Clicking a box, a jack or a cable shows its detail on a sheet at the top
+  of the view, with a line down to what is selected. A module's detail
+  lists its jacks, each with where it goes, and its settings, each with a
+  ladder; a device's lists its jacks and what it offers. A problem turns
+  the sheet red, says what is wrong and offers its fix: connect the main
+  clock to a module that has none, use another device in place of a
+  missing one. From the detail a module takes a preset or is kept as one,
+  is duplicated or removed; a device is replaced or removed; an input
+  learns the next control that moves; a cable gets a map and a curve, its
+  light back, or is disconnected.
+- Right-clicking a box opens its menu: Preset, Duplicate, Learn a control
+  and Remove, or Replace and Remove for a device; right-clicking a cable
+  offers its light back and Disconnect. Removing a module or disconnecting
+  cables says so with an Undo, which puts back the module, its settings,
+  its place and its cables, or the cables. Delete or Backspace removes
+  what is selected, ⌘D (Ctrl+D) duplicates a module, and Escape clears the
+  selection.
+- Every box and jack takes the keyboard's focus. Enter on a jack lists the
+  jacks a cable from it can go to, and connects the one chosen; Enter on a
+  box selects it, and the menu key or Shift+F10 opens its menu.
 - Dragging from what produces to what receives connects them; dragging
   from an input with one cable moves that cable, or lets it go. Dragging
   across a grid's pads marks a zone, or one pad. Dragging the bare

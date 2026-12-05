@@ -32,6 +32,8 @@ const STYLE = `
 :host([target]) .hole { box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.6), 0 0 10px var(--kind); }
 :host([selected]) .hole { box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.6), 0 0 0 3px var(--lit), 0 0 10px var(--lit); }
 :host([picked]) .hole { box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.6), 0 0 0 3px var(--accent); }
+:host(:focus-visible) { outline: none; }
+:host(:focus-visible) .hole { outline: var(--focus-ring); }
 .name {
   max-width: 40px;
   overflow: hidden;

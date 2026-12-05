@@ -27,6 +27,7 @@ dialog {
   font-family: var(--font-ui);
   overflow: auto;
 }
+dialog:focus-visible { outline: none; }
 dialog::backdrop { background: var(--scrim, rgba(8, 7, 10, 0.55)); }
 dialog[open] { display: flex; flex-direction: column; gap: 16px; padding: 22px 22px 18px; }
 :host([inline]) dialog { position: static; margin: 0; }
@@ -42,7 +43,7 @@ class Dialog extends HTMLElement {
 
   constructor() {
     super();
-    const root = shade(this, STYLE, `<dialog part="dialog" aria-labelledby="heading">
+    const root = shade(this, STYLE, `<dialog part="dialog" tabindex="-1" aria-labelledby="heading">
       <h2 id="heading"></h2><p class="lead"><slot name="lead"></slot></p>
       <slot></slot><div class="actions"><slot name="actions"></slot></div></dialog>`);
     this.dialog = root.querySelector('dialog');
@@ -81,6 +82,9 @@ class Dialog extends HTMLElement {
     this.opener = active;
     this.dialog.returnValue = '';
     this.dialog.showModal();
+    // The browser focuses the first button, Cancel, which ↵ would press:
+    // with no field to fill, the focus stays on the dialog instead.
+    if (!this.querySelector(':not([slot="actions"]):is(t-field, t-select, t-choices, t-number, input, textarea, select)')) this.dialog.focus();
   }
 
   close(value = '') {

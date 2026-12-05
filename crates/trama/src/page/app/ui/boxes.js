@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The boxes of the canvas: a <t-box> for each module and device, with
-// what it does in its middle and its jacks along its strip. A box stays
-// the same element while the project changes, so it keeps its place in a
-// transition; only its middle or its jacks are written again when they
-// change.
+// what it does in its middle and its jacks along its strip, and what is
+// wrong with it, which lights it red. A box stays the same element while
+// the project changes, so it keeps its place in a transition; only its
+// middle or its jacks are written again when they change. Boxes and jacks
+// take the keyboard's focus.
 
 import { S, V } from '../core/store.js';
-import { deviceJacks, deviceList, isLive, moduleJacks, needsClock, placeOf, portOf, spareControls, zoneColours, devicePoints } from '../core/patch.js';
+import {
+  deviceJacks, deviceList, isLive, moduleJacks, needsClock, placeOf, portOf, spareControls, warningsOf, zoneColours, devicePoints,
+} from '../core/patch.js';
 import { cells, inZone } from '../core/zones.js';
 import { $$, fill, flag, html } from '../lib/html.js';
 
@@ -29,6 +32,7 @@ export function drawBoxes(container) {
     if (!element) {
       element = document.createElement('t-box');
       element.dataset.box = name;
+      element.tabIndex = 0;
       element.append(document.createElement('div'));
       element.firstElementChild.className = 'middle';
       container.append(element);
@@ -60,23 +64,27 @@ function jackMarkup(jack) {
   const end = jack.end
     ? jack.end.group ? html`data-group-${jack.end.side}="${jack.end.group}"` : html`data-${jack.end.side}="${jack.end.point}"`
     : '';
-  return html`<t-jack slot="jacks" dir="${jack.dir}" kind="${jack.kind}" name="${jack.name}" data-anchor="${jack.anchor}" ${end}
+  return html`<t-jack slot="jacks" tabindex="${jack.end ? 0 : -1}" role="button" dir="${jack.dir}" kind="${jack.kind}" name="${jack.name}" data-anchor="${jack.anchor}" ${end}
     ${jack.fold ? html`data-fold="${jack.fold}"` : ''} ${jack.count ? html`count="${jack.count}"` : ''} ${jack.colour ? html`colour="${jack.colour}"` : ''}
     ${picked ? html`picked="${picked}"` : ''} ${flag('connected', jack.connected)}
     ${flag('selected', jack.pending || (jack.point && selectedPoint() === jack.point))} title="${jack.point || jack.name}"></t-jack>`;
 }
 
+const problem = (text) => html`<span class="problem"><t-icon name="error"></t-icon>${text}</span>`;
+const warned = (count) => `${count} warning${count === 1 ? '' : 's'}`;
+
 function moduleBox(module) {
   const clockless = needsClock(module.name);
+  const warnings = warningsOf(module.name);
   return {
     attributes: {
       name: module.name,
       kind: module.name === 'clock' ? 'main clock' : module.kind,
-      light: clockless.length ? 'missing' : 'live',
+      light: clockless.length || warnings.length ? 'missing' : 'live',
       selected: selectedBox() === module.name,
     },
     place: placeOf(module.name),
-    middle: html`${middleOf(module)}${clockless.length ? html`<span class="problem"><t-icon name="error"></t-icon>needs a clock</span>` : ''}`,
+    middle: html`${middleOf(module)}${clockless.length ? problem('needs a clock') : warnings.length ? problem(warned(warnings.length)) : ''}`,
     jacks: html`${moduleJacks(module.name).map(jackMarkup)}`,
   };
 }
@@ -105,10 +113,14 @@ function middleOf(module) {
 
 function deviceBox(device) {
   const missing = !isLive(device);
+  // A device that is not plugged in says so already.
+  const warnings = missing ? [] : warningsOf(device.name);
   return {
-    attributes: { name: device.name, kind: device.kind, device: true, missing, selected: selectedBox() === device.name },
+    attributes: {
+      name: device.name, kind: device.kind, device: true, missing, light: warnings.length ? 'missing' : null, selected: selectedBox() === device.name,
+    },
     place: placeOf(device.name),
-    middle: html`${padsOf(device)}${sparesOf(device)}`,
+    middle: html`${padsOf(device)}${sparesOf(device)}${warnings.length ? problem(warned(warnings.length)) : ''}`,
     jacks: html`${deviceJacks(device).map(jackMarkup)}`,
   };
 }

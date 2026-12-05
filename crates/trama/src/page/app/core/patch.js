@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // What the page works out from the store to draw the patch: the boxes'
-// jacks, the cables between them, and where a drag of many cables lands.
+// jacks, the cables between them, where a drag of many cables lands, and
+// what is wrong with a box.
 // Everything here only reads the store; the server stays the one that
 // decides, and refuses with its reason whatever the page got wrong.
 
@@ -120,6 +121,43 @@ export function needsClock(name) {
     .filter((p) => p.kind === 'clock')
     .map((p) => `${name}.${p.name}`)
     .filter((point) => !S.connections.some((c) => c.to.text === point));
+}
+
+// ---------- what a box is doing, and what is wrong with it ----------
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The server's warnings about box `name`: those that start with its name,
+// or say what of it they are about ("clip 2 of track 1 of loops").
+export function warningsOf(name) {
+  const about = new RegExp(`(^|^device | of )${escapeRegExp(name)}([ :,(]|$)`);
+  return S.warnings.filter((warning) => about.test(warning));
+}
+
+// The warnings about no box, for the whole page.
+export function looseWarnings() {
+  const names = [...S.modules.keys(), ...deviceList().map((d) => d.name)];
+  return S.warnings.filter((warning) => !names.some((name) => warningsOf(name).includes(warning)));
+}
+
+// What a module is doing, in a word or two: a clock or what follows one
+// plays or is stopped, a recorder records.
+export function stateOf(name) {
+  const module = S.modules.get(name);
+  if (!module) return '';
+  const playing = [...S.transport.values()].some((t) => t.playing);
+  if (module.kind === 'clock') return (S.transport.get(name) || {}).playing ? 'playing' : 'stopped';
+  if (module.kind === 'recorder') return S.takes.get(name) || 'stopped';
+  if (needsClock(name).length) return 'no clock';
+  const follows = S.connections.some((c) => c.to.of === name && (portOf(name, c.to.port, 'inputs') || {}).kind === 'clock');
+  if (!follows) return '';
+  return playing ? 'playing' : 'stopped';
+}
+
+// The main clock's clock output, which a module with no clock can take.
+export function mainClockOutput() {
+  const port = ((S.modules.get('clock') || {}).ports || { outputs: [] }).outputs.find((p) => p.kind === 'clock');
+  return port ? `clock.${port.name}` : null;
 }
 
 const pointOfConnection = (text) => {
