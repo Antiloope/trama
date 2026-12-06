@@ -911,6 +911,30 @@ sentences, so the page tells which box one is about from the name it
 starts with, or the box it says it is of; the warnings about no box stay
 at the foot of the panel.
 
+## One finder for everything, ranked on the page
+
+Placing a module or a device, opening a project, changing a setting and
+doing an action all start from one finder, ⌘K, rather than from a dialog
+or a button each: the page has fewer controls to learn, and anything is a
+few letters away. It replaces the dialogs that added a module or a device,
+and the Arrange button. The page ranks the results itself as the person
+types: every list is short and already in the store, so a request per key
+would only add a delay. What was chosen lately is kept by the browser,
+like the theme, since it belongs to the person at that screen.
+
+⌘↵ connects what the finder places to what is selected, so a patch can be
+built from the keyboard alone. Between two boxes it makes the cable a
+person would most often draw, the first of notes, audio and clock that one
+sends and the other takes, by the same rules as a drag; it never picks a
+device's control, which only the person can say.
+
+Each kind of module says what it does and has its jacks in
+`GET /api/kinds`. The jacks come from the core, from a module of that kind
+made with the default settings, so the page draws a kind's face before it
+is placed without writing its ports twice. A project's preview comes from
+`GET /api/sketch`, which reads its files and opens nothing, so looking at
+a project never stops the one that plays.
+
 ## The canvas is part of the project
 
 Where each box sits on the page's canvas is saved in `trama.yaml`, so

@@ -369,11 +369,12 @@
 
 <section id="dialogs">
   <h2>Dialogs</h2>
-  <p>A drawn sheet over a floor that darkens. The title asks, one line explains, and one primary action sits at the right. Esc cancels and ↵ presses the primary action. <code>&lt;t-dialog&gt;</code></p>
+  <p>A drawn sheet over a floor that darkens. The title asks, one line explains, and one primary action sits at the right. Esc cancels and ↵ presses the primary action. One that asks nothing, such as the finder, has no title and is named by its <code>label</code>. <code>&lt;t-dialog&gt;</code></p>
   <div class="specs">
     <t-button look="drawn" data-open="dialog-save">Open “Save first?”</t-button>
     <t-button look="drawn" data-open="dialog-open">Open “Open a project”</t-button>
     <t-button look="drawn" data-open="dialog-sound">Open “Sound”</t-button>
+    <t-button look="drawn" data-open="dialog-find">Open one with no title</t-button>
   </div>
   <div class="dialogs" id="dialogs">
     <t-dialog inline id="dialog-save" heading="Save night-set first?">
@@ -411,6 +412,14 @@
       <div class="latency"><b id="latency">2.7</b>ms each way</div>
       <t-button slot="actions" look="drawn" data-close>Cancel</t-button>
       <t-button slot="actions" look="primary" data-close>Apply</t-button>
+    </t-dialog>
+    <t-dialog inline id="dialog-find" label="Find">
+      <t-field size="large" icon="search" placeholder="Find anything" label="Find"></t-field>
+      <div class="files list-stage">
+        <t-row jacks="in:notes out:audio" selected>synth</t-row>
+        <t-row jacks="in:audio out:audio">gain</t-row>
+        <t-row state="new">My Keyboard</t-row>
+      </div>
     </t-dialog>
   </div>
 </section>

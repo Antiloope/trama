@@ -31,7 +31,11 @@ export async function saveAs() {
 
 export async function open() {
   const folder = await browse({ heading: 'Open a project', saving: false });
-  if (folder) await keepingChanges((discard) => project.load(folder, discard), 'open');
+  if (folder) await openFolder(folder);
+}
+
+export function openFolder(folder) {
+  return keepingChanges((discard) => project.load(folder, discard), 'open');
 }
 
 export function close() {

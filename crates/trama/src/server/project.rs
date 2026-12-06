@@ -49,7 +49,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use trama_core::modules::sampler::{PadSample, Region, SamplerState};
 use trama_core::{
-    Connection, Core, Curve, Direction, Keys, MAIN_CLOCK, ModuleState, Output, PatchError, Point,
+    Connection, Core, Direction, Keys, MAIN_CLOCK, ModuleState, Output, PatchError, Point,
     PortKind, RowButtons, Shape, Zone,
 };
 use trama_engine::{
@@ -2116,21 +2116,7 @@ impl OpenProject {
             ports
                 .iter()
                 .filter(|p| p.direction == direction)
-                .map(|p| PortInfo {
-                    name: p.name.into(),
-                    kind: kind_name(p.kind).into(),
-                    grid: match p.shape {
-                        Shape::Grid { rows, columns } => Some((rows, columns)),
-                        Shape::One | Shape::Keyboard => None,
-                    },
-                    keyboard: p.shape == Shape::Keyboard,
-                    several: p.several,
-                    span: p.span.map(|span| format!("{}..{}", span.low, span.high)),
-                    curve: p
-                        .span
-                        .filter(|span| span.curve != Curve::Linear)
-                        .map(|span| span.curve.name().into()),
-                })
+                .map(PortInfo::from)
                 .collect()
         };
         Ok(Ports {
@@ -2756,16 +2742,6 @@ fn notification_module(notification: &Notification) -> Option<ModuleId> {
         | Notification::Playhead { module, .. }
         | Notification::Take { module, .. } => Some(module),
         Notification::Light { .. } | Notification::Midi { .. } => None,
-    }
-}
-
-fn kind_name(kind: PortKind) -> &'static str {
-    match kind {
-        PortKind::Audio => "audio",
-        PortKind::Control => "control",
-        PortKind::Notes => "notes",
-        PortKind::Lights => "lights",
-        PortKind::Clock => "clock",
     }
 }
 

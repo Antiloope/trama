@@ -852,7 +852,8 @@ impl ConnectionEntry {
         }
     }
 
-    fn cable(&self) -> &str {
+    /// `from -> to`, as the file writes it.
+    pub fn cable(&self) -> &str {
         match self {
             ConnectionEntry::Plain(cable) => cable,
             ConnectionEntry::Mapped(entry) => &entry.cable,

@@ -43,6 +43,7 @@ button { font: inherit; color: inherit; }
 .unsaved { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink); }
 .unsaved::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 #view { display: flex; }
+#find { width: 100%; }
 .list { display: flex; flex-direction: column; gap: 2px; }
 .list t-section { margin-top: var(--space-2); }
 .list t-row[data-static] { cursor: default; }
@@ -89,11 +90,10 @@ button { font: inherit; color: inherit; }
 #world { position: relative; cursor: grab; }
 #boxes { position: absolute; inset: 0; }
 #boxes > t-box { position: absolute; }
-#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #arrange, #canvas.lost #detail, #canvas.lost #hint { opacity: 0.4; pointer-events: none; }
+#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #detail, #canvas.lost #hint { opacity: 0.4; pointer-events: none; }
 
 #empty { position: absolute; left: 50%; top: 40%; translate: -50% -50%; pointer-events: none; }
 #filters { position: absolute; left: var(--space-4); bottom: var(--space-4); display: flex; gap: var(--space-1); }
-#arrange { position: absolute; right: var(--space-4); bottom: var(--space-4); }
 /* At the top of the view; ui/sheet.js sets its left, over what is selected. */
 #detail {
   position: absolute;
@@ -223,7 +223,51 @@ t-box .middle:empty { display: none; }
 .crumbs button:focus-visible { outline: var(--focus-ring); }
 .folders { display: flex; flex-direction: column; gap: 2px; max-height: min(300px, 40vh); overflow: auto; }
 
+/* ---------- the finder ---------- */
+
+.finder-dialog { --dialog-width: 820px; }
+.finder-dialog::part(dialog) { height: min(600px, calc(100vh - 64px)); }
+.finder { position: relative; display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-height: 0; }
+.finder [data-find] { width: 100%; }
+.finder .tabs { align-self: flex-start; max-width: 100%; }
+.found { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--space-4); flex: 1; min-height: 0; }
+.results { display: flex; flex-direction: column; gap: 2px; min-height: 0; padding: 2px; overflow: auto; }
+.results t-row { flex: none; cursor: pointer; }
+.results t-section { margin-top: var(--space-2); }
+.results t-section:first-child { margin-top: 0; }
+.results .best { height: auto; min-height: 60px; padding-block: var(--space-2); }
+.best-name { display: block; font-size: var(--text-heading); font-weight: 600; }
+.best-what { display: block; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-small); color: var(--mute); }
+.results .more { font-family: var(--font-mono); font-size: var(--text-small); color: var(--accent); }
+.preview { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; padding-left: var(--space-4); border-left: 1px solid var(--plan-edge); overflow: auto; }
+.preview header { display: flex; flex-direction: column; gap: 2px; }
+.preview h3 { margin: 0; font-size: var(--text-heading); font-weight: 600; overflow-wrap: anywhere; }
+.preview .kind { font-family: var(--font-mono); font-size: var(--text-caps); letter-spacing: 0.1em; text-transform: uppercase; color: var(--plan-label); }
+.preview p, .glance p { margin: 0; }
+.about { font-size: var(--text-small); line-height: 1.5; }
+.keys-of { display: flex; gap: var(--space-1); }
+.dial { display: flex; justify-content: center; padding: var(--space-2) 0; }
+.preview t-choices { align-self: flex-start; }
+.path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.sketch { width: 100%; height: 160px; }
+.sketch rect { fill: var(--plan-fill); stroke: var(--plan-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sketch .device rect { stroke-dasharray: 3 2; }
+.sketch .cable { fill: none; stroke: var(--accent); stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: 0.8; }
+.sketch text { font-family: var(--font-mono); font-size: 28px; fill: var(--ink); }
+.hints { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); font-size: var(--text-small); color: var(--mute); }
+.hints span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.finder .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* A box at a glance, in the finder's preview and beside a row of the list. */
+.face { display: flex; justify-content: center; padding: var(--space-1) 0; pointer-events: none; }
+.face t-box { zoom: 0.72; }
+.face t-box::part(middle) { display: none; }
+/* Beside the list; ui/glance.js sets its left and top. */
+#glance { position: fixed; z-index: 20; --sheet-width: 300px; pointer-events: none; }
+
 @media (max-width: 720px) {
+  .found { grid-template-columns: minmax(0, 1fr); }
+  .preview { display: none; }
   body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(360px, 62vh) auto; overflow: auto; height: auto; }
   #canvas { order: -1; }
   #panel { width: 100%; height: auto; }

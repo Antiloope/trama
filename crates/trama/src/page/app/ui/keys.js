@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The page's shortcuts: saving and opening projects; Delete or Backspace,
-// which disconnects the selected cable or removes the selected box; ⌘D,
-// which duplicates the selected module; and Escape, which cancels
-// learning or clears what is selected. A dialog, a menu or a field keeps
-// its own keys.
+// The page's shortcuts: ⌘K, which opens the finder; saving and opening
+// projects; Delete or Backspace, which disconnects the selected cable or
+// removes the selected box; ⌘D, which duplicates the selected module; and
+// Escape, which cancels learning or clears what is selected. A dialog, a
+// menu or a field keeps its own keys.
 
 import { matches } from '/design/parts.js';
 import { V } from '../core/store.js';
 import { clearSelection } from './canvas.js';
 import { cancelLearning, disconnect, duplicate, removeBox } from './edit.js';
+import { openFinder } from './finder.js';
 import { open, save, saveAs } from './project.js';
 
 const SHORTCUTS = [
+  ['mod+k', openFinder],
   ['mod+s', save],
   ['mod+shift+s', saveAs],
   ['mod+o', open],

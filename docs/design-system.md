@@ -127,7 +127,7 @@ are. In short:
 | `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose`, and right-clicked, which fires `menu` |
 | `<t-sheet>` | the detail of what is selected, on frosted glass, with a leader line to its box, from below it or across from beside it; `problem` |
 | `<t-menu>` | a floating menu of `items`, with submenus, shortcuts, a chosen dot and destructive rows |
-| `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary, as the focus stays on the dialog when it has no field |
+| `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary, as the focus stays on the dialog when it has no field; one that asks nothing, such as the finder, has no heading and is named by its `label` |
 | `<t-message>`, `say()` | a short message at the bottom centre: 4 s, 8 s with an action, or until a live one ends |
 | `<t-banner>` | a problem with the whole page, across the top until it is gone |
 | `<t-tooltip>` | a drawn label with a name and a shortcut, after half a second or on keyboard focus |

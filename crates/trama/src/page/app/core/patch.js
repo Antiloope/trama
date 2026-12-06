@@ -59,12 +59,63 @@ export function lightsOf(module) {
 export function groupOf(module, port, side) {
   const found = S.modules.get(module);
   if (!found || !found.ports) return null;
-  const ports = found.ports[side];
+  return groupAmong(found.ports[side], port, side);
+}
+
+// The group `port` is shown in among `ports`, all of one `side`.
+function groupAmong(ports, port, side) {
   if (port.kind === 'audio' && ports.filter((p) => p.kind === 'audio').length > 4) return side === 'inputs' ? 'audio in' : 'audio out';
   const valued = ports.filter((p) => p.kind === 'control' && p.span && !p.grid);
   if (side === 'inputs' && port.kind === 'control' && port.span && !port.grid && valued.length > 6) return 'settings';
   return null;
 }
+
+// The jacks of a box with `ports` (a kind's, or a module's), every group
+// folded, for a face that only shows them.
+export function faceJacks(ports) {
+  const jacks = [];
+  for (const side of ['inputs', 'outputs']) {
+    const dir = side === 'inputs' ? 'in' : 'out';
+    const groups = new Map();
+    for (const port of (ports && ports[side]) || []) {
+      if (side === 'outputs' && port.kind === 'lights') continue;
+      const group = groupAmong(ports[side], port, side);
+      if (!group) jacks.push({ dir, kind: port.kind, name: port.name });
+      else groups.set(group, [...(groups.get(group) || []), port]);
+    }
+    for (const [group, folded] of groups) jacks.push({ dir, kind: folded[0].kind, name: group, count: folded.length });
+  }
+  return jacks;
+}
+
+// The colours of the jacks of a box with `ports`, as a row of a list shows
+// them: "in:notes in:control out:audio".
+export function jackColours(ports) {
+  const seen = new Set();
+  for (const jack of faceJacks(ports)) seen.add(`${jack.dir}:${jack.kind}`);
+  return [...seen].sort((a, b) => (a.startsWith('in') === b.startsWith('in') ? 0 : a.startsWith('in') ? -1 : 1)).join(' ');
+}
+
+// The jacks of each kind of device, as its face shows them before it is
+// in the project.
+const GEAR = {
+  grid: [['out', 'control', 'pads'], ['in', 'lights', 'lights']],
+  gamepad: [['out', 'control', 'controls']],
+  'midi-controller': [['out', 'control', 'controls']],
+  'midi-synth': [['in', 'notes', 'midi']],
+  'audio-output': [['in', 'audio', 'channels']],
+  'audio-input': [['out', 'audio', 'channels']],
+};
+
+// The jacks of a device of `kind`, with what it `offers` when that is
+// known. A MIDI controller with lights takes them back.
+export function gearJacks(kind, offers = {}) {
+  const jacks = (GEAR[kind] || []).map(([dir, jackKind, name]) => ({ dir, kind: jackKind, name }));
+  if (kind === 'midi-controller' && offers && offers.lights) jacks.push({ dir: 'in', kind: 'lights', name: 'lights' });
+  return jacks;
+}
+
+export const gearColours = (kind, offers) => gearJacks(kind, offers).map((j) => `${j.dir}:${j.kind}`).join(' ');
 
 const folded = (module, group) => !V.unfolded.has(`${module}:${group}`);
 
@@ -476,6 +527,76 @@ export function canMeet(a, b) {
   }
   if (from.kind === 'audio') return to.kind === 'audio';
   return from.kind === to.kind && ['notes', 'clock'].includes(from.kind);
+}
+
+// ---------- cables between two boxes, as ⌘↵ in the finder makes them ----------
+
+// The ends of box `name` on `side` (sends or receives), as a drag could
+// take them: a module's ports, a device's points. A device's controls are
+// left out, as which of them to use is the person's to say.
+function boxEnds(name, side) {
+  if (isDevice(name)) {
+    const device = deviceInfo(name);
+    if (!device) return [];
+    const { sources, sinks } = devicePoints(device);
+    const points = side === 'sends' ? (device.kind === 'audio-input' ? sources.map(([text]) => text) : []) : sinks;
+    return points.map((point) => ({ side, point }));
+  }
+  const module = S.modules.get(name);
+  const ports = module && module.ports ? module.ports[side === 'sends' ? 'outputs' : 'inputs'] : [];
+  return ports.filter((p) => p.kind !== 'lights' && p.kind !== 'control').map((p) => ({ side, point: `${name}.${p.name}` }));
+}
+
+const KIND_ORDER = ['notes', 'audio', 'clock'];
+
+function sentKind(end) {
+  const box = ownerOf(end.point);
+  if (isDevice(box)) return 'audio';
+  return (portOf(box, partOf(end.point), 'outputs') || {}).kind;
+}
+
+// The cables that join box `from` to box `to`: of the first kind, of
+// notes, audio and clock, that one sends and the other takes. Notes and a
+// clock go as one cable, to the first input that has none. Audio goes as
+// a bundle dropped on that input would: each output to the next input,
+// and one output to both sides of the sound card.
+export function cablesBetween(from, to) {
+  const sends = boxEnds(from, 'sends');
+  const receives = boxEnds(to, 'receives');
+  for (const kind of KIND_ORDER) {
+    const outs = sends.filter((end) => sentKind(end) === kind);
+    if (!outs.length) continue;
+    const ins = receives.filter((end) => canMeet(outs[0], end));
+    if (!ins.length) continue;
+    const free = Math.max(0, ins.findIndex((end) => !connectedTo(end.point)));
+    if (kind !== 'audio') return [[outs[0].point, ins[free].point]];
+    const card = isSoundCard(to);
+    const count = outs.length === 1 && card ? Math.min(2, ins.length) : outs.length;
+    const pairs = [];
+    for (let i = 0; i < count; i++) {
+      const at = card ? (free + i) % ins.length : free + i;
+      if (at < ins.length) pairs.push([outs[Math.min(i, outs.length - 1)].point, ins[at].point]);
+    }
+    return pairs;
+  }
+  return [];
+}
+
+// The cable from end `end`, a jack, to box `box`: to the first of its
+// ends that takes it, one with nothing connected first.
+export function cablesFrom(end, box) {
+  const other = end.side === 'sends' ? 'receives' : 'sends';
+  const ends = [...boxEnds(box, other), ...(isDevice(box) || other === 'sends' ? [] : controlInputs(box))];
+  const meets = ends.filter((e) => canMeet(end, e));
+  const found = meets.find((e) => !connectedTo(e.point)) || meets[0];
+  if (!found) return [];
+  return [end.side === 'sends' ? [end.point, found.point] : [found.point, end.point]];
+}
+
+function controlInputs(name) {
+  const module = S.modules.get(name);
+  const ports = module && module.ports ? module.ports.inputs : [];
+  return ports.filter((p) => p.kind === 'control').map((p) => ({ side: 'receives', point: `${name}.${p.name}` }));
 }
 
 // ---------- names and places ----------

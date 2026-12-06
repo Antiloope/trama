@@ -12,6 +12,7 @@ export const unload = (discard) => post('/api/unload', { discard: Boolean(discar
 export const autosave = (on) => post('/api/autosave', { on });
 
 export const folders = (path) => get(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`);
+export const sketch = (folder) => get(`/api/sketch?path=${encodeURIComponent(folder)}`);
 
 export const settings = () => get('/api/settings');
 export const blockSize = (size, discard) => post('/api/settings', { block_size: size, discard: Boolean(discard) });

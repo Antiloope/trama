@@ -18,12 +18,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use file::{Layout, ModuleEntry, ProjectFile, SamplerEntry};
-use gear::Gear;
-use trama_core::Core;
+use gear::{AUDIO_IN, AUDIO_OUT, Gear};
+use trama_core::{Core, MAIN_CLOCK};
 use trama_engine::ClipAudio;
 use trama_protocol::ModuleId;
 
-use crate::api::{FolderInfo, FolderList};
+use crate::api::{FolderInfo, FolderList, Sketch, SketchBox};
 use crate::samples::{self, SampleInfo};
 
 /// The file of a project, in its folder.
@@ -90,6 +90,81 @@ pub fn folders(folder: &Path) -> Result<FolderList, String> {
     })
 }
 
+/// The project in `folder`, an absolute path, as the web page's canvas
+/// shows it. Only its `trama.yaml` and `gear.yaml` are read, and the
+/// project is not checked further: a sketch of one that would not open
+/// still shows what it holds.
+pub fn sketch(folder: &Path) -> Result<Sketch, String> {
+    if !folder.is_absolute() {
+        return Err(format!("{} is not an absolute path", folder.display()));
+    }
+    let folder =
+        fs::canonicalize(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let project = read_file(&folder)?;
+    let gear = read_gear(&folder)?;
+    let place = |name: &str| project.layout.get(name).map(|&[x, y]| (x, y));
+    let mut boxes = Vec::new();
+    let clock = MAIN_CLOCK.as_str();
+    if !project.modules.0.iter().any(|(name, _)| name == clock) {
+        boxes.push(SketchBox {
+            name: clock.into(),
+            kind: "clock".into(),
+            device: false,
+            place: place(clock),
+        });
+    }
+    for (name, entry) in &project.modules.0 {
+        boxes.push(SketchBox {
+            name: name.clone(),
+            kind: entry.kind().into(),
+            device: false,
+            place: place(name),
+        });
+    }
+    for (name, entry) in gear.entries() {
+        boxes.push(SketchBox {
+            name: name.clone(),
+            kind: entry.kind_name().into(),
+            device: true,
+            place: place(name),
+        });
+    }
+    let mut cables: Vec<(String, String)> = Vec::new();
+    for connection in &project.connections {
+        let Some((from, to)) = connection.cable().split_once("->") else {
+            continue;
+        };
+        let owner = |point: &str| {
+            point
+                .trim()
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (from, to) = (owner(from), owner(to));
+        for (name, kind) in [(AUDIO_OUT, "audio-output"), (AUDIO_IN, "audio-input")] {
+            if (from == name || to == name) && !boxes.iter().any(|b| b.name == name) {
+                boxes.push(SketchBox {
+                    name: name.into(),
+                    kind: kind.into(),
+                    device: true,
+                    place: place(name),
+                });
+            }
+        }
+        let joined = |a: &str, b: &str| cables.iter().any(|(x, y)| x == a && y == b);
+        if from != to && !joined(&from, &to) && !joined(&to, &from) {
+            cables.push((from, to));
+        }
+    }
+    Ok(Sketch {
+        path: folder.display().to_string(),
+        boxes,
+        cables,
+    })
+}
+
 /// A project read from its folder.
 pub struct Opened {
     pub core: Core,
@@ -113,14 +188,7 @@ pub struct Opened {
 /// refuses the whole project.
 pub fn open(folder: &Path) -> Result<Opened, String> {
     let path = file_path(folder);
-    let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => {
-            format!("{} holds no {FILE}: it is not a project", folder.display())
-        }
-        _ => format!("reading {}: {error}", path.display()),
-    })?;
-    let mut project =
-        ProjectFile::from_yaml(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let mut project = read_file(folder)?;
     let gear = read_gear(folder)?;
     let (samples, mut warnings) = samples::scan(folder);
     let mut audio = Vec::new();
@@ -235,6 +303,17 @@ fn leave_out_missing(
             sampler.sample = None;
         }
     }
+}
+
+fn read_file(folder: &Path) -> Result<ProjectFile, String> {
+    let path = file_path(folder);
+    let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            format!("{} holds no {FILE}: it is not a project", folder.display())
+        }
+        _ => format!("reading {}: {error}", path.display()),
+    })?;
+    ProjectFile::from_yaml(&text).map_err(|reason| format!("{}: {reason}", path.display()))
 }
 
 /// The devices of the project in `folder`: none without a `gear.yaml`.
