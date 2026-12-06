@@ -4,7 +4,9 @@
 // glass over a floor that darkens and cannot be touched. The heading asks
 // the question; slot="lead" explains it in one line; the default slot
 // holds the rest; slot="actions" holds the buttons, with one look="primary"
-// at the right and any `danger` one apart at the left.
+// at the right and any `danger` one apart at the left. One that asks no
+// question, such as a finder, has no heading and names itself with
+// `label` for a screen reader.
 //
 // show() opens it and moves the focus in; Escape cancels and ↵ presses
 // the primary button. close(value) closes it, gives the focus back to what
@@ -39,7 +41,7 @@ h2 { margin: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.2
 `;
 
 class Dialog extends HTMLElement {
-  static observedAttributes = ['heading', 'inline'];
+  static observedAttributes = ['heading', 'label', 'inline'];
 
   constructor() {
     super();
@@ -69,7 +71,18 @@ class Dialog extends HTMLElement {
   }
 
   attributeChangedCallback(name, _, value) {
-    if (name === 'heading') this.heading.innerHTML = escape(value);
+    if (name === 'heading' || name === 'label') {
+      const heading = this.getAttribute('heading');
+      this.heading.innerHTML = escape(heading);
+      this.heading.hidden = !heading;
+      if (heading) {
+        this.dialog.setAttribute('aria-labelledby', 'heading');
+        this.dialog.removeAttribute('aria-label');
+      } else {
+        this.dialog.removeAttribute('aria-labelledby');
+        this.dialog.setAttribute('aria-label', this.getAttribute('label') ?? '');
+      }
+    }
     if (name === 'inline') this.dialog.toggleAttribute('open', value != null);
   }
 

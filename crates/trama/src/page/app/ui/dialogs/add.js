@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Placing a module or a device from the panel's list: a small dialog with
-// its name and, for a module, its settings with their defaults filled in,
-// or a preset of its kind. The new box goes where the row was dropped.
+// Placing a module or a device from the panel's list or the finder: a
+// small dialog with its name and, for a module, its settings with their
+// defaults filled in, or a preset of its kind. The new box goes where the
+// row was dropped, or where the finder says.
 
 import * as patch from '../../actions/patch.js';
 import { V, afterDraw, changed } from '../../core/store.js';
@@ -12,8 +13,18 @@ import { attempt, say } from '../messages.js';
 import { keepingChanges } from '../project.js';
 import { ask, setting } from './dialog.js';
 
-// Adds a module of `kind` (one of GET /api/kinds) with its box at `at`.
-export async function addModule(kind, at) {
+// What the dialog says of a new module of `kind`, which is then connected
+// to `connecting` when that names something.
+function leadOf(kind, connecting) {
+  if (connecting) return `Once it is added, it is connected to ${connecting}.`;
+  if (kind.inputs.some((p) => p.kind === 'clock')) return 'It follows a tempo: it plays once a clock is connected to it.';
+  return 'It starts with nothing connected to it.';
+}
+
+// Adds a module of `kind` (one of GET /api/kinds) with its box at `at`,
+// from `preset` when one is given. Answers its name, or null when it was
+// not added.
+export async function addModule(kind, at, { preset = '', connecting = '' } = {}) {
   const own = (await attempt(patch.presets) || []).filter((p) => p.kind === kind.kind);
   const fields = kind.settings.map((s) => {
     const label = `${s.name}${s.unit ? ` (${s.unit})` : ''}`;
@@ -58,13 +69,13 @@ export async function addModule(kind, at) {
 
   const answer = await ask({
     heading: `Add a ${kind.kind}`,
-    lead: 'Nothing is connected to it: a module that follows a tempo needs a clock connected to play.',
+    lead: leadOf(kind, connecting),
     body: html`<div class="settings">
       ${setting('Name', html`<t-field data-name value="${freeName(kind.kind.split('-').pop())}" label="Name"></t-field>`)}
-      ${own.length ? setting('From a preset', html`<t-select data-preset value="" label="Preset">
+      ${own.length ? setting('From a preset', html`<t-select data-preset value="${preset}" label="Preset">
         <option value="">None: the settings below</option>
         ${own.map((p) => html`<option value="${p.name}">${p.name}${p.factory ? " (Trama's)" : ''}</option>`)}</t-select>`) : ''}
-      <div class="settings" data-settings>${fields}</div>
+      <div class="settings" data-settings ${preset ? 'hidden' : ''}>${fields}</div>
     </div>`,
     actions: [{ label: 'Cancel' }, { label: 'Add', value: 'added', look: 'primary', run: add }],
     ready(dialog) {
@@ -73,11 +84,13 @@ export async function addModule(kind, at) {
       });
     },
   });
-  if (answer === 'added') placed(name, at, 'module');
+  if (answer !== 'added') return null;
+  await placed(name, at, 'module');
+  return name;
 }
 
 // Adds `other`, a device plugged in that the project does not use, with
-// its box at `at`.
+// its box at `at`. Answers its name, or null when it was not added.
 export async function addDevice(other, at) {
   const bases = { grid: 'grid', gamepad: 'gamepad', 'midi-synth': 'synth', 'midi-controller': 'keys', 'audio-output': 'audio-out', 'audio-input': 'audio-in' };
   const base = bases[other.kind] || 'device';
@@ -95,7 +108,9 @@ export async function addDevice(other, at) {
     body: setting('Name in the project', html`<t-field data-name value="${base === 'audio-out' || base === 'audio-in' ? base : freeName(base)}" label="Name in the project"></t-field>`),
     actions: [{ label: 'Cancel' }, { label: 'Add', value: 'added', look: 'primary', run: use }],
   });
-  if (answer === 'added') placed(name, at, 'device');
+  if (answer !== 'added') return null;
+  await placed(name, at, 'device');
+  return name;
 }
 
 // Puts the new box at `at` and selects it.

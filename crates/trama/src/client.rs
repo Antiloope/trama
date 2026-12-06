@@ -24,6 +24,7 @@ use crate::api::{
 };
 use crate::api::{
     FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, MODULES_PATH, ModuleReply, Place,
+    SKETCH_PATH, Sketch,
 };
 use crate::user_data::{Running, UserData};
 
@@ -183,6 +184,14 @@ impl Client {
     /// Says where a box sits on the web page's canvas.
     pub fn layout(&self, place: &Place) -> anyhow::Result<()> {
         self.post(LAYOUT_PATH, place)
+    }
+
+    /// The project in `folder`, an absolute path, read without opening it.
+    pub fn sketch(&self, folder: &str) -> anyhow::Result<Sketch> {
+        let query: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", folder)
+            .finish();
+        self.get(&format!("{SKETCH_PATH}?{query}"))
     }
 
     /// The folders in `folder`, an absolute path; without one, in the

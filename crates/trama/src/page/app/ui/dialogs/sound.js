@@ -12,6 +12,15 @@ import { keepingChanges } from '../project.js';
 import { theme, useTheme } from '../theme.js';
 import { ask, setting } from './dialog.js';
 
+// Gives the sound card blocks of `size` frames, which opens the project
+// again. Says whether it did.
+export async function applyBlockSize(size) {
+  const done = await keepingChanges((discard) => project.blockSize(size, discard), 'apply');
+  if (done === undefined) return false;
+  say(`Blocks of ${size} frames`);
+  return true;
+}
+
 export async function soundDialog() {
   const settings = await attempt(project.settings);
   if (!settings) return;
@@ -23,11 +32,7 @@ export async function soundDialog() {
 
   const apply = async (dialog) => {
     const size = Number($('[data-block]', dialog).value);
-    if (size === settings.block_size) return true;
-    const done = await keepingChanges((discard) => project.blockSize(size, discard), 'apply');
-    if (done === undefined) return false;
-    say(`Blocks of ${size} frames`);
-    return true;
+    return size === settings.block_size || applyBlockSize(size);
   };
 
   await ask({

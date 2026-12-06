@@ -20,11 +20,13 @@
 //!   Connecting what is connected already changes its transform.
 //!   `POST /api/learn` ([`LearnRequest`]) waits for a control to move and
 //!   connects it; a client that cuts the request stops it waiting.
-//!   `GET /api/kinds` answers every kind of module with its settings
-//!   ([`KindList`]).
+//!   `GET /api/kinds` answers every kind of module with its settings, its
+//!   jacks and what it does ([`KindList`]).
 //! - The canvas of the web page: `POST /api/layout` ([`Place`]) says where a
 //!   box sits; `GET /api/folders?path=` answers the folders in a folder of
-//!   this computer ([`FolderList`]), to open and save projects.
+//!   this computer ([`FolderList`]), to open and save projects, and
+//!   `GET /api/sketch?path=` the boxes of the project in one, read without
+//!   opening it ([`Sketch`]).
 //! - Presets: `GET /api/presets` answers [`PresetList`], and
 //!   `GET /api/presets/<name>` a [`PresetReply`], whose module `POST
 //!   /api/add` takes; `POST /api/save-preset` ([`SavePresetRequest`])
@@ -67,7 +69,7 @@
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
-use trama_core::{Connection, Curve, Point};
+use trama_core::{Connection, Curve, Point, Port, PortKind, Shape};
 use trama_protocol::{Control, Notification, TakeState};
 
 use crate::project::file::ModuleEntry;
@@ -108,6 +110,8 @@ pub const KINDS_PATH: &str = "/api/kinds";
 pub const LAYOUT_PATH: &str = "/api/layout";
 /// Takes the folder as `?path=`.
 pub const FOLDERS_PATH: &str = "/api/folders";
+/// Takes the project's folder as `?path=`.
+pub const SKETCH_PATH: &str = "/api/sketch";
 pub const SAMPLES_PATH: &str = "/api/samples";
 pub const SAMPLE_PATH: &str = "/api/sample";
 pub const CHOP_PATH: &str = "/api/chop";
@@ -762,6 +766,37 @@ pub struct PortInfo {
     pub curve: Option<String>,
 }
 
+impl From<&Port> for PortInfo {
+    fn from(port: &Port) -> PortInfo {
+        PortInfo {
+            name: port.name.into(),
+            kind: port_kind_name(port.kind).into(),
+            grid: match port.shape {
+                Shape::Grid { rows, columns } => Some((rows, columns)),
+                Shape::One | Shape::Keyboard => None,
+            },
+            keyboard: port.shape == Shape::Keyboard,
+            several: port.several,
+            span: port.span.map(|span| format!("{}..{}", span.low, span.high)),
+            curve: port
+                .span
+                .filter(|span| span.curve != Curve::Linear)
+                .map(|span| span.curve.name().into()),
+        }
+    }
+}
+
+/// A kind of port, as [`PortInfo::kind`] writes it.
+pub fn port_kind_name(kind: PortKind) -> &'static str {
+    match kind {
+        PortKind::Audio => "audio",
+        PortKind::Control => "control",
+        PortKind::Notes => "notes",
+        PortKind::Lights => "lights",
+        PortKind::Clock => "clock",
+    }
+}
+
 /// A module's settings, as `POST /api/add` takes them: what a preset
 /// keeps, so without the recordings of a looper or the samples of a
 /// sampler, which belong to the project.
@@ -910,7 +945,17 @@ pub struct KindList {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KindInfo {
     pub kind: String,
+    /// What a module of this kind does, in one line.
+    #[serde(default)]
+    pub about: String,
     pub settings: Vec<SettingInfo>,
+    /// The inputs and outputs of a module of this kind with the default
+    /// settings; other settings can give it more or fewer, such as a
+    /// mixer's channels.
+    #[serde(default)]
+    pub inputs: Vec<PortInfo>,
+    #[serde(default)]
+    pub outputs: Vec<PortInfo>,
 }
 
 /// A setting of a kind of module, named as `POST /api/add` takes it.
@@ -949,6 +994,33 @@ pub struct FolderInfo {
     pub name: String,
     /// Whether it holds a project: a `trama.yaml`.
     pub project: bool,
+}
+
+/// A project read from its folder without opening it, as the web page's
+/// canvas shows it: its boxes, where they sit, and which boxes its
+/// connections join.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sketch {
+    /// The folder, as an absolute path.
+    pub path: String,
+    /// Its modules, the main clock first, then its devices: those
+    /// `gear.yaml` lists, and the sides of the sound card its connections
+    /// use.
+    pub boxes: Vec<SketchBox>,
+    /// Each pair of boxes that a connection joins, from the one that
+    /// sends, once.
+    pub cables: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SketchBox {
+    pub name: String,
+    /// A kind of module, or of device as [`DeviceInfo::kind`] writes it.
+    pub kind: String,
+    pub device: bool,
+    /// Where it sits on the canvas, `(x, y)`, when the project says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

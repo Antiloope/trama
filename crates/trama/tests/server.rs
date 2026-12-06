@@ -1554,6 +1554,65 @@ fn folders_are_listed_with_the_projects_among_them() {
 }
 
 #[test]
+fn a_project_is_sketched_without_opening_it() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    let folder = tempfile::tempdir().unwrap();
+    let song = folder.path().join("song");
+    add_sequencer(&client, "seq");
+    add_gain(&client, "level");
+    connect(&client, "clock.clock", "seq.clock");
+    connect(&client, "level.out", "audio-out.1");
+    connect(&client, "level.out", "audio-out.2");
+    client
+        .layout(&Place {
+            name: "seq".into(),
+            x: 40,
+            y: 80,
+        })
+        .unwrap();
+    client
+        .save(&SaveRequest {
+            folder: Some(song.display().to_string()),
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    client.unload(&UnloadRequest { discard: false }).unwrap();
+    let sketch = client.sketch(&song.display().to_string()).unwrap();
+    assert_eq!(
+        sketch.path,
+        std::fs::canonicalize(&song).unwrap().display().to_string()
+    );
+    let boxes: Vec<_> = sketch
+        .boxes
+        .iter()
+        .map(|b| (b.name.as_str(), b.kind.as_str(), b.device, b.place))
+        .collect();
+    assert_eq!(
+        boxes,
+        [
+            ("clock", "clock", false, None),
+            ("seq", "step-sequencer", false, Some((40, 80))),
+            ("level", "gain", false, None),
+            ("audio-out", "audio-output", true, None),
+        ]
+    );
+    assert_eq!(
+        sketch.cables,
+        [
+            ("clock".into(), "seq".into()),
+            ("level".into(), "audio-out".into())
+        ]
+    );
+    assert_eq!(
+        client.status().unwrap().project.folder,
+        None,
+        "reading it opened nothing"
+    );
+    assert!(client.sketch(&folder.path().display().to_string()).is_err());
+    assert!(client.sketch("relative").is_err());
+}
+
+#[test]
 fn a_learn_whose_client_goes_stops_waiting() {
     let running = start();
     let port = running.server.port();

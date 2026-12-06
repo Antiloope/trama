@@ -4,32 +4,21 @@
 // the gear (Modules), or the project's samples (Sounds). Dragging a row of
 // Modules onto the canvas places it where it is dropped; a click places
 // it near the top of the view, or shows a box that is placed already.
+// Resting the pointer on a row shows what it stands for at a glance.
 
 import * as patch from '../actions/patch.js';
 import { S, V, afterDraw, changed } from '../core/store.js';
-import { deviceList, isLive } from '../core/patch.js';
+import { deviceList, gearColours, isLive } from '../core/patch.js';
 import { $, fill, flag, html } from '../lib/html.js';
 import { follow } from '../lib/pointer.js';
 import { middleOfView, onCanvas, overCanvas } from './canvas.js';
 import { addDevice, addModule } from './dialogs/add.js';
+import { glanceAt, hideGlance } from './glance.js';
 import { attempt } from './messages.js';
 
 const list = $('#list');
 
-// The jacks a kind of device has, as a row shows them.
-const GEAR = {
-  grid: 'out:control in:lights',
-  gamepad: 'out:control',
-  'midi-controller': 'out:control',
-  'midi-synth': 'in:notes',
-  'audio-output': 'in:audio',
-  'audio-input': 'out:audio',
-};
-
-function jacksOf(device) {
-  const jacks = GEAR[device.kind] || '';
-  return device.kind === 'midi-controller' && device.offers && device.offers.lights ? `${jacks} in:lights` : jacks;
-}
+const jacksOf = (device) => gearColours(device.kind, device.offers);
 
 export function drawList() {
   fill(list, V.view === 'sounds' ? sounds() : modules());
@@ -102,7 +91,16 @@ function choose(item) {
 }
 
 export function startList() {
+  list.addEventListener('pointerover', (event) => {
+    const row = event.target.closest('t-row');
+    const item = row && itemOf(row);
+    if (item && event.pointerType !== 'touch') glanceAt(row, item);
+    else hideGlance();
+  });
+  list.addEventListener('pointerleave', hideGlance);
+  addEventListener('scroll', hideGlance, true);
   list.addEventListener('pointerdown', (event) => {
+    hideGlance();
     const row = event.target.closest('t-row');
     const item = row && itemOf(row);
     if (!item || event.button !== 0) return;

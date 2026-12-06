@@ -23,6 +23,7 @@ import { drawCanvas, startCanvas } from './ui/canvas.js';
 import { drawBoxes } from './ui/boxes.js';
 import { startConnection } from './ui/connection.js';
 import { drawDetail, startDetail } from './ui/detail.js';
+import { startFinder } from './ui/finder.js';
 import { startKeys } from './ui/keys.js';
 import { startMenus } from './ui/menus.js';
 import { drawClock, drawPanel, startPanel } from './ui/panel.js';
@@ -55,6 +56,7 @@ startSheet();
 startMenus();
 startKeys();
 startConnection();
+startFinder();
 
 setInterval(() => {
   if (V.live && !document.hidden) refreshOthers();

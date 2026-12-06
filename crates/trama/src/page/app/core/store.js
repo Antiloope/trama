@@ -34,6 +34,7 @@ export const V = {
   arranged: new Map(), // where boxes with no place of their own go
   hidden: new Set(), // kinds of cable not drawn
   showAll: false, // the system's plumbing among the gear
+  plugged: new Map(), // device plugged in -> when the page first saw it, 0 if there from the start
 };
 
 // A connection told twice, by an answer and by a change, is kept once.

@@ -107,11 +107,14 @@ export function onCanvas(x, y) {
   return { x: x - origin.left, y: y - origin.top };
 }
 
+const boxRects = () => $$('t-box', boxes).map((b) => ({ left: b.offsetLeft, top: b.offsetTop, right: b.offsetLeft + b.offsetWidth, bottom: b.offsetTop + b.offsetHeight }));
+const freeAmong = (rects) => (x, y) => !rects.some((r) => x < r.right + 48 && x + 280 > r.left - 48 && y < r.bottom + 64 && y + 200 > r.top - 64);
+
 // Where a box goes when nothing says where: the first place in the view,
 // from its top left, that no box covers.
 export function middleOfView() {
-  const taken = $$('t-box', boxes).map((b) => ({ left: b.offsetLeft, top: b.offsetTop, right: b.offsetLeft + b.offsetWidth, bottom: b.offsetTop + b.offsetHeight }));
-  const free = (x, y) => !taken.some((r) => x < r.right + 48 && x + 280 > r.left - 48 && y < r.bottom + 64 && y + 200 > r.top - 64);
+  const taken = boxRects();
+  const free = freeAmong(taken);
   const left = stage.scrollLeft + 32;
   const top = stage.scrollTop + 32;
   for (let y = top; y < top + stage.clientHeight * 2; y += 40) {
@@ -119,6 +122,17 @@ export function middleOfView() {
   }
   const right = Math.max(0, ...taken.map((r) => r.right));
   return { x: right + 96, y: top };
+}
+
+// Where a new box goes: beside box `name`, at its right, or below that
+// where a box is in the way; with no box, in the middle of the view.
+export function landing(name) {
+  const box = name && $(`t-box[data-box="${CSS.escape(name)}"]`, boxes);
+  if (!box) return middleOfView();
+  const free = freeAmong(boxRects());
+  const x = box.offsetLeft + box.offsetWidth + 48;
+  for (let y = box.offsetTop; y < box.offsetTop + 2000; y += 40) if (free(x, y)) return { x, y };
+  return { x, y: box.offsetTop };
 }
 
 export const overCanvas = (event) => Boolean(under(event, '#stage'));
@@ -144,7 +158,6 @@ export function startCanvas() {
   addEventListener('resize', () => changed('page'));
   document.fonts?.ready.then(() => changed('patch'));
   boxes.addEventListener('keydown', typed);
-  $('#arrange').addEventListener('click', arrangeAll);
 }
 
 function press(event) {

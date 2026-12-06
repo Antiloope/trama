@@ -45,7 +45,7 @@ use crate::api::{
     RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH,
     STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
-use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply};
+use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply, SKETCH_PATH};
 use crate::presets::{Preset, Presets};
 use crate::settings::Settings;
 
@@ -132,6 +132,7 @@ async fn serve(
         .route(KINDS_PATH, get(kinds))
         .route(LAYOUT_PATH, post(layout))
         .route(FOLDERS_PATH, get(folders))
+        .route(SKETCH_PATH, get(sketch))
         .route(STATUS_PATH, get(status))
         .route(CONTROL_PATH, post(control))
         .route(LOAD_PATH, post(load))
@@ -359,14 +360,19 @@ async fn layout(State(api): State<Api>, body: Result<Json<api::Place>, JsonRejec
     done(&api, body, ToProject::Layout).await
 }
 
-/// The folders in `?path=`, or in the folder that holds the open project,
-/// or in the home folder.
-async fn folders(State(api): State<Api>, RawQuery(query): RawQuery) -> Response {
-    let asked = query.and_then(|query| {
+/// The `?path=` of a request.
+fn asked_path(query: Option<String>) -> Option<PathBuf> {
+    query.and_then(|query| {
         form_urlencoded::parse(query.as_bytes())
             .find(|(key, _)| key == "path")
             .map(|(_, value)| PathBuf::from(value.into_owned()))
-    });
+    })
+}
+
+/// The folders in `?path=`, or in the folder that holds the open project,
+/// or in the home folder.
+async fn folders(State(api): State<Api>, RawQuery(query): RawQuery) -> Response {
+    let asked = asked_path(query);
     let folder = match asked {
         Some(folder) => folder,
         None => {
@@ -387,6 +393,24 @@ async fn folders(State(api): State<Api>, RawQuery(query): RawQuery) -> Response 
         Err(_) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the folders could not be read",
+        ),
+    }
+}
+
+/// The project in `?path=`, read without opening it.
+async fn sketch(RawQuery(query): RawQuery) -> Response {
+    let Some(folder) = asked_path(query) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "say the project's folder as ?path=",
+        );
+    };
+    match tokio::task::spawn_blocking(move || crate::project::sketch(&folder)).await {
+        Ok(Ok(sketch)) => Json(sketch).into_response(),
+        Ok(Err(reason)) => error(StatusCode::BAD_REQUEST, reason),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the project could not be read",
         ),
     }
 }

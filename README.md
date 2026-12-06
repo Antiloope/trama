@@ -172,16 +172,34 @@ once see the same project and its changes.
 - The side panel lists the kinds of module and the gear: the devices the
   project uses and those plugged in that it does not. Dragging a row onto
   the canvas, or clicking it, adds a module from its settings or a preset,
-  or a device. The Sounds view lists the project's samples. At its foot
-  are the main clock, to play and stop it and set its tempo, the warnings
-  that belong to no box, and the sound card.
+  or a device. Resting the pointer on a row shows it at a glance, beside
+  the list: a small face with its jacks named, and a line on what it does.
+  The Sounds view lists the project's samples. At its foot are the main
+  clock, to play and stop it and set its tempo, the warnings that belong
+  to no box, and the sound card.
+- ⌘K (Ctrl+K), or the Find field of the panel, opens the finder. What is
+  typed finds kinds of module and the patch's modules, gear, presets, the
+  projects beside the open one, settings and actions, each under its tab
+  with how many it found; All shows the best match first, then up to three
+  of each tab. With nothing typed, it suggests what goes with what is
+  selected, gear just plugged in, and what was chosen lately. A pane at
+  the right previews the highlighted result: a box at a glance, a project
+  as a sketch of its boxes and cables, an action with its shortcut, or a
+  setting (the tempo, autosave, the block size, the theme, whether the
+  system's gear is listed), which ← → change right there. ↑ ↓ move, ⇥ goes
+  to the next tab and ⌘1 to ⌘7 to one, ↵ places, shows, opens or does the
+  result, and ⌘↵ also connects it to what is selected: to a box, by the
+  first kind of cable, notes, audio or clock, that one sends and the other
+  takes; to a jack, by the first jack of the box that meets it. A box the
+  finder places lands beside what is selected, or in the view.
 - The patch is a canvas: a box for each device and module, a cable for each
   connection, coloured by what it carries: audio, control, notes, clock,
   and the light back to a control, drawn over its press. A grid's box draws
   its pads, coloured by the zone each one goes to. A missing device and its
   cables stand out, and so does a `clock` input with no clock connected; a
   box with a warning lights red. The buttons at the bottom hide or show
-  the cables of each kind, and Arrange lays every box out in columns again.
+  the cables of each kind; the finder's Arrange lays every box out in
+  columns again.
 - Clicking a box, a jack or a cable shows its detail on a sheet at the top
   of the view, with a line down to what is selected. A module's detail
   lists its jacks, each with where it goes, and its settings, each with a

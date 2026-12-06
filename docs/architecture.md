@@ -1044,7 +1044,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `GET /api/connections` | every connection                                              |
 | `GET /api/ports/<module>` | a module's inputs and outputs, with the span of each control input that takes values |
 | `GET /api/modules/<module>` | a module's settings, as `POST /api/add` takes them: what a preset keeps, the main clock's tempo included |
-| `GET /api/kinds`     | every kind of module `POST /api/add` takes, with its settings: their defaults, ranges or choices, and units |
+| `GET /api/kinds`     | every kind of module `POST /api/add` takes, with its settings: their defaults, ranges or choices, and units; what it does, in a line; and the inputs and outputs the core gives a module of it with those defaults |
 | `GET /api/presets`   | every preset: the user's, and Trama's that none of the user's hides |
 | `GET /api/presets/<name>` | a preset, with the module it describes, as `POST /api/add` takes it |
 | `POST /api/save-preset` | keep a `module`'s settings as the user's `preset`         |
@@ -1065,6 +1065,7 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/settings` | set the `block_size`, one of those offered, and keep it; 400 for any other, 409 like `load` when it would lose changes, unless `discard` |
 | `POST /api/layout`   | where the box of the device or module `name` sits on the web page's canvas, `x` and `y` |
 | `GET /api/folders`   | the folders in `?path=`, an absolute path, hidden ones left out, marking those that hold a project; without `path`, in the folder that holds the open project, or the home folder |
+| `GET /api/sketch`    | the project in `?path=`, an absolute path, read without opening it: its boxes, with their kind and place, and each pair of boxes a connection joins |
 | `GET /api/changes`   | a WebSocket of changes                                          |
 | `GET /`              | the web page, with `/trama.css` and its modules below `/app/` (see "The web page") |
 | `GET /design`        | the design system: every part in each of its states; its files are below it (see "The design system") |
@@ -1122,9 +1123,9 @@ below:
 | Layer       | What it holds |
 |-------------|---------------|
 | `lib/`      | helpers that know nothing of Trama: markup that escapes what it is given and is put in only when it changed, and following a pointer from press to release |
-| `core/`     | what the page knows and works out, with no DOM: the store of what the changes say and of what only this page knows (what is selected, the folded groups, the picks), the rules of the patch (which jacks can meet, the cables, the columns), the zones of a grid, the API |
+| `core/`     | what the page knows and works out, with no DOM: the store of what the changes say and of what only this page knows (what is selected, the folded groups, the picks), the rules of the patch (which jacks can meet, the cables, the columns), the zones of a grid, how well what is typed in the finder matches a result, the API |
 | `actions/`  | what the page asks the server, keeping the store in step: the changes as they come, the patch, the project, and what Undo puts back |
-| `ui/`       | drawing the store with the parts, and what the person does: the panel and its list, the canvas with its boxes and cables, the detail of what is selected and where its sheet goes, the menus, what is done to the patch from them, the dialogs, the shortcuts, the connection |
+| `ui/`       | drawing the store with the parts, and what the person does: the panel and its list, a box at a glance, the canvas with its boxes and cables, the detail of what is selected and where its sheet goes, the menus, the finder, what is done to the patch from them, the dialogs, the shortcuts, the connection |
 | `main.js`   | starts it all, and draws again whenever the store says what changed |
 
 The store tells the views what changed once per turn of the browser,
@@ -1139,7 +1140,27 @@ and the clock, and anything else the whole page.
   MIDI loopback, the sound card's default and unnamed devices) is left out
   until "Show all" asks for it. `trama-io` decides what belongs together
   and what is plumbing, from the names alone: the client of an ALSA port,
-  the words that a card's outputs and inputs share.
+  the words that a card's outputs and inputs share. Resting the pointer on
+  a row shows it at a glance: a kind's face is drawn from the jacks
+  `GET /api/kinds` gives it, so a module looks the same before and after
+  it is placed.
+- The finder (⌘K) gathers what the page knows into one list: kinds and the
+  patch's modules, the gear, the presets (`GET /api/presets`), the
+  projects in the folder that holds the open one (`GET /api/folders`),
+  the settings whose values it knows, and the actions on the project, the
+  canvas and what is selected. The page ranks them as the person types,
+  with no request: every word typed must match the name or the other words
+  of a result, whole, at its start, at the start of a part, inside it, or,
+  in the name alone, as letters in order. The results chosen lately are
+  kept by the browser. A project's preview is a sketch from
+  `GET /api/sketch`, which reads its `trama.yaml` and `gear.yaml` and opens
+  nothing. ⌘↵ connects what it places or shows to what is selected, with
+  the same rules as a drag: from box to box, the first of notes, audio and
+  clock that one sends and the other takes, to an input with nothing
+  connected first, audio as a bundle dropped on it would go; from a jack,
+  to the first jack of the box that meets it. A device's controls are left
+  out of a connection from box to box, as which control to use is the
+  person's to say.
 - Devices and modules are boxes, connections are cables, one colour per
   kind of port; a press and its light back are drawn as one cable. A
   grid's box draws its pads and the buttons beside its rows, as its
@@ -1178,7 +1199,8 @@ and the clock, and anything else the whole page.
   input go on from it, round the channels of the sound card or to the
   next inputs of its kind in a module. The form to add a module comes from
   `GET /api/kinds`, and folders to open and save projects from
-  `GET /api/folders`.
+  `GET /api/folders`. The finder's Arrange lays every box out in columns
+  again.
 - Warnings are in the status, not in the changes, so the page asks for the
   status again when the patch or the devices change. A warning that starts
   with a box's name, or says what of a box it is about, goes on that box

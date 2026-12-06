@@ -5,22 +5,24 @@
 //! those of the entries `POST /api/add` takes; the ranges are those the
 //! core checks, so a form built from them asks for what the core accepts.
 //! What a module holds of what was played into it (a pattern, loops, the
-//! samples of pads) is not a setting.
+//! samples of pads) is not a setting. Each kind also says what it does,
+//! and has the jacks the core gives a module of it with those defaults.
 
 use serde_json::{Value, json};
 use trama_core::modules::looper::MAX_SECONDS;
 use trama_core::modules::recorder::MAX_CAPTURE;
 use trama_core::modules::step_sequencer::OCTAVE_RANGE;
 use trama_core::music::Scale;
+use trama_core::{Core, Direction};
 use trama_protocol::{
-    MAX_MIXER_CHANNELS, MAX_PADS, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MAX_VOICES, SAMPLER_LEVELS,
-    SynthParam,
+    MAX_MIXER_CHANNELS, MAX_PADS, MAX_SCENES, MAX_STEPS, MAX_TRACKS, MAX_VOICES, ModuleId,
+    SAMPLER_LEVELS, SynthParam,
 };
 
-use crate::api::{KindInfo, KindList, SettingInfo};
+use crate::api::{KindInfo, KindList, PortInfo, SettingInfo};
 use crate::project::file::{
-    GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, MixerEntry, ModuleEntry, RecorderEntry,
-    SamplerEntry, SequencerEntry, SynthModuleEntry,
+    DEFAULT_BPM, GainEntry, KeyboardEntry, LooperEntry, MetronomeEntry, MixerEntry, ModuleEntry,
+    RecorderEntry, SamplerEntry, SequencerEntry, SynthModuleEntry,
 };
 
 /// Every kind of module but the clock, of which a project has one.
@@ -52,10 +54,50 @@ fn kind(entry: &ModuleEntry) -> KindInfo {
         .filter(|(name, _)| name != "kind")
         .map(|(name, default)| setting(kind, name, default))
         .collect();
+    let (inputs, outputs) = jacks(entry);
     KindInfo {
         kind: kind.into(),
+        about: about(kind).into(),
         settings,
+        inputs,
+        outputs,
     }
+}
+
+fn about(kind: &str) -> &'static str {
+    match kind {
+        "step-sequencer" => "Plays a pattern of notes, a step at a time, on a clock.",
+        "looper" => "Records clips of audio and plays them in loops, by track and scene.",
+        "gain" => "Turns audio up or down, or mutes it.",
+        "mixer" => "Mixes channels, each with its level, pan and mute, into a stereo output.",
+        "keyboard" => "Plays the keys connected to it as notes, with bend and modulation.",
+        "synth" => "Trama's synth: plays the notes it gets with two oscillators and a filter.",
+        "sampler" => "Plays the project's samples from pads, or one across the keys.",
+        "recorder" => "Records what passes through it into takes, in the project.",
+        "metronome" => "Clicks and flashes on every beat of a clock.",
+        _ => "",
+    }
+}
+
+/// The inputs and outputs of a module described by `entry`, as the core
+/// makes one.
+fn jacks(entry: &ModuleEntry) -> (Vec<PortInfo>, Vec<PortInfo>) {
+    let (Some(id), Ok(state)) = (ModuleId::new("module"), entry.state()) else {
+        return Default::default();
+    };
+    let mut core = Core::new(DEFAULT_BPM);
+    if core.restore_module(id, state).is_err() {
+        return Default::default();
+    }
+    let ports = core.ports(id).unwrap_or_default();
+    let side = |direction| {
+        ports
+            .iter()
+            .filter(|p| p.direction == direction)
+            .map(PortInfo::from)
+            .collect()
+    };
+    (side(Direction::Input), side(Direction::Output))
 }
 
 fn setting(kind: &str, name: String, default: Value) -> SettingInfo {
@@ -206,6 +248,32 @@ mod tests {
         assert_eq!(channels.default, json!(["mono", "mono", "mono", "mono"]));
         assert_eq!((channels.min, channels.max), (Some(1.0), Some(16.0)));
         assert_eq!(channels.choices, [json!("mono"), json!("stereo")]);
+    }
+
+    #[test]
+    fn every_kind_says_what_it_does_and_has_its_jacks() {
+        let list = list();
+        for kind in &list.kinds {
+            assert!(!kind.about.is_empty(), "{} says nothing", kind.kind);
+            assert!(
+                !kind.inputs.is_empty() || !kind.outputs.is_empty(),
+                "{} has no jacks",
+                kind.kind
+            );
+        }
+        let synth = list.kinds.iter().find(|k| k.kind == "synth").unwrap();
+        let cutoff = synth.inputs.iter().find(|p| p.name == "cutoff").unwrap();
+        assert_eq!(
+            (cutoff.span.as_deref(), cutoff.curve.as_deref()),
+            (Some("20..20000"), Some("exponential"))
+        );
+        let mixer = list.kinds.iter().find(|k| k.kind == "mixer").unwrap();
+        let audio = |ports: &[PortInfo]| ports.iter().filter(|p| p.kind == "audio").count();
+        assert_eq!(
+            (audio(&mixer.inputs), audio(&mixer.outputs)),
+            (4, 2),
+            "four mono channels, as the default says"
+        );
     }
 
     #[test]

@@ -38,14 +38,24 @@ function snapshot(status) {
   refreshLists();
 }
 
-async function fetchPorts(name) {
+// With `adding`, a module the changes have not told of yet joins the
+// store.
+async function fetchPorts(name, adding = false) {
   try {
     const ports = await get(`/api/ports/${encodeURIComponent(name)}`);
+    if (adding && !S.modules.has(name)) S.modules.set(name, { ...ports.module, ports: null });
     const module = S.modules.get(name);
     if (module) module.ports = { inputs: ports.inputs, outputs: ports.outputs };
   } catch {
     // A module removed meanwhile has no ports to show.
   }
+}
+
+// Makes sure the store has module `name` and its ports, which arrive a
+// moment after the server answers that it added it.
+export async function ensurePorts(name) {
+  const module = S.modules.get(name);
+  if (!module || !module.ports) await fetchPorts(name, true);
 }
 
 // What modules show as they play. Says whether it was one of those.
@@ -136,9 +146,13 @@ export async function refreshLists() {
 
 // Nothing says when a device is plugged in, so the page asks again now
 // and then, and whenever it comes back into view.
+let othersSeen = false;
+
 export async function refreshOthers() {
   try {
     S.others = (await get('/api/devices')).others;
+    for (const other of S.others) if (!V.plugged.has(other.name)) V.plugged.set(other.name, othersSeen ? Date.now() : 0);
+    othersSeen = true;
     changed('lists');
   } catch {
     // The list stays as it was.
