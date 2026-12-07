@@ -174,9 +174,16 @@ once see the same project and its changes.
   the canvas, or clicking it, adds a module from its settings or a preset,
   or a device. Resting the pointer on a row shows it at a glance, beside
   the list: a small face with its jacks named, and a line on what it does.
-  The Sounds view lists the project's samples. At its foot are the main
-  clock, to play and stop it and set its tempo, the warnings that belong
-  to no box, and the sound card.
+  The Takes view lists what the project's recorders wrote, by recorder,
+  newest first, each take with its length; a recorder that records says
+  so with a red light. The Sounds view lists the project's samples. The
+  Projects view lists the projects opened or saved lately on this
+  computer, then those beside the open one; clicking one opens it. At the
+  panel's foot are the main clock, to play and stop it, record and set its
+  tempo, with sixteen lights that follow its bar, a sixteenth note each;
+  the warnings that belong to no box; and the sound card. Record starts a
+  take with every recorder of the project, or stops those that record;
+  with no recorder it says so and offers to find one.
 - ⌘K (Ctrl+K), or the Find field of the panel, opens the finder. What is
   typed finds kinds of module and the patch's modules, gear, presets, the
   projects beside the open one, settings and actions, each under its tab
@@ -217,9 +224,18 @@ once see the same project and its changes.
   its place and its cables, or the cables. Delete or Backspace removes
   what is selected, ⌘D (Ctrl+D) duplicates a module, and Escape clears the
   selection.
-- Every box and jack takes the keyboard's focus. Enter on a jack lists the
-  jacks a cable from it can go to, and connects the one chosen; Enter on a
-  box selects it, and the menu key or Shift+F10 opens its menu.
+- Every box, and every jack that has a cable or can start one, takes the
+  keyboard's focus. Enter on a jack lists the jacks a cable from it can go
+  to, and connects the one chosen; Space does what a click does: shows its
+  detail, or folds and unfolds a group. Enter on a box selects it, the
+  arrows move it (Shift moves it further), and the menu key or Shift+F10
+  opens its menu.
+- The canvas zooms from 25% to 200%: with the buttons at its bottom right,
+  ⌘ (Ctrl) and the wheel or a trackpad's pinch, which keep the point
+  under the pointer still, or the keys `-`, `=`, `0` for 100% and `1` to
+  fit every box. Boxes keep their places at any zoom.
+- On a touch screen one finger drags a box, a cable or the background, two
+  fingers pinch to zoom, and what a finger presses is at least 44 px.
 - Dragging from what produces to what receives connects them; dragging
   from an input with one cable moves that cable, or lets it go. Dragging
   across a grid's pads marks a zone, or one pad. Dragging the bare
@@ -236,7 +252,7 @@ once see the same project and its changes.
   and a button before its jacks folds it back.
 - The project's name, at the top of the panel, opens its menu: save, save
   as, open and close projects, choosing folders with a browser of this
-  computer's, and autosave.
+  computer's, the recent projects, and autosave.
 - `http://localhost:8726/design` shows Trama's design system: its tokens,
   and each of its parts in every state, in the light and the dark theme.
 - The settings button, at the foot of the panel, opens what belongs to this

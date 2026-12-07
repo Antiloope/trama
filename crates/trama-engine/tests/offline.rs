@@ -235,14 +235,42 @@ fn reports_each_step_as_it_starts() {
         step,
         at_sample,
     };
+    let events: Vec<EngineEvent> = events(&mut engine)
+        .into_iter()
+        .filter(|event| !matches!(event, EngineEvent::ClockStep { .. }))
+        .collect();
     assert_eq!(
-        events(&mut engine),
+        events,
         vec![
             EngineEvent::Started { clock: CLOCK },
             started(0, 0),
             started(1, STEP),
             started(2, 2 * STEP),
         ]
+    );
+}
+
+#[test]
+fn reports_each_sixteenth_of_the_clock_s_bar() {
+    let mut engine = engine();
+    play(&mut engine);
+    render(&mut engine, 17 * STEP + 1, 128);
+
+    let steps: Vec<(u8, u64)> = events(&mut engine)
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::ClockStep {
+                clock,
+                step,
+                at_sample,
+            } if clock == CLOCK => Some((step, at_sample)),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<(u8, u64)> = (0..=17_u64).map(|i| ((i % 16) as u8, i * STEP)).collect();
+    assert_eq!(
+        steps, expected,
+        "a bar of four beats has 16, then the next starts"
     );
 }
 

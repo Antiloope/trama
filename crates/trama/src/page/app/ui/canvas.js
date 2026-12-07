@@ -12,6 +12,13 @@
 // - across a grid's pads: marks a zone;
 // - on a cable: selects it;
 // - on the bare floor: a click clears the selection, a drag pans.
+//
+// It zooms with its control, Ctrl or ⌘ and the wheel (a trackpad's pinch
+// comes as that), and two fingers on a touch screen, which also pan; a
+// second finger stops what the first one was dragging. The boxes and
+// cables are drawn at their places on the canvas, and the world that holds
+// them is scaled: a point of the window is turned into one of the canvas
+// by onCanvas(). A box with the keyboard's focus moves with the arrows.
 
 import * as patch from '../actions/patch.js';
 import { remember } from '../actions/undo.js';
@@ -19,7 +26,7 @@ import { S, V, changed, clearPicks } from '../core/store.js';
 import { canMeet, cableOf, columns, deviceList, isDevice, ownerOf, pairsOf, placeOf, reach } from '../core/patch.js';
 import { zoneText } from '../core/zones.js';
 import { $, $$ } from '../lib/html.js';
-import { follow, under } from '../lib/pointer.js';
+import { follow, letGo, under } from '../lib/pointer.js';
 import { drawBoxes } from './boxes.js';
 import { drawCables } from './cables.js';
 import { offerUndo } from './edit.js';
@@ -31,6 +38,7 @@ const SENDS = '[data-sends], [data-group-sends]';
 const RECEIVES = '[data-receives], [data-group-receives]';
 
 const stage = $('#stage');
+const extent = $('#extent');
 const world = $('#world');
 const boxes = $('#boxes');
 const layer = $('#cables');
@@ -87,24 +95,156 @@ export async function arrangeAll() {
   for (const [name, place] of places) await attempt(() => patch.place(name, place));
 }
 
-function sizeWorld() {
+// Sizes the world, in the canvas's units, and what scrolls, in the
+// window's, for the view to scroll to `scroll`.
+function sizeWorld(scroll = { left: stage.scrollLeft, top: stage.scrollTop }) {
+  const zoom = V.zoom;
   const right = 200;
   // Never smaller than what is in view, so the view does not jump when
   // a box goes or the sheet closes.
-  let width = stage.scrollLeft + stage.clientWidth;
-  let height = stage.scrollTop + stage.clientHeight;
+  let width = (Math.max(0, scroll.left) + stage.clientWidth) / zoom;
+  let height = (Math.max(0, scroll.top) + stage.clientHeight) / zoom;
   for (const box of boxes.children) {
     width = Math.max(width, box.offsetLeft + box.offsetWidth + right);
     height = Math.max(height, box.offsetTop + box.offsetHeight + 240);
   }
   world.style.width = `${width}px`;
   world.style.height = `${height}px`;
+  extent.style.width = `${width * zoom}px`;
+  extent.style.height = `${height * zoom}px`;
 }
 
 // Where a point of the window is on the canvas.
 export function onCanvas(x, y) {
   const origin = world.getBoundingClientRect();
-  return { x: x - origin.left, y: y - origin.top };
+  return { x: (x - origin.left) / V.zoom, y: (y - origin.top) / V.zoom };
+}
+
+// Scrolls box `name` into view.
+export function reveal(name) {
+  const smoothly = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $(`t-box[data-box="${CSS.escape(name)}"]`, boxes)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: smoothly ? 'smooth' : 'auto' });
+}
+
+// ---------- zoom ----------
+
+export const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+const clampZoom = (zoom) => Math.min(ZOOMS[ZOOMS.length - 1], Math.max(ZOOMS[0], zoom));
+
+// Scales the canvas to `zoom`, keeping where it was the point of the
+// canvas at `anchor`, in px from the view's top left; by default, the
+// middle of the view.
+export function zoomTo(zoom, anchor = { x: stage.clientWidth / 2, y: stage.clientHeight / 2 }) {
+  const at = { x: (stage.scrollLeft + anchor.x) / V.zoom, y: (stage.scrollTop + anchor.y) / V.zoom };
+  V.zoom = clampZoom(zoom);
+  showZoom({ left: at.x * V.zoom - anchor.x, top: at.y * V.zoom - anchor.y });
+}
+
+// The next zoom of the control's steps, in or out.
+export function zoomStep(direction) {
+  const zoom = V.zoom;
+  const next = direction > 0 ? ZOOMS.find((z) => z > zoom + 0.001) : [...ZOOMS].reverse().find((z) => z < zoom - 0.001);
+  zoomTo(next ?? zoom);
+}
+
+// Scales and scrolls the canvas so every box is in view, at 100 % at
+// most.
+export function fit() {
+  const rects = boxRects();
+  if (!rects.length) {
+    zoomTo(1);
+    return;
+  }
+  const margin = 32;
+  const left = Math.min(...rects.map((r) => r.left));
+  const top = Math.min(...rects.map((r) => r.top));
+  const width = Math.max(...rects.map((r) => r.right)) - left;
+  const height = Math.max(...rects.map((r) => r.bottom)) - top;
+  V.zoom = clampZoom(Math.min(1, (stage.clientWidth - 2 * margin) / width, (stage.clientHeight - 2 * margin) / height));
+  showZoom({
+    left: left * V.zoom - (stage.clientWidth - width * V.zoom) / 2,
+    top: top * V.zoom - (stage.clientHeight - height * V.zoom) / 2,
+  });
+}
+
+function showZoom(scroll) {
+  stage.style.setProperty('--zoom', V.zoom);
+  sizeWorld(scroll);
+  stage.scrollLeft = scroll.left;
+  stage.scrollTop = scroll.top;
+  const percent = `${Math.round(V.zoom * 100)}%`;
+  const reset = $('#zoom [data-zoom="reset"]');
+  if (reset.textContent !== percent) reset.textContent = percent;
+  reset.setAttribute('label', `Zoom: ${percent}. Press for 100%`);
+  placeSheet({ move: false });
+}
+
+function wheel(event) {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  const area = stage.getBoundingClientRect();
+  // A notch of a mouse's wheel is a step; a trackpad's pinch comes in
+  // many small ones.
+  const delta = Math.max(-25, Math.min(25, event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY));
+  zoomTo(V.zoom * Math.exp(-delta * 0.01), { x: event.clientX - area.left, y: event.clientY - area.top });
+}
+
+// Two fingers on a touch screen: they zoom as they spread and pan as they
+// move together.
+const touches = new Map();
+let pinch = null;
+
+function middleOf(a, b) {
+  const area = stage.getBoundingClientRect();
+  return { x: (a.x + b.x) / 2 - area.left, y: (a.y + b.y) / 2 - area.top };
+}
+
+function touchDown(event) {
+  if (event.pointerType !== 'touch') return;
+  touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (touches.size !== 2 || pinch) return;
+  event.preventDefault();
+  event.stopPropagation();
+  letGo(event);
+  const [a, b] = [...touches.values()];
+  const middle = middleOf(a, b);
+  pinch = {
+    ids: [...touches.keys()],
+    distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    zoom: V.zoom,
+    at: { x: (stage.scrollLeft + middle.x) / V.zoom, y: (stage.scrollTop + middle.y) / V.zoom },
+  };
+}
+
+function touchMove(event) {
+  if (!touches.has(event.pointerId)) return;
+  touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (!pinch) return;
+  const [a, b] = pinch.ids.map((id) => touches.get(id));
+  const middle = middleOf(a, b);
+  V.zoom = clampZoom(pinch.zoom * Math.hypot(a.x - b.x, a.y - b.y) / pinch.distance);
+  showZoom({ left: pinch.at.x * V.zoom - middle.x, top: pinch.at.y * V.zoom - middle.y });
+}
+
+function touchUp(event) {
+  touches.delete(event.pointerId);
+  if (pinch && pinch.ids.includes(event.pointerId)) pinch = null;
+}
+
+function startZoom() {
+  stage.addEventListener('wheel', wheel, { passive: false });
+  stage.addEventListener('pointerdown', touchDown, { capture: true });
+  addEventListener('pointermove', touchMove);
+  addEventListener('pointerup', touchUp);
+  addEventListener('pointercancel', touchUp);
+  $('#zoom').addEventListener('click', (event) => {
+    const which = event.target.closest('[data-zoom]')?.dataset.zoom;
+    if (which === 'in') zoomStep(1);
+    else if (which === 'out') zoomStep(-1);
+    else if (which === 'reset') zoomTo(1);
+    else if (which === 'fit') fit();
+  });
+  showZoom({ left: stage.scrollLeft, top: stage.scrollTop });
 }
 
 const boxRects = () => $$('t-box', boxes).map((b) => ({ left: b.offsetLeft, top: b.offsetTop, right: b.offsetLeft + b.offsetWidth, bottom: b.offsetTop + b.offsetHeight }));
@@ -115,10 +255,12 @@ const freeAmong = (rects) => (x, y) => !rects.some((r) => x < r.right + 48 && x 
 export function middleOfView() {
   const taken = boxRects();
   const free = freeAmong(taken);
-  const left = stage.scrollLeft + 32;
-  const top = stage.scrollTop + 32;
-  for (let y = top; y < top + stage.clientHeight * 2; y += 40) {
-    for (let x = left; x < left + Math.max(stage.clientWidth - 280, 40); x += 40) if (free(x, y)) return { x, y };
+  const left = stage.scrollLeft / V.zoom + 32;
+  const top = stage.scrollTop / V.zoom + 32;
+  const width = stage.clientWidth / V.zoom;
+  const height = stage.clientHeight / V.zoom;
+  for (let y = top; y < top + height * 2; y += 40) {
+    for (let x = left; x < left + Math.max(width - 280, 40); x += 40) if (free(x, y)) return { x, y };
   }
   const right = Math.max(0, ...taken.map((r) => r.right));
   return { x: right + 96, y: top };
@@ -158,6 +300,8 @@ export function startCanvas() {
   addEventListener('resize', () => changed('page'));
   document.fonts?.ready.then(() => changed('patch'));
   boxes.addEventListener('keydown', typed);
+  boxes.addEventListener('keydown', nudge);
+  startZoom();
 }
 
 function press(event) {
@@ -173,7 +317,7 @@ function press(event) {
   const foldBack = target.closest('[data-fold-back]');
   if (foldBack) {
     event.preventDefault();
-    follow(event, { end: (e, moved) => !moved && toggleFold(foldBack.dataset.foldBack) });
+    follow(event, { end: (e, moved, cancelled) => moved || cancelled || toggleFold(foldBack.dataset.foldBack) });
     return;
   }
   const pad = target.closest('[data-pad]');
@@ -186,7 +330,7 @@ function press(event) {
 }
 
 function pressFloor(event) {
-  if (event.button !== 0 || ![stage, world, boxes].includes(event.target)) return;
+  if (event.button !== 0 || ![stage, extent, world, boxes].includes(event.target)) return;
   // The scrollbars belong to the stage too: leave them to the browser.
   const area = stage.getBoundingClientRect();
   if (event.clientX >= area.left + stage.clientWidth || event.clientY >= area.top + stage.clientHeight) return;
@@ -199,9 +343,9 @@ function pressFloor(event) {
       stage.scrollLeft = left - (e.clientX - event.clientX);
       stage.scrollTop = top - (e.clientY - event.clientY);
     },
-    end(e, moved) {
+    end(e, moved, cancelled) {
       stage.classList.remove('panning');
-      if (!moved) clearSelection();
+      if (!moved && !cancelled) clearSelection();
     },
   });
 }
@@ -213,18 +357,21 @@ function pressHead(event, box) {
   follow(event, {
     move(e) {
       box.setAttribute('held', '');
-      const place = { x: Math.max(0, start.x + e.clientX - event.clientX), y: Math.max(0, start.y + e.clientY - event.clientY) };
+      const place = {
+        x: Math.max(0, Math.round(start.x + (e.clientX - event.clientX) / V.zoom)),
+        y: Math.max(0, Math.round(start.y + (e.clientY - event.clientY) / V.zoom)),
+      };
       S.layout.set(name, place);
       box.style.left = `${place.x}px`;
       box.style.top = `${place.y}px`;
       queueCables();
     },
-    end(e, moved) {
+    end(e, moved, cancelled) {
       box.removeAttribute('held');
-      if (moved) {
+      if (moved || (cancelled && S.layout.get(name) !== start)) {
         attempt(() => patch.place(name, S.layout.get(name)));
         changed('patch');
-      } else {
+      } else if (!cancelled) {
         select({ type: isDevice(name) ? 'device' : 'module', box: name });
       }
     },
@@ -246,7 +393,7 @@ function pressJack(event, jack) {
   event.preventDefault();
   const end = endOf(jack);
   if (!end) {
-    follow(event, { end: (e, moved) => !moved && toggleFold(jack.dataset.fold) });
+    follow(event, { end: (e, moved, cancelled) => moved || cancelled || toggleFold(jack.dataset.fold) });
     return;
   }
   if (event.shiftKey && end.point) {
@@ -278,10 +425,14 @@ function pressJack(event, jack) {
       }
       layer.dragging = { from: layer.at(from), to: onCanvas(e.clientX, e.clientY), kind, count };
     },
-    async end(e, moved) {
+    async end(e, moved, cancelled) {
       layer.dragging = null;
       clearTargets();
       if (moving && started) S.connections.push(moving);
+      if (cancelled) {
+        drawCables();
+        return;
+      }
       const kept = moving && remember([moving]);
       if (!moved) {
         if (started) drawCables();
@@ -329,6 +480,14 @@ function clearTargets() {
     element.removeAttribute('target');
     element.removeAttribute('dim');
   }
+}
+
+// What a click on a jack does, for the keyboard's Space: a folded group
+// unfolds, and a jack is selected.
+export function chooseJack(jack) {
+  const end = endOf(jack);
+  if (!end || end.group) toggleFold(jack.dataset.fold);
+  else clicked(end);
 }
 
 function clicked(end) {
@@ -402,6 +561,33 @@ function paintZone() {
       && (z.beside || (Number(c) >= c1 && Number(c) <= c2));
     element.toggleAttribute('data-chosen', inside);
   }
+}
+
+// The arrows move the box that has the keyboard's focus a square of the
+// plan at a time, or four with Shift; it is saved once they rest.
+const NUDGES = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+const nudged = new Map();
+
+function nudge(event) {
+  const step = NUDGES[event.key];
+  const box = event.target;
+  if (!step || box.localName !== 't-box' || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const name = box.dataset.box;
+  const size = event.shiftKey ? 48 : 12;
+  const from = placeOf(name);
+  const place = { x: Math.max(0, from.x + step[0] * size), y: Math.max(0, from.y + step[1] * size) };
+  S.layout.set(name, place);
+  box.style.left = `${place.x}px`;
+  box.style.top = `${place.y}px`;
+  queueCables();
+  box.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  clearTimeout(nudged.get(name));
+  nudged.set(name, setTimeout(() => {
+    nudged.delete(name);
+    attempt(() => patch.place(name, S.layout.get(name)));
+    changed('patch');
+  }, 400));
 }
 
 // A point of a MIDI controller typed in its box, which becomes a chip to

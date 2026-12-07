@@ -222,6 +222,38 @@ fn connecting_again_changes_the_transform() {
 }
 
 #[test]
+fn the_main_clock_shows_the_sixteenth_of_its_bar_while_it_plays() {
+    let mut core = Core::new(120.0);
+    let began = |step| EngineEvent::ClockStep {
+        clock: MAIN_CLOCK,
+        step,
+        at_sample: u64::from(step) * 6000,
+    };
+    let shown = |step| {
+        Output::Notify(Notification::Playhead {
+            module: MAIN_CLOCK,
+            step,
+        })
+    };
+    assert!(core.handle_engine_event(began(4)).contains(&shown(Some(4))));
+    assert!(core.state().contains(&Notification::Playhead {
+        module: MAIN_CLOCK,
+        step: Some(4)
+    }));
+    assert!(
+        core.handle_engine_event(EngineEvent::Stopped { clock: MAIN_CLOCK })
+            .contains(&shown(None))
+    );
+    assert!(
+        !core
+            .state()
+            .iter()
+            .any(|n| matches!(n, Notification::Playhead { .. })),
+        "nothing to show once it stops"
+    );
+}
+
+#[test]
 fn a_sequencer_plays_only_with_a_clock() {
     let mut core = core();
     let bass = module("bass");

@@ -196,6 +196,13 @@ pub enum EngineEvent {
     Stopped {
         clock: ModuleId,
     },
+    /// Sixteenth note `step` of a bar of clock `clock`, from 0, began at
+    /// sample `at_sample` of the master clock.
+    ClockStep {
+        clock: ModuleId,
+        step: u8,
+        at_sample: u64,
+    },
     /// Step `step` of step player `player` began at sample `at_sample` of
     /// the master clock.
     StepStarted {

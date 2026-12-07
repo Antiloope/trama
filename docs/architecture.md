@@ -172,7 +172,7 @@ core, because notes and clock must land on the beat (see "Time").
 
 | Owner         | What it owns                                                                             |
 |---------------|------------------------------------------------------------------------------------------|
-| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo and transport; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; a mixer's levels, pans and mutes; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does; a metronome's accent and whether its light is flashing. What each control shows |
+| Core          | The patch: the devices it knows, the modules and the connections. Each module's state: a clock's tempo, transport and the sixteenth note of its bar; a sequencer's pattern, octave, playhead, last pitch bend and modulation; a gain's level; a mixer's levels, pans and mutes; which of a looper's clips hold a recording, and what each of its tracks does and waits to do; the notes a keyboard holds; a synth's settings; a sampler's settings and the part of a sample each pad holds; a recorder's settings, and what its take does; a metronome's accent and whether its light is flashing. What each control shows |
 | Engine        | The patch it runs: each clock's position, each step player's copy of its pattern and the note it is holding, the master clock, the audio graph and the level of each gain and of each mixer's channels and main output, each looper's memory with its loops, and what its tracks play, record and wait for, each synth's voices and the notes waiting for them, each sampler's samples, its voices and the notes waiting for them, each recorder's tape, each metronome's click and the beat it was on |
 | IO adapters   | Their connections to the outside; the synth outputs also keep the MIDI waiting to be sent |
 
@@ -809,7 +809,9 @@ tempo into MIDI clock pulses (24 per quarter note) while it plays, and each
 step player turns the pulses of the clock it follows into steps: 6 pulses
 a step for sixteenth notes, 12 for eighth notes. A clock's bars have four
 beats, 96 pulses, counted from the pulse it starts on; loopers act on
-them. A new tempo takes effect at the start of the next block, the pulse
+them. Every 6 pulses a clock tells the core which sixteenth note of its
+bar it is on, from 0, which the core passes on as the clock's playhead.
+A new tempo takes effect at the start of the next block, the pulse
 under way included, so a clock keeps its place in the bar.
 
 - **Everything on the beat is decided inside the engine**, in samples: the
@@ -988,7 +990,11 @@ whatever project is open, is not in the project. The block size is a
 setting of the computer, kept in `settings.yaml` in the user data folder
 (`version: 1`, then `block_size`, from 16 to 8192 frames, 256 without the
 file or the setting), which the server reads when it starts and the page
-changes while it runs. `--block-size` takes its place for as long as that
+changes while it runs. The same file keeps `recent`, the folders of the
+last eight projects opened or saved on this computer, newest first, each
+once: a project belongs to the computer that opened it, not to another
+project. The API thread changes the file one request at a time, on a
+blocking thread, so the project thread never waits for it. `--block-size` takes its place for as long as that
 server runs, and `--latency-trim` adds milliseconds to the round trip (see
 "Latency"). A file that cannot be read is reported and the defaults apply.
 Another block size is another engine: the server opens what is open again
@@ -1058,6 +1064,8 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `POST /api/load`     | open the project in a `folder`; 409 if what is open would lose changes, unless `discard` |
 | `POST /api/unload`   | go back to an empty scratch project; 409 like `load`            |
 | `POST /api/autosave` | turn autosave `on` or off                                       |
+| `GET /api/recent`    | the folders of the projects opened or saved lately on this computer, newest first, the open one first; those that hold no project any more are left out |
+| `GET /api/takes`     | the takes in the open project's `recordings/`, each recorder's newest first, with its `folder`, `recorder`, `time`, `seconds` and `channels`; a folder without a readable WAV file is left out |
 | `GET /api/devices`   | the project's devices, connected or missing, and the others there are, each with its `group` (the gear it belongs to), its `part` of it, and whether it is `system` plumbing; those of one group come together, system ones last |
 | `POST /api/use`      | add a `device` to the project, as `gear.yaml` describes one, called `name` |
 | `POST /api/replace`  | use, as device `name`, the one the system calls `with`, of the same kind |
@@ -1082,7 +1090,8 @@ controls, with lights; a gamepad's named controls; a MIDI controller's
 keys, knobs and wheels, which are not known before they are used.
 
 The changes WebSocket sends the whole status first, then every change: a
-clock's transport and tempo, a sequencer's steps and playhead, modules
+clock's transport, tempo and the sixteenth note of its bar, a sequencer's
+steps and playhead, modules
 added and removed, connections made and removed, devices added, connected,
 missing, replaced and removed, what each pad of a sampler holds, samples
 joining the project, what each recorder's take does and the takes written,
@@ -1144,9 +1153,18 @@ and the clock, and anything else the whole page.
   a row shows it at a glance: a kind's face is drawn from the jacks
   `GET /api/kinds` gives it, so a module looks the same before and after
   it is placed.
+- The panel's other views list the takes (`GET /api/takes`, asked again
+  when a take ends, and every two seconds while one is under way, as its
+  length grows), the samples (`GET /api/samples`), and the projects:
+  the recent ones (`GET /api/recent`), then those in the folder that holds
+  the open one (`GET /api/folders`), asked again when another project
+  opens. The project menu's Recent lists the same. The main clock at the
+  panel's foot draws the sixteenth note its playhead is on; its Record
+  presses `record` on every recorder of the patch, or on those that
+  record, with one request each.
 - The finder (⌘K) gathers what the page knows into one list: kinds and the
   patch's modules, the gear, the presets (`GET /api/presets`), the
-  projects in the folder that holds the open one (`GET /api/folders`),
+  recent projects and those in the folder that holds the open one,
   the settings whose values it knows, and the actions on the project, the
   canvas and what is selected. The page ranks them as the person types,
   with no request: every word typed must match the name or the other words
@@ -1172,6 +1190,16 @@ and the clock, and anything else the whole page.
   page shows the same canvas, and moving a box changes the project. A box
   without a place goes in a column: devices that send, then modules by
   how far they are from them, then devices that receive.
+- The zoom is the page's own, not the project's: a CSS scale on the
+  boxes and cables together, from 25% to 200%, while places stay in the
+  canvas's units, so every page keeps the same layout at its own zoom.
+  What the pointer reaches is divided by the zoom on its way to the
+  canvas. ⌘ and the wheel, a trackpad's pinch, and two fingers zoom about
+  the point between them; a second finger lets go of the drag the first
+  one started. The canvas takes every touch itself (`touch-action:
+  none`), so one finger drags as a mouse does, and the list lets the
+  browser scroll it up and down. On a coarse pointer, jacks, chips and
+  the cables' hit area grow to 44 px.
 - What is selected, a box, a jack or a cable, shows its detail on a sheet
   at the top of the view, centred over it, with a line from its top up to
   the sheet. When it sits too high, the canvas scrolls it down if it can,
@@ -1182,7 +1210,9 @@ and the clock, and anything else the whole page.
   red and offers its fix as the primary action.
 - A box's menu and a cable's open on right click; with the keyboard, the
   menu key opens a box's, and Enter on a jack lists the jacks a cable from
-  it can go to, by the same rules as a drag.
+  it can go to, by the same rules as a drag. Space on a jack does what a
+  click does, and the arrows move a box, saving its place once they rest.
+  A jack's label says what it is connected to.
 - Removing a module or disconnecting cables offers an Undo. Before it
   asks the server, the page keeps what goes as the requests that make it
   again: the module's settings (`GET /api/modules/<module>`) and place,

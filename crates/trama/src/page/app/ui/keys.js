@@ -2,13 +2,15 @@
 
 // The page's shortcuts: ⌘K, which opens the finder; saving and opening
 // projects; Delete or Backspace, which disconnects the selected cable or
-// removes the selected box; ⌘D, which duplicates the selected module; and
-// Escape, which cancels learning or clears what is selected. A dialog, a
-// menu or a field keeps its own keys.
+// removes the selected box; ⌘D, which duplicates the selected module;
+// Escape, which cancels learning or clears what is selected; and the
+// zoom: = and - in and out, 0 to 100%, 1 for everything in view. A
+// dialog, a menu or a field keeps its own keys; Ctrl or ⌘ with + and -
+// stay the browser's.
 
 import { matches } from '/design/parts.js';
 import { V } from '../core/store.js';
-import { clearSelection } from './canvas.js';
+import { clearSelection, fit, zoomStep, zoomTo } from './canvas.js';
 import { cancelLearning, disconnect, duplicate, removeBox } from './edit.js';
 import { openFinder } from './finder.js';
 import { open, save, saveAs } from './project.js';
@@ -19,6 +21,14 @@ const SHORTCUTS = [
   ['mod+shift+s', saveAs],
   ['mod+o', open],
 ];
+
+const ZOOM_KEYS = {
+  '=': () => zoomStep(1),
+  '+': () => zoomStep(1),
+  '-': () => zoomStep(-1),
+  0: () => zoomTo(1),
+  1: fit,
+};
 
 const typing = (event) => event.composedPath().some((node) => node instanceof Element && node.matches('input, textarea, select, [contenteditable]'));
 
@@ -46,6 +56,9 @@ export function startKeys() {
     } else if (event.key === 'Escape') {
       if (V.learning) cancelLearning();
       else clearSelection();
+    } else if (ZOOM_KEYS[event.key] && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      ZOOM_KEYS[event.key]();
     }
   });
 }

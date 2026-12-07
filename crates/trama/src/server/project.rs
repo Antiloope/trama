@@ -130,6 +130,8 @@ pub(super) enum ToProject {
     UsePreset(UsePresetRequest, ModuleEntry, Reply<()>),
     Import(ImportRequest, Reply<ImportReply>),
     Samples(oneshot::Sender<SampleList>),
+    /// The folder of what is open, the scratch project's included.
+    Place(oneshot::Sender<PathBuf>),
     Sample(SampleRequest, Reply<()>),
     Chop(ChopRequest, Reply<()>),
     Resample(ResampleRequest, Reply<ResampleReply>),
@@ -512,6 +514,9 @@ impl OpenProject {
             ToProject::Import(request, reply) => self.import(&request, reply),
             ToProject::Samples(reply) => {
                 let _ = reply.send(self.sample_list());
+            }
+            ToProject::Place(reply) => {
+                let _ = reply.send(self.place().to_path_buf());
             }
             ToProject::Sample(request, reply) => {
                 let _ = reply.send(self.sample(&request));

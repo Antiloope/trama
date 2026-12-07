@@ -75,7 +75,8 @@ pub enum Notification {
         step: u8,
         note: Option<StepNote>,
     },
-    /// Sequencer `module` is on step `step`, or stopped if `None`.
+    /// Sequencer `module` is on step `step`, or stopped if `None`; for a
+    /// clock, the sixteenth note of its bar.
     Playhead { module: ModuleId, step: Option<u8> },
     /// What the take of recorder `module` is doing now.
     Take { module: ModuleId, state: TakeState },

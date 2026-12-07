@@ -11,6 +11,9 @@
 //! same computer can send requests to localhost, so a request whose `Host`
 //! is not this server, or whose `Origin` is another site, is refused.
 //!
+//! The settings file is changed one request at a time: a new block size,
+//! and each project opened or saved, which it keeps among the recent ones.
+//!
 //! It also serves the web page, embedded in the program: `/`, the files it
 //! is made of, and the design system under `/design`. Their headers keep
 //! the pages from loading anything from elsewhere and other sites from
@@ -19,6 +22,7 @@
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -37,7 +41,7 @@ use tokio::task::JoinSet;
 use serde::Serialize;
 
 use super::project::{Refusal, Reply, ToProject};
-use super::{StartError, log, page};
+use super::{StartError, log, page, recordings};
 use crate::api::{
     self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
     CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
@@ -45,7 +49,10 @@ use crate::api::{
     RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH,
     STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
-use crate::api::{FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply, SKETCH_PATH};
+use crate::api::{
+    FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply, RECENT_PATH, RecentList,
+    SKETCH_PATH, TAKES_PATH,
+};
 use crate::presets::{Preset, Presets};
 use crate::settings::Settings;
 
@@ -113,6 +120,7 @@ pub(super) fn start(
             port,
             presets,
             settings,
+            settings_file: Arc::default(),
         };
         if let Err(error) = runtime.block_on(serve(listeners, api, stopping)) {
             log("api", error);
@@ -133,6 +141,8 @@ async fn serve(
         .route(LAYOUT_PATH, post(layout))
         .route(FOLDERS_PATH, get(folders))
         .route(SKETCH_PATH, get(sketch))
+        .route(RECENT_PATH, get(recent))
+        .route(TAKES_PATH, get(takes))
         .route(STATUS_PATH, get(status))
         .route(CONTROL_PATH, post(control))
         .route(LOAD_PATH, post(load))
@@ -197,6 +207,8 @@ struct Api {
     presets: Presets,
     /// The file of this computer's settings.
     settings: PathBuf,
+    /// Held while the settings file is read and written again.
+    settings_file: Arc<Mutex<()>>,
 }
 
 impl Api {
@@ -205,6 +217,45 @@ impl Api {
         let (reply, answer) = oneshot::channel();
         self.to_project.send(message(reply)).ok()?;
         answer.await.ok()
+    }
+
+    /// Reads the settings file, changes it with `change` and writes it
+    /// again, one change at a time.
+    async fn keep_settings(
+        &self,
+        change: impl FnOnce(&mut Settings) + Send + 'static,
+    ) -> Result<(), String> {
+        let path = self.settings.clone();
+        let file = Arc::clone(&self.settings_file);
+        tokio::task::spawn_blocking(move || {
+            let _held = file.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut settings = Settings::load(&path)?;
+            change(&mut settings);
+            settings.save(&path)
+        })
+        .await
+        .unwrap_or_else(|_| Err("the settings could not be kept".into()))
+    }
+
+    /// Keeps the open project, if it has a folder, first among the recent
+    /// ones. A file that cannot be kept is reported, and the request that
+    /// opened or saved the project has worked all the same.
+    async fn remember_open_project(&self) {
+        let Some(status) = self.ask(ToProject::Status).await else {
+            return;
+        };
+        let Some(folder) = status.project.folder else {
+            return;
+        };
+        if let Err(reason) = self
+            .keep_settings(move |settings| settings.remember(&folder))
+            .await
+        {
+            log(
+                "settings",
+                format!("the recent projects were not kept: {reason}"),
+            );
+        }
     }
 
     /// Whether a request was sent to this server, and not by a page of
@@ -415,6 +466,53 @@ async fn sketch(RawQuery(query): RawQuery) -> Response {
     }
 }
 
+/// The projects opened or saved lately on this computer, those whose
+/// folder no longer holds one left out. The open project comes first even
+/// before the settings file keeps it, as clients ask as soon as it opens.
+async fn recent(State(api): State<Api>) -> Response {
+    let Some(status) = api.ask(ToProject::Status).await else {
+        return stopping();
+    };
+    let path = api.settings.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        Settings::load(&path).map(|mut settings| {
+            if let Some(open) = status.project.folder {
+                settings.remember(&open);
+            }
+            RecentList {
+                projects: settings
+                    .recent
+                    .into_iter()
+                    .filter(|folder| crate::project::is_project(std::path::Path::new(folder)))
+                    .collect(),
+            }
+        })
+    })
+    .await;
+    match read {
+        Ok(Ok(list)) => Json(list).into_response(),
+        Ok(Err(reason)) => error(StatusCode::INTERNAL_SERVER_ERROR, reason),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the settings could not be read",
+        ),
+    }
+}
+
+/// The takes the recorders of what is open have written.
+async fn takes(State(api): State<Api>) -> Response {
+    let Some(folder) = api.ask(ToProject::Place).await else {
+        return stopping();
+    };
+    match tokio::task::spawn_blocking(move || recordings::takes(&folder)).await {
+        Ok(list) => Json(list).into_response(),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the takes could not be read",
+        ),
+    }
+}
+
 async fn status(State(api): State<Api>) -> Response {
     match api.ask(ToProject::Status).await {
         Some(status) => Json(status).into_response(),
@@ -433,7 +531,11 @@ async fn load(
     State(api): State<Api>,
     body: Result<Json<api::LoadRequest>, JsonRejection>,
 ) -> Response {
-    done(&api, body, ToProject::Load).await
+    let response = done(&api, body, ToProject::Load).await;
+    if response.status().is_success() {
+        api.remember_open_project().await;
+    }
+    response
 }
 
 async fn unload(
@@ -447,7 +549,11 @@ async fn save(
     State(api): State<Api>,
     body: Result<Json<api::SaveRequest>, JsonRejection>,
 ) -> Response {
-    done(&api, body, ToProject::Save).await
+    let response = done(&api, body, ToProject::Save).await;
+    if response.status().is_success() {
+        api.remember_open_project().await;
+    }
+    response
 }
 
 async fn autosave(
@@ -706,22 +812,14 @@ async fn change_settings(
         Some(Err(refusal)) => return refused(refusal),
         None => return stopping(),
     }
-    let path = api.settings.clone();
-    let kept = tokio::task::spawn_blocking(move || {
-        let mut settings = Settings::load(&path)?;
-        settings.block_size = block_size;
-        settings.save(&path)
-    })
-    .await;
-    match kept {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(reason)) => error(
+    match api
+        .keep_settings(move |settings| settings.block_size = block_size)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(reason) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("the settings were not kept ({reason}), so they hold until the server stops"),
-        ),
-        Err(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the settings could not be kept",
         ),
     }
 }

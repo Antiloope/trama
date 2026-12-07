@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A clock: a tempo, bars of [`BEATS_PER_BAR`] beats, and a transport
-//! that starts and stops.
+//! that starts and stops. While it plays, it shows which sixteenth note of
+//! the bar it is on, as the engine reports them.
 //!
 //! Inputs: `play` starts and stops it, `tempo_up` and `tempo_down` change
 //! the tempo by [`TEMPO_NUDGE`], `tempo` sets it in BPM (a knob covers 60
@@ -11,7 +12,8 @@
 //! `tempo_up` and `tempo_down`.
 
 use trama_protocol::{
-    Action, Cell, Color, EngineCommand, Light, MAX_BPM, MIN_BPM, ModuleId, Notification,
+    Action, Cell, Color, EngineCommand, EngineEvent, Light, MAX_BPM, MIN_BPM, ModuleId,
+    Notification,
 };
 
 use crate::module::{Effects, EngineHalf, Module, Port, PortKind};
@@ -39,6 +41,9 @@ pub(crate) struct Clock {
     id: ModuleId,
     playing: bool,
     bpm: f64,
+    /// The sixteenth note of the bar the engine last said it began, from
+    /// 0, while it plays.
+    step: Option<u8>,
 }
 
 impl Clock {
@@ -47,6 +52,7 @@ impl Clock {
             id,
             playing: false,
             bpm: bpm.clamp(MIN_BPM, MAX_BPM),
+            step: None,
         }
     }
 
@@ -76,6 +82,16 @@ impl Clock {
                 bpm,
             });
             self.announce(out);
+        }
+    }
+
+    fn set_step(&mut self, step: Option<u8>, out: &mut Effects) {
+        if step != self.step {
+            self.step = step;
+            out.notify(Notification::Playhead {
+                module: self.id,
+                step,
+            });
         }
     }
 
@@ -111,6 +127,16 @@ impl Module for Clock {
         }
     }
 
+    fn engine_event(&mut self, event: EngineEvent, out: &mut Effects) {
+        match event {
+            EngineEvent::ClockStep { clock, step, .. } if clock == self.id => {
+                self.set_step(Some(step), out);
+            }
+            EngineEvent::Stopped { clock } if clock == self.id => self.set_step(None, out),
+            _ => {}
+        }
+    }
+
     fn light(&self, output: &str, _cell: Option<Cell>) -> Light {
         match output {
             "play" if self.playing => Light::solid(Color::Green),
@@ -129,6 +155,12 @@ impl Module for Clock {
 
     fn state(&self, out: &mut Vec<Notification>) {
         out.push(self.transport());
+        if self.step.is_some() {
+            out.push(Notification::Playhead {
+                module: self.id,
+                step: self.step,
+            });
+        }
     }
 
     fn shutdown(&mut self, out: &mut Effects) {

@@ -19,7 +19,9 @@
     </button>
     <t-choices id="view" label="View" value="modules">
       <option value="modules">Modules</option>
+      <option value="takes">Takes</option>
       <option value="sounds">Sounds</option>
+      <option value="projects">Projects</option>
     </t-choices>
     <t-field id="find" readonly icon="search" keys="mod+k" placeholder="Find anything" label="Find anything"></t-field>
   </div>
@@ -27,9 +29,11 @@
   <div slot="foot" class="panel-foot">
     <t-frame id="clock" label="Main clock">
       <div class="clock">
-        <t-button id="play" light icon="play">Play</t-button>
+        <t-tooltip id="play-tip" text="Play"><t-button id="play" light icon="play" label="Play"></t-button></t-tooltip>
+        <t-tooltip id="record-tip" text="Record"><t-button id="record" light="record" icon="record" label="Record"></t-button></t-tooltip>
         <t-number id="tempo" value="120" min="1" max="999" unit="BPM" label="Tempo"></t-number>
       </div>
+      <div id="bar" class="bar" role="img" aria-label="Stopped"></div>
     </t-frame>
     <div class="footer">
       <t-tooltip text="Sound"><t-button id="sound" look="drawn" icon="settings" label="Sound"></t-button></t-tooltip>
@@ -41,13 +45,21 @@
 <main id="canvas">
   <t-menu id="project-menu"></t-menu>
   <div id="stage">
-    <div id="world">
-      <div id="boxes"></div>
-      <t-cables id="cables"></t-cables>
+    <div id="extent">
+      <div id="world">
+        <div id="boxes"></div>
+        <t-cables id="cables"></t-cables>
+      </div>
     </div>
   </div>
   <t-empty id="empty" hidden>Drag something from the list, or press <t-keycap keys="mod+k"></t-keycap></t-empty>
   <div id="filters" role="group" aria-label="Cables shown"></div>
+  <div id="zoom" role="group" aria-label="Zoom">
+    <t-tooltip text="Zoom out" keys="-"><t-button look="drawn" icon="minus" label="Zoom out" data-zoom="out"></t-button></t-tooltip>
+    <t-tooltip text="Actual size" keys="0"><t-button look="drawn" data-zoom="reset">100%</t-button></t-tooltip>
+    <t-tooltip text="Zoom in" keys="="><t-button look="drawn" icon="plus" label="Zoom in" data-zoom="in"></t-button></t-tooltip>
+    <t-tooltip text="Everything in view" keys="1"><t-button look="drawn" data-zoom="fit" label="Fit everything in view">Fit</t-button></t-tooltip>
+  </div>
   <p id="hint" hidden>Click a box to read it here</p>
   <t-sheet id="detail" hidden></t-sheet>
   <t-banner id="lost" hidden><span id="lost-text">Lost the connection to Trama</span><t-button id="lost-retry" slot="actions" look="drawn">Try now</t-button></t-banner>

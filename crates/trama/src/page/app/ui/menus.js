@@ -6,13 +6,14 @@
 //   Learn a control ›, Remove; a device's: Replace ›, Remove;
 // - a cable, on right click: Light back, Disconnect;
 // - the jacks a cable can go to, with Enter on a jack, which connects the
-//   one chosen;
+//   one chosen; Space on a jack does what a click does, and so does Enter
+//   on a folded group that is not one end;
 // - Preset and Replace, from the detail's buttons.
 
 import { S, V, changed } from '../core/store.js';
 import { canMeet, cableOf, deviceInfo, groupPoints, isDevice, isLive, isSoundCard, lightBack, lightsOf, ownerOf, partOf } from '../core/patch.js';
 import { $, $$ } from '../lib/html.js';
-import { ENDS, drop, endOf } from './canvas.js';
+import { ENDS, chooseJack, drop, endOf } from './canvas.js';
 import { savePreset } from './dialogs/presets.js';
 import {
   disconnect, duplicate, forgetPresets, learn, lightBackTo, presets, removeBox, replace, replacements, usePreset,
@@ -165,6 +166,11 @@ export function startMenus() {
   });
   world.addEventListener('keydown', (event) => {
     const jack = event.target.closest('t-jack');
+    if (jack && (event.key === ' ' || (event.key === 'Enter' && !endOf(jack)))) {
+      event.preventDefault();
+      chooseJack(jack);
+      return;
+    }
     if (jack && event.key === 'Enter') {
       event.preventDefault();
       connectMenu(jack);

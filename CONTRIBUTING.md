@@ -114,8 +114,9 @@ From fastest to slowest:
    transform, a pad taken out of its zone keeps the zone's light, a module
    without a clock is a warning, boxes keep their places in the project,
    every kind of module is described with what `POST /api/add` takes,
-   folders are listed with the projects among them, and a learn whose
-   client goes stops waiting. The page and the design system are served
+   folders are listed with the projects among them, projects opened and
+   saved are kept as recent for this computer, takes are listed by
+   recorder, newest first, and a learn whose client goes stops waiting. The page and the design system are served
    file by file, and only their own files. The page's JavaScript stays thin, with
    nothing to decide, so these tests of the API cover what it relies on;
    no browser runs in CI.

@@ -11,7 +11,9 @@
 // shows under it instead of the name. `selected` rings it with light.
 // `picked` is the place of a jack among those picked for one drag: it
 // rings it with the accent and shows the number. `colour` gives the ring
-// another token's colour, such as zone-3 for a zone of pads.
+// another token's colour, such as zone-3 for a zone of pads. `to` says
+// what it is connected to, for a screen reader. On a touch screen it takes
+// 44 px each way, for a finger.
 
 import { define, shade, escape, KINDS } from './shared.js';
 
@@ -62,10 +64,15 @@ const STYLE = `
   font-weight: 500;
 }
 :host([picked]) .badge { display: grid; }
+/* A finger needs 44 px; the hole stays as it is. */
+@media (pointer: coarse) {
+  :host { width: 44px; min-height: 44px; }
+  .name { max-width: 44px; }
+}
 `;
 
 class Jack extends HTMLElement {
-  static observedAttributes = ['kind', 'name', 'dir', 'connected', 'count', 'picked', 'colour', 'selected'];
+  static observedAttributes = ['kind', 'name', 'dir', 'connected', 'count', 'picked', 'colour', 'selected', 'to'];
 
   constructor() {
     super();
@@ -86,8 +93,9 @@ class Jack extends HTMLElement {
     this.badge.innerHTML = escape(this.getAttribute('picked'));
     const dir = this.getAttribute('dir') === 'out' ? 'output' : 'input';
     const what = count ? `${count} ${kind} ${dir}s, folded` : `${kind} ${dir}`;
+    const to = this.getAttribute('to');
     const states = [
-      this.hasAttribute('connected') && 'connected',
+      this.hasAttribute('connected') && (to ? `connected to ${to}` : 'connected'),
       this.hasAttribute('selected') && 'selected',
       this.hasAttribute('picked') && `picked ${this.getAttribute('picked')}`,
     ].filter(Boolean);

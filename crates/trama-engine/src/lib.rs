@@ -77,6 +77,9 @@ use trama_protocol::{EngineCommand, EngineEvent, EnginePatch, MidiOut, NodeId};
 /// MIDI clock pulses per quarter note, fixed by the MIDI standard.
 pub const PULSES_PER_QUARTER: u32 = 24;
 
+/// MIDI clock pulses per sixteenth note: a step of a clock's bar.
+pub const PULSES_PER_SIXTEENTH: u32 = PULSES_PER_QUARTER / 4;
+
 /// How long a gain takes to reach a new level, so changes do not click,
 /// whatever the block size.
 pub const RAMP_SECONDS: f64 = 0.010;
