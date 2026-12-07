@@ -27,7 +27,9 @@ import {
   jackColours, lightBack, lightsOf, needsClock, ownerOf, portOf,
 } from '../core/patch.js';
 import { $, $$, fill, flag, html } from '../lib/html.js';
-import { ENDS, arrangeAll, clearSelection, endOf, landing } from './canvas.js';
+import {
+  ENDS, ZOOMS, arrangeAll, clearSelection, endOf, fit, landing, reveal, zoomStep, zoomTo,
+} from './canvas.js';
 import { addDevice, addModule } from './dialogs/add.js';
 import { savePreset } from './dialogs/presets.js';
 import { applyBlockSize, soundDialog } from './dialogs/sound.js';
@@ -37,6 +39,7 @@ import {
 import { glanceOf } from './glance.js';
 import { connectMenu } from './menus.js';
 import { attempt, say } from './messages.js';
+import { recording, record } from './panel.js';
 import { close as closeProject, open as openProject, openFolder, save, saveAs } from './project.js';
 import { theme, useTheme } from './theme.js';
 
@@ -175,18 +178,20 @@ function presetItems() {
   });
 }
 
+// The projects opened or saved lately, then those beside the open one.
 function projects() {
   const list = F.folders;
-  if (!list) return [];
   const join = (name) => (list.path === '/' ? `/${name}` : `${list.path}/${name}`);
-  return list.folders.filter((f) => f.project).map((f) => {
-    const path = join(f.name);
+  const beside = list ? list.folders.filter((f) => f.project).map((f) => join(f.name)) : [];
+  const paths = [...new Set([...S.recent, ...beside])];
+  return paths.map((path) => {
     const here = path === S.project.folder;
+    const name = path.split('/').filter(Boolean).pop() || path;
     return {
       id: `project:${path}`,
       tab: 'projects',
-      name: f.name,
-      aside: [list.path],
+      name,
+      aside: [path.slice(0, path.length - name.length), ...(S.recent.includes(path) ? ['recent'] : [])],
       what: path,
       side: here ? 'open' : '',
       verb: here ? 'close the finder' : 'open',
@@ -247,6 +252,8 @@ function settings() {
   }
   choice('theme', 'Theme', ['page', 'dark', 'light', 'system'], theme(), [['system', 'system'], ['dark', 'dark'], ['light', 'light']],
     (value) => useTheme(value));
+  const zooms = ZOOMS.includes(V.zoom) ? ZOOMS : [...ZOOMS, V.zoom].sort((a, b) => a - b);
+  choice('zoom', 'Zoom', ['canvas', 'scale', 'size'], V.zoom, zooms.map((z) => [z, `${Math.round(z * 100)}%`]), (value) => zoomTo(value));
   choice('system-gear', 'System gear', ['plumbing', 'ports', 'show all', 'gear'], V.showAll ? 'shown' : 'hidden', [['hidden', 'hidden'], ['shown', 'shown']],
     (value) => { V.showAll = value === 'shown'; changed('lists'); });
   return items;
@@ -320,6 +327,15 @@ function actions() {
     add('play', playing ? 'Stop the main clock' : 'Play the main clock', playing ? 'Stops the main clock, and what follows it.' : 'Starts the main clock, and what follows it.',
       () => attempt(() => patch.press('clock', 'play')), { aside: ['play', 'stop', 'transport'] });
   }
+  if ([...S.modules.values()].some((m) => m.kind === 'recorder')) {
+    const taking = recording();
+    add('record', taking ? 'Stop recording' : 'Record', taking ? 'Stops the takes of the recorders that take.' : 'Starts a take on every recorder of the project.',
+      record, { aside: ['take', 'recorder'] });
+  }
+  add('zoom-in', 'Zoom in', 'Shows the canvas bigger.', () => zoomStep(1), { keys: '=', aside: ['zoom', 'bigger'] });
+  add('zoom-out', 'Zoom out', 'Shows more of the canvas.', () => zoomStep(-1), { keys: '-', aside: ['zoom', 'smaller'] });
+  add('zoom-reset', 'Actual size', 'Shows the canvas at 100%.', () => zoomTo(1), { keys: '0', aside: ['zoom', '100%'] });
+  add('fit', 'Everything in view', 'Zooms and scrolls so every box is in view.', fit, { keys: '1', aside: ['zoom', 'fit'] });
   add('arrange', 'Arrange the boxes', 'Lays every box out in columns again: devices that send, modules, devices that receive.', arrangeAll, { aside: ['layout', 'tidy'] });
   add('save', 'Save', S.project.folder ? 'Saves the project in its folder.' : 'Saves the scratch project in a folder.', save, { keys: 'mod+s' });
   add('save-as', 'Save as…', 'Saves the project in another folder, which it then is.', saveAs, { keys: 'mod+shift+s' });
@@ -444,7 +460,7 @@ function showBox(name, { connect }) {
   if (connect) return connectWith(connect, name);
   V.selected = { type: isDevice(name) ? 'device' : 'module', box: name };
   changed('page');
-  afterDraw(() => $(`t-box[data-box="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
+  afterDraw(() => reveal(name));
   return undefined;
 }
 
@@ -725,8 +741,8 @@ async function choose(entry, connect) {
 
 // ---------- opening and closing ----------
 
-// Opens the finder, typed into at once.
-export async function openFinder() {
+// Opens the finder, typed into at once, with `query` in its field.
+export async function openFinder(query = '') {
   if (F || document.querySelector('t-dialog')) return;
   const dialog = document.createElement('t-dialog');
   dialog.setAttribute('label', 'Find');
@@ -751,7 +767,7 @@ export async function openFinder() {
     hints: $('.hints', dialog),
     status: $('.status', dialog),
     tab: 'all',
-    query: '',
+    query,
     at: -1,
     entries: [],
     choosable: [],
@@ -799,6 +815,7 @@ export async function openFinder() {
     dialog.remove();
     F = null;
   });
+  F.field.value = query;
   draw();
   dialog.show();
   F.field.focus();
@@ -806,12 +823,13 @@ export async function openFinder() {
 }
 
 // What the finder asks the server for when it opens: the presets, the
-// projects beside the open one, the sound card's block sizes, and the
-// devices that could stand in for a selected one.
+// projects opened lately and beside the open one, the sound card's block
+// sizes, and the devices that could stand in for a selected one.
 async function load(finder) {
   const asks = [
     presets().then((list) => { finder.presets = list; }),
     project.folders().then((list) => { finder.folders = list; }).catch(() => {}),
+    project.recent().then((list) => { S.recent = list.projects; }).catch(() => {}),
     project.settings().then((sound) => { finder.sound = sound; }).catch(() => {}),
   ];
   const s = finder.selection;
@@ -824,7 +842,7 @@ async function load(finder) {
 // Wires what opens the finder besides its shortcut: the panel's field.
 export function startFinder() {
   const field = $('#find');
-  field.addEventListener('click', openFinder);
+  field.addEventListener('click', () => openFinder());
   field.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();

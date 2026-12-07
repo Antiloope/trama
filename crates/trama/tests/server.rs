@@ -1029,7 +1029,10 @@ fn the_block_size_is_changed_and_kept_for_this_computer() {
     assert_eq!(client.settings().unwrap().block_size, 128);
     assert_eq!(
         Settings::load(&test.data.settings()).unwrap(),
-        Settings { block_size: 128 }
+        Settings {
+            block_size: 128,
+            ..Settings::default()
+        }
     );
 
     let refused = client
@@ -1610,6 +1613,127 @@ fn a_project_is_sketched_without_opening_it() {
     );
     assert!(client.sketch(&folder.path().display().to_string()).is_err());
     assert!(client.sketch("relative").is_err());
+}
+
+#[test]
+fn projects_opened_and_saved_are_kept_as_recent_for_this_computer() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    assert!(client.recent().unwrap().projects.is_empty());
+    let folder = tempfile::tempdir().unwrap();
+    let place = |name: &str| folder.path().join(name).display().to_string();
+    for name in ["night", "day"] {
+        client
+            .save(&SaveRequest {
+                folder: Some(place(name)),
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    client
+        .load(&LoadRequest {
+            folder: place("night"),
+            discard: false,
+        })
+        .unwrap();
+    let open = |name: &str| {
+        std::fs::canonicalize(folder.path().join(name))
+            .unwrap()
+            .display()
+            .to_string()
+    };
+    assert_eq!(
+        client.recent().unwrap().projects,
+        [open("night"), open("day")],
+        "newest first, once each"
+    );
+    let kept = Settings::load(&running.data.settings()).unwrap();
+    assert_eq!(kept.recent, [open("night"), open("day")]);
+    assert_eq!(kept.block_size, 256, "the rest of the settings stay");
+
+    std::fs::remove_file(folder.path().join("day").join("trama.yaml")).unwrap();
+    assert_eq!(
+        client.recent().unwrap().projects,
+        [open("night")],
+        "a folder that no longer holds a project is left out"
+    );
+}
+
+#[test]
+fn takes_are_listed_by_recorder_newest_first() {
+    let running = start();
+    let client = Client::at(running.server.port());
+    assert!(client.takes().unwrap().takes.is_empty());
+    let recordings = running.data.scratch_project().join("recordings");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    for (recorder, time, frames) in [
+        ("room", "2026-12-06-21-30-05", 96_000),
+        ("room", "2026-12-06-21-34-10", 24_000),
+        ("room", "2026-12-06-21-34-10-2", 48_000),
+        ("desk", "2026-12-06-20-00-00", 12_000),
+    ] {
+        let take = recordings.join(recorder).join(time);
+        std::fs::create_dir_all(&take).unwrap();
+        let mut file =
+            hound::WavWriter::create(take.join(format!("{recorder}.wav")), spec).unwrap();
+        for _ in 0..frames * 2 {
+            file.write_sample(0.0_f32).unwrap();
+        }
+        file.finalize().unwrap();
+    }
+    std::fs::create_dir_all(recordings.join("room").join("2026-12-06-22-00-00")).unwrap();
+
+    let takes = client.takes().unwrap().takes;
+    let listed: Vec<(&str, &str, &str, f64, u16)> = takes
+        .iter()
+        .map(|t| {
+            (
+                t.folder.as_str(),
+                t.recorder.as_str(),
+                t.time.as_str(),
+                t.seconds,
+                t.channels,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "desk/2026-12-06-20-00-00",
+                "desk",
+                "2026-12-06-20-00-00",
+                0.25,
+                2
+            ),
+            (
+                "room/2026-12-06-21-34-10-2",
+                "room",
+                "2026-12-06-21-34-10-2",
+                1.0,
+                2
+            ),
+            (
+                "room/2026-12-06-21-34-10",
+                "room",
+                "2026-12-06-21-34-10",
+                0.5,
+                2
+            ),
+            (
+                "room/2026-12-06-21-30-05",
+                "room",
+                "2026-12-06-21-30-05",
+                2.0,
+                2
+            ),
+        ],
+        "a folder without its file is left out"
+    );
 }
 
 #[test]

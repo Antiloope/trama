@@ -5,7 +5,7 @@
 // wrong with it, which lights it red. A box stays the same element while
 // the project changes, so it keeps its place in a transition; only its
 // middle or its jacks are written again when they change. Boxes and jacks
-// take the keyboard's focus.
+// take the keyboard's focus, and a jack says where it goes.
 
 import { S, V } from '../core/store.js';
 import {
@@ -64,10 +64,19 @@ function jackMarkup(jack) {
   const end = jack.end
     ? jack.end.group ? html`data-group-${jack.end.side}="${jack.end.group}"` : html`data-${jack.end.side}="${jack.end.point}"`
     : '';
-  return html`<t-jack slot="jacks" tabindex="${jack.end ? 0 : -1}" role="button" dir="${jack.dir}" kind="${jack.kind}" name="${jack.name}" data-anchor="${jack.anchor}" ${end}
+  return html`<t-jack slot="jacks" tabindex="${jack.end || jack.count ? 0 : -1}" role="button" to="${reaches(jack)}" dir="${jack.dir}" kind="${jack.kind}" name="${jack.name}" data-anchor="${jack.anchor}" ${end}
     ${jack.fold ? html`data-fold="${jack.fold}"` : ''} ${jack.count ? html`count="${jack.count}"` : ''} ${jack.colour ? html`colour="${jack.colour}"` : ''}
     ${picked ? html`picked="${picked}"` : ''} ${flag('connected', jack.connected)}
     ${flag('selected', jack.pending || (jack.point && selectedPoint() === jack.point))} title="${jack.point || jack.name}"></t-jack>`;
+}
+
+// The points a jack is connected to, for a screen reader.
+function reaches(jack) {
+  if (!jack.point) return '';
+  const others = S.connections
+    .filter((c) => c.from.text === jack.point || c.to.text === jack.point)
+    .map((c) => (c.from.text === jack.point ? c.to.text : c.from.text));
+  return [...new Set(others)].join(', ');
 }
 
 const problem = (text) => html`<span class="problem"><t-icon name="error"></t-icon>${text}</span>`;
@@ -93,7 +102,10 @@ function moduleBox(module) {
 function middleOf(module) {
   if (module.kind === 'clock') {
     const clock = S.transport.get(module.name) || { playing: false, bpm: 120 };
-    return html`<span class="readout"><t-light state="${clock.playing ? 'live' : 'off'}"></t-light>${clock.bpm} BPM</span>`;
+    const at = clock.playing ? S.playhead.get(module.name) : null;
+    // Lit on the first sixteenth of each beat.
+    const onBeat = Boolean(at) && at % 4 === 1;
+    return html`<span class="readout"><t-light state="${onBeat ? 'live' : 'off'}" label="${clock.playing ? 'playing' : 'stopped'}"></t-light>${clock.bpm} BPM</span>`;
   }
   if (module.kind === 'step-sequencer') {
     const grid = (portOf(module.name, 'grid', 'inputs') || {}).grid;

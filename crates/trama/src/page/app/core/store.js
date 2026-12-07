@@ -13,18 +13,22 @@ export const S = {
   connections: [],
   layout: new Map(), // name -> { x, y }
   transport: new Map(), // clock -> { playing, bpm }
-  playhead: new Map(), // sequencer -> step, from 1, or null
+  playhead: new Map(), // sequencer, or clock -> its sixteenth of the bar, from 1, or null
   steps: new Map(), // sequencer -> Map(step -> note | null)
   takes: new Map(), // recorder -> stopped, recording or paused
   warnings: [],
   kinds: [], // every kind of module, with its settings
   others: [], // devices plugged in that the project does not use
   samples: [],
+  recordings: [], // the takes written in the project's recordings/
+  recent: [], // folders of the projects opened or saved lately on this computer
+  around: null, // the folders beside the open project, as GET /api/folders lists them
 };
 
 export const V = {
   live: false,
-  view: 'modules', // the panel's list: modules or sounds
+  view: 'modules', // the panel's list: modules, takes, sounds or projects
+  zoom: 1, // the canvas's scale
   selected: null, // { type: module | device | cable | input | output | point, … }
   zone: null, // pads being marked on a grid
   learning: null, // { to, shape, abort, message }

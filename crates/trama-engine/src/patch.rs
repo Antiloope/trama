@@ -17,7 +17,7 @@ use trama_protocol::{
 
 use crate::graph::{self, PreparedGraph};
 use crate::looper::{ClockTiming, LooperShape};
-use crate::{EngineError, PULSES_PER_QUARTER};
+use crate::{EngineError, PULSES_PER_QUARTER, PULSES_PER_SIXTEENTH};
 
 pub(crate) struct PreparedPatch {
     pub(crate) graph: PreparedGraph,
@@ -201,7 +201,8 @@ impl PreparedPatch {
     }
 
     /// Runs every playing clock from sample `start` to `end`: its pulses,
-    /// and the steps of the players that follow it.
+    /// the sixteenths of its bar, and the steps of the players that follow
+    /// it.
     pub(crate) fn run_clocks(&mut self, start: u64, end: u64, out: &mut Outbox) {
         let PreparedPatch {
             clocks,
@@ -218,6 +219,17 @@ impl PreparedPatch {
                 // inside it.
                 let at = (clock.next_pulse_at as u64).max(start);
                 out.send(&clock.midi_to, at, MidiMessage::Clock);
+                let per_step = u64::from(PULSES_PER_SIXTEENTH);
+                if clock.pulse % per_step == 0 {
+                    // A step is told in a byte.
+                    let steps =
+                        u64::from(clock.pulses_per_bar / PULSES_PER_SIXTEENTH).clamp(1, 256);
+                    out.event(EngineEvent::ClockStep {
+                        clock: clock.id,
+                        step: ((clock.pulse / per_step) % steps) as u8,
+                        at_sample: at,
+                    });
+                }
                 for player in players.iter_mut().filter(|p| p.clock == index) {
                     player.pulse(clock.pulse, at, out, graph);
                 }

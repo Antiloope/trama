@@ -690,6 +690,7 @@ impl Core {
         let mut out = Vec::new();
         let concerned: Vec<ModuleId> = match event {
             EngineEvent::StepStarted { player, .. } => vec![player],
+            EngineEvent::ClockStep { clock, .. } => vec![clock],
             EngineEvent::Track { node, .. }
             | EngineEvent::Clip { node, .. }
             | EngineEvent::Take { node, .. }

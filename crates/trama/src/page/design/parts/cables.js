@@ -12,7 +12,8 @@
 // device that is not plugged in (dashed and faded). `lit` adds that dotted
 // line of light along a cable whose light comes back along it. `count`
 // marks a cable that stands for several, with ×4 at its lowest point.
-// A cable with an `id` can be clicked, which fires `choose` with the id
+// A cable with an `id` can be clicked (44 px wide for a finger), which
+// fires `choose` with the id
 // as `detail`, and right-clicked, which fires `menu` with { id, x, y },
 // the pointer's place in the window; `selected` makes it glow. `dragging` is one more cable,
 // with a plug only at `from`, that follows the pointer while it is
@@ -38,6 +39,7 @@ svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible
 .plug { fill: var(--plug); }
 .band { fill: var(--kind); }
 .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+@media (pointer: coarse) { .hit { stroke-width: 44; } }
 .count {
   fill: var(--ink);
   font-family: var(--font-mono);
@@ -96,11 +98,13 @@ class Cables extends HTMLElement {
     this.draw();
   }
 
-  // Where `jack`'s hole is, in this layer's coordinates.
+  // Where `jack`'s hole is, in this layer's coordinates, which a scale on
+  // the layer or on what holds it does not change.
   at(jack) {
     const socket = jack.socket();
     const here = this.getBoundingClientRect();
-    return { x: socket.x - here.left, y: socket.y - here.top };
+    const scale = this.offsetWidth ? here.width / this.offsetWidth : 1;
+    return { x: (socket.x - here.left) / scale, y: (socket.y - here.top) / scale };
   }
 
   draw() {

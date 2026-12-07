@@ -11,6 +11,8 @@ html, body { height: 100%; margin: 0; }
 body {
   display: grid;
   grid-template-columns: var(--panel-width) minmax(0, 1fr);
+  /* The window's height, whatever the panel holds: its list scrolls. */
+  grid-template-rows: minmax(0, 1fr);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
@@ -46,11 +48,15 @@ button { font: inherit; color: inherit; }
 #find { width: 100%; }
 .list { display: flex; flex-direction: column; gap: 2px; }
 .list t-section { margin-top: var(--space-2); }
+.list t-row { touch-action: pan-y; }
 .list t-row[data-static] { cursor: default; }
 .gear { display: flex; flex-direction: column; gap: 2px; }
 .gear-name { padding: var(--space-1) var(--space-2) 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-label); color: var(--plan-label); }
 .panel-foot { display: flex; flex-direction: column; gap: var(--space-3); }
 .clock { display: flex; align-items: flex-start; gap: var(--space-2); }
+/* The main clock's bar: four beats of four sixteenths. */
+.bar { display: flex; justify-content: space-between; margin-top: var(--space-3); }
+.bar .beat { display: flex; gap: var(--space-1); }
 .footer { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .card { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-left: auto; font-family: var(--font-mono); font-size: var(--text-label); color: var(--mute); }
 #card { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -82,18 +88,25 @@ button { font: inherit; color: inherit; }
   -webkit-user-select: none;
   background-color: var(--bg);
   background-image: radial-gradient(var(--dots) 1px, transparent 1.5px);
-  background-size: var(--space-5) var(--space-5);
+  background-size: calc(var(--space-5) * var(--zoom)) calc(var(--space-5) * var(--zoom));
   background-attachment: local;
   transition: opacity var(--quick) var(--ease);
+  /* Fingers pan and zoom it as ui/canvas.js says, not the browser. */
+  touch-action: none;
+  --zoom: 1;
 }
 #stage.panning, #stage.panning * { cursor: grabbing; }
-#world { position: relative; cursor: grab; }
+/* What scrolls: the world's size at its scale. */
+#extent { position: relative; overflow: clip; }
+#world { position: relative; cursor: grab; transform: scale(var(--zoom)); transform-origin: 0 0; }
 #boxes { position: absolute; inset: 0; }
 #boxes > t-box { position: absolute; }
-#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #detail, #canvas.lost #hint { opacity: 0.4; pointer-events: none; }
+#canvas.lost #stage, #canvas.lost #filters, #canvas.lost #zoom, #canvas.lost #detail, #canvas.lost #hint { opacity: 0.4; pointer-events: none; }
 
 #empty { position: absolute; left: 50%; top: 40%; translate: -50% -50%; pointer-events: none; }
 #filters { position: absolute; left: var(--space-4); bottom: var(--space-4); display: flex; gap: var(--space-1); }
+#zoom { position: absolute; right: var(--space-4); bottom: var(--space-4); display: flex; gap: var(--space-1); }
+#zoom [data-zoom="reset"] { min-width: 64px; }
 /* At the top of the view; ui/sheet.js sets its left, over what is selected. */
 #detail {
   position: absolute;
@@ -265,10 +278,19 @@ t-box .middle:empty { display: none; }
 /* Beside the list; ui/glance.js sets its left and top. */
 #glance { position: fixed; z-index: 20; --sheet-width: 300px; pointer-events: none; }
 
+/* What a finger presses or drags is 44 px, as the parts are. */
+@media (pointer: coarse) {
+  .chip { height: var(--button); }
+  .fold, .fold span { width: 44px; max-width: 44px; }
+  .jack-row, .crumbs button { min-height: var(--row); }
+}
+
 @media (max-width: 720px) {
   .found { grid-template-columns: minmax(0, 1fr); }
   .preview { display: none; }
   body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(360px, 62vh) auto; overflow: auto; height: auto; }
   #canvas { order: -1; }
   #panel { width: 100%; height: auto; }
+  /* The filters take the width, so the zoom sits above them. */
+  #zoom { bottom: calc(var(--button) + 2 * var(--space-4)); }
 }

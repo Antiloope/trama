@@ -24,7 +24,7 @@ use crate::api::{
 };
 use crate::api::{
     FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, MODULES_PATH, ModuleReply, Place,
-    SKETCH_PATH, Sketch,
+    RECENT_PATH, RecentList, SKETCH_PATH, Sketch, TAKES_PATH, TakeList,
 };
 use crate::user_data::{Running, UserData};
 
@@ -209,6 +209,11 @@ impl Client {
         self.get(&path)
     }
 
+    /// The projects opened or saved lately on this computer, newest first.
+    pub fn recent(&self) -> anyhow::Result<RecentList> {
+        self.get(RECENT_PATH)
+    }
+
     pub fn presets(&self) -> anyhow::Result<PresetList> {
         self.get(PRESETS_PATH)
     }
@@ -245,6 +250,11 @@ impl Client {
 
     pub fn samples(&self) -> anyhow::Result<SampleList> {
         self.get(SAMPLES_PATH)
+    }
+
+    /// The takes the recorders of what is open have written.
+    pub fn takes(&self) -> anyhow::Result<TakeList> {
+        self.get(TAKES_PATH)
     }
 
     pub fn sample(&self, request: &SampleRequest) -> anyhow::Result<()> {

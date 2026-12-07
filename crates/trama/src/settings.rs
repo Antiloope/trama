@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The settings of this computer: how it runs the sound card, whatever
-//! project is open.
+//! project is open, and the projects opened or saved on it lately.
 //!
 //! They are kept in `settings.yaml` in the user data folder, which starts
 //! with `version: 1`. A missing file means the defaults; a setting the file
@@ -26,6 +26,9 @@ pub const BLOCK_SIZES: [u32; 5] = [64, 128, 256, 512, 1024];
 
 pub const DEFAULT_BLOCK_SIZE: u32 = 256;
 
+/// How many projects [`Settings::recent`] keeps.
+pub const RECENT_PROJECTS: usize = 8;
+
 /// The block sizes the file and the server's `--block-size` take, a wider
 /// range than [`BLOCK_SIZES`] for sound cards that want something else.
 pub const BLOCK_SIZE_RANGE: RangeInclusive<u32> = 16..=8192;
@@ -36,17 +39,29 @@ pub struct Settings {
     /// Frames per audio block. Smaller blocks shorten the delay between
     /// input and output and cost more CPU.
     pub block_size: u32,
+    /// The folders of the projects opened or saved lately, newest first,
+    /// as absolute paths; at most [`RECENT_PROJECTS`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             block_size: DEFAULT_BLOCK_SIZE,
+            recent: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// Puts the project in `folder` first among the recent ones.
+    pub fn remember(&mut self, folder: &str) {
+        self.recent.retain(|other| other != folder);
+        self.recent.insert(0, folder.to_string());
+        self.recent.truncate(RECENT_PROJECTS);
+    }
+
     /// The settings in `path`, or the defaults if there is no such file.
     pub fn load(path: &Path) -> Result<Settings, String> {
         match fs::read_to_string(path) {
@@ -66,7 +81,7 @@ impl Settings {
     fn to_yaml(&self) -> String {
         let mut mapping = Mapping::new();
         mapping.insert("version".into(), VERSION.into());
-        // A struct of numbers always has a YAML form.
+        // A struct of numbers and text always has a YAML form.
         if let Ok(Value::Mapping(settings)) = serde_yaml_ng::to_value(self) {
             mapping.extend(settings);
         }
@@ -115,12 +130,37 @@ mod tests {
     fn what_is_saved_is_read_back() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("trama").join("settings.yaml");
-        Settings { block_size: 128 }.save(&path).unwrap();
+        let mut settings = Settings {
+            block_size: 128,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "version: 1\nblock_size: 128\n"
         );
-        assert_eq!(Settings::load(&path).unwrap().block_size, 128);
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        settings.remember("/songs/night");
+        settings.save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "version: 1\nblock_size: 128\nrecent:\n- /songs/night\n"
+        );
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    #[test]
+    fn recent_projects_are_newest_first_once_each_and_few() {
+        let mut settings = Settings::default();
+        for folder in ["/a", "/b", "/a"] {
+            settings.remember(folder);
+        }
+        assert_eq!(settings.recent, ["/a", "/b"]);
+        for number in 0..20 {
+            settings.remember(&format!("/song-{number}"));
+        }
+        assert_eq!(settings.recent.len(), RECENT_PROJECTS);
+        assert_eq!(settings.recent[0], "/song-19");
     }
 
     #[test]

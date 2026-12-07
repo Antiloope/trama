@@ -6,6 +6,7 @@
 // changed.
 
 import { get } from '../core/api.js';
+import * as project from './project.js';
 import { S, V, changed, clearPicks, keepConnections } from '../core/store.js';
 
 export function apply(event) {
@@ -73,6 +74,8 @@ function state(change) {
     S.steps.get(module).set(step, note || null);
   } else if (change.take) {
     S.takes.set(change.take.module, change.take.state);
+    // A take that starts is a folder on disk already.
+    refreshTakes();
   } else {
     return false;
   }
@@ -84,8 +87,14 @@ function change(c) {
     changed('state');
     return;
   }
-  if (c.project) S.project = c.project;
-  else if (c.module_added) {
+  if (c.project) {
+    const moved = c.project.folder !== S.project.folder;
+    S.project = c.project;
+    if (moved) refreshProjects();
+  } else if (c.recorded) {
+    refreshTakes();
+    return;
+  } else if (c.module_added) {
     const { name, kind } = c.module_added;
     S.modules.set(name, { name, kind, ports: null });
     fetchPorts(name).then(() => changed('patch'));
@@ -132,7 +141,8 @@ function refreshWarnings() {
 }
 
 // The panel's lists: the kinds of module, the devices plugged in that the
-// project does not use, and the project's samples.
+// project does not use, the project's samples and takes, and the projects
+// of this computer.
 export async function refreshLists() {
   try {
     if (!S.kinds.length) S.kinds = (await get('/api/kinds')).kinds;
@@ -140,7 +150,32 @@ export async function refreshLists() {
   } catch {
     // The list stays as it was.
   }
-  await refreshOthers();
+  await Promise.all([refreshOthers(), refreshTakes(), refreshProjects()]);
+  changed('lists');
+}
+
+// A take's length grows while it is written, so a take that changes asks
+// once more a moment later.
+let takesTimer = null;
+export async function refreshTakes() {
+  clearTimeout(takesTimer);
+  try {
+    S.recordings = (await project.takes()).takes;
+    changed('lists');
+  } catch {
+    // The list stays as it was.
+  }
+  if ([...S.takes.values()].some((state) => state !== 'stopped')) takesTimer = setTimeout(refreshTakes, 2000);
+}
+
+// The projects opened or saved lately, and those beside the open one.
+export async function refreshProjects() {
+  const [recent, around] = await Promise.all([
+    project.recent().then((list) => list.projects, () => S.recent),
+    project.folders().catch(() => S.around),
+  ]);
+  S.recent = recent;
+  S.around = around;
   changed('lists');
 }
 

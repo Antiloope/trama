@@ -26,7 +26,8 @@
 //!   box sits; `GET /api/folders?path=` answers the folders in a folder of
 //!   this computer ([`FolderList`]), to open and save projects, and
 //!   `GET /api/sketch?path=` the boxes of the project in one, read without
-//!   opening it ([`Sketch`]).
+//!   opening it ([`Sketch`]). `GET /api/recent` answers the projects
+//!   opened or saved lately on this computer ([`RecentList`]).
 //! - Presets: `GET /api/presets` answers [`PresetList`], and
 //!   `GET /api/presets/<name>` a [`PresetReply`], whose module `POST
 //!   /api/add` takes; `POST /api/save-preset` ([`SavePresetRequest`])
@@ -40,6 +41,8 @@
 //!   a pad of a sampler; `/api/chop` ([`ChopRequest`]) spreads one over its
 //!   pads; `/api/resample` ([`ResampleRequest`]) makes a looper's clip a
 //!   sample on a pad, and answers a [`ResampleReply`].
+//! - Takes: `GET /api/takes` answers the takes the recorders of what is
+//!   open have written ([`TakeList`]).
 //! - The devices: `GET /api/devices` answers [`Devices`], those of the
 //!   project and the others there are; `POST /api/use` ([`UseRequest`])
 //!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
@@ -117,6 +120,8 @@ pub const SAMPLE_PATH: &str = "/api/sample";
 pub const CHOP_PATH: &str = "/api/chop";
 pub const RESAMPLE_PATH: &str = "/api/resample";
 pub const SETTINGS_PATH: &str = "/api/settings";
+pub const TAKES_PATH: &str = "/api/takes";
+pub const RECENT_PATH: &str = "/api/recent";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
@@ -437,7 +442,8 @@ pub enum Change {
         step: u8,
         note: Option<Note>,
     },
-    /// Sequencer `module` is on step `step`, from 1, or stopped.
+    /// Sequencer `module` is on step `step`, from 1, or stopped; for a
+    /// clock, the sixteenth note of its bar.
     Playhead {
         module: String,
         step: Option<u8>,
@@ -881,6 +887,36 @@ pub struct SampleFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SampleList {
     pub samples: Vec<SampleFile>,
+}
+
+/// The takes in the `recordings/` of what is open, by recorder, each
+/// recorder's newest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TakeList {
+    pub takes: Vec<TakeInfo>,
+}
+
+/// A take, as its folder and its file say.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TakeInfo {
+    /// Its folder inside `recordings/`, as [`Change::Recorded`] says it.
+    pub folder: String,
+    /// The recorder that wrote it, which the project may no longer have.
+    pub recorder: String,
+    /// The local date and time its sound starts, as its folder is named:
+    /// `2026-12-06-21-30-05`, with `-2` and on for a second take in that
+    /// second.
+    pub time: String,
+    pub seconds: f64,
+    pub channels: u16,
+}
+
+/// The projects opened or saved lately on this computer, newest first:
+/// the open one, if it has a folder, then those the settings keep.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentList {
+    /// Absolute paths of folders that still hold a project.
+    pub projects: Vec<String>,
 }
 
 /// Put `file`, from frame `start` to frame `end`, on pad `pad` of the

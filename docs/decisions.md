@@ -943,6 +943,39 @@ diffs with the rest of the patch. Moving a box is a change like any other.
 The page browses the folders of the computer the server runs on through
 the API, since a browser gives a page no paths.
 
+The zoom is not: it belongs to the screen, as the theme does, and two
+pages can look at one patch at different zooms. The page scales the boxes
+and cables together and keeps every place in the canvas's own units, so a
+box moved at 50% lands where it would at 100%, and the saved layout never
+depends on a zoom.
+
+## Recent projects belong to the computer
+
+The projects opened or saved lately are kept in `settings.yaml`, with the
+block size, rather than in the browser or in a project: they are folders
+on the computer the server runs on, every page and command of that
+computer shares them, and a project does not know which others were open
+before it. The server adds to the list when a load or a save works, so a
+project opened from a command is as recent as one opened from the page.
+
+## The main clock says its sixteenth note
+
+The page follows the main clock's bar with sixteen lights, so the engine
+tells which sixteenth note a clock is on, every 6 pulses, as it tells a
+sequencer's steps. It is a change a client sees, like a playhead, and not
+a light of a device. The page draws what the change says and counts
+nothing itself, so a page that joins late, or a slow one, never drifts
+from the music.
+
+## Touch is a pointer, and 44 px
+
+A finger works the canvas the way a mouse does: the page takes every touch
+on it, so one finger drags a box, a cable or the background, and two pinch
+to zoom. A second finger lets go of what the first one was dragging,
+rather than doing both. What a finger presses grows to 44 px on a coarse
+pointer, the parts' own size for touch, and a fine pointer keeps the
+denser layout.
+
 ## Commands press and turn what a control would
 
 The page and a connected control reach a module's inputs through the same

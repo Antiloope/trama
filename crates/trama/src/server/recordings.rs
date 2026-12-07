@@ -40,6 +40,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use trama_engine::{Tape, TapeMark, TapePiece};
 use trama_protocol::{ModuleId, TakeAction};
 
+use crate::api::{TakeInfo, TakeList};
 use crate::project;
 
 /// The folder of a project that holds its recordings.
@@ -113,6 +114,40 @@ pub(super) enum Report {
         name: String,
     },
     Failed(String),
+}
+
+/// The takes in `recordings/` of the project in `folder`, by recorder,
+/// each recorder's newest first. A take's length is what its file's header
+/// says, so a take under way shows what it held a second ago or less; a
+/// folder without a file that can be read is left out.
+pub(super) fn takes(folder: &Path) -> TakeList {
+    let mut takes = Vec::new();
+    for recorder in read_folders(&folder.join(RECORDINGS)) {
+        let Some(module) = name_of(&recorder) else {
+            continue;
+        };
+        for take in read_folders(&recorder).into_iter().rev() {
+            let Some(time) = name_of(&take) else {
+                continue;
+            };
+            let Ok(file) = hound::WavReader::open(take.join(format!("{module}.wav"))) else {
+                continue;
+            };
+            let spec = file.spec();
+            takes.push(TakeInfo {
+                folder: format!("{module}/{time}"),
+                recorder: module.clone(),
+                time,
+                seconds: f64::from(file.duration()) / f64::from(spec.sample_rate.max(1)),
+                channels: spec.channels,
+            });
+        }
+    }
+    TakeList { takes }
+}
+
+fn name_of(path: &Path) -> Option<String> {
+    path.file_name()?.to_str().map(String::from)
 }
 
 /// Whether `recordings/` in the project's `folder` holds a take.

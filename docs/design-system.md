@@ -123,8 +123,8 @@ are. In short:
 | `<t-row>` | a row of a drawn list: its jacks' colours, a count or a `state`; `selected` |
 | `<t-empty>` | where nothing is yet: a dashed outline and a line on how to fill it |
 | `<t-box>` | a module's or a device's front: head, middle, strip of `<t-jack>`s; `selected`, `held`, `device`, `missing`; `light="missing"` lights a device red too |
-| `<t-jack>` | a jack: `kind`, `dir`, `name`, `connected`, `selected`; `count` folds that many jacks into one, `picked` numbers it among those picked for one drag, `colour` rings it in another token's colour; `target` and `dim` while a cable is dragged |
-| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose`, and right-clicked, which fires `menu` |
+| `<t-jack>` | a jack: `kind`, `dir`, `name`, `connected`, `selected`; `count` folds that many jacks into one, `picked` numbers it among those picked for one drag, `colour` rings it in another token's colour; `target` and `dim` while a cable is dragged; `to` says what it is connected to, for a screen reader; 44 px wide on a coarse pointer |
+| `<t-cables>` | a layer of hanging cables between jacks; `look` cable, light or missing; `lit` draws the light back over a cable, `count` writes how many it carries, `selected` lights it; a cable with an `id` can be clicked, which fires `choose`, and right-clicked, which fires `menu`, along a band 44 px wide on a coarse pointer; it follows its jacks when the canvas around it is scaled |
 | `<t-sheet>` | the detail of what is selected, on frosted glass, with a leader line to its box, from below it or across from beside it; `problem` |
 | `<t-menu>` | a floating menu of `items`, with submenus, shortcuts, a chosen dot and destructive rows |
 | `<t-dialog>` | a modal sheet with a heading, a lead line and actions; Escape cancels, ↵ presses the primary, as the focus stays on the dialog when it has no field; one that asks nothing, such as the finder, has no heading and is named by its `label` |
