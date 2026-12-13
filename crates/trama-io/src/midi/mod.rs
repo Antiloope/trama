@@ -7,6 +7,7 @@ pub mod controller;
 pub mod grid;
 pub mod launchpad_x;
 pub mod synth;
+pub mod watch;
 
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 

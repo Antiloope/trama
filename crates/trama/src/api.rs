@@ -46,7 +46,14 @@
 //! - The devices: `GET /api/devices` answers [`Devices`], those of the
 //!   project and the others there are; `POST /api/use` ([`UseRequest`])
 //!   adds one to the project and `/api/replace` ([`ReplaceRequest`]) uses
-//!   another in its place. `/api/remove` takes one out.
+//!   another in its place. `/api/remove` takes one out. `POST
+//!   /api/channel` ([`ChannelRequest`]) sets the MIDI channel a synth
+//!   listens on, and `/api/probe` ([`ProbeRequest`]) plays it a note on
+//!   any channel, to find the one it answers to.
+//! - `POST /api/rename` ([`RenameRequest`]) calls a module or a device of
+//!   the project by another name, in its connections too, and `POST
+//!   /api/configure` ([`ConfigureRequest`]) changes a module's settings;
+//!   every client gets a new snapshot after either.
 //! - The settings of this computer: `GET /api/settings` answers
 //!   [`SettingsReply`], and `POST /api/settings` ([`SettingsRequest`])
 //!   changes them and keeps them for the next time the server runs. Another
@@ -101,6 +108,10 @@ pub const LEARN_PATH: &str = "/api/learn";
 pub const DEVICES_PATH: &str = "/api/devices";
 pub const USE_PATH: &str = "/api/use";
 pub const REPLACE_PATH: &str = "/api/replace";
+pub const CHANNEL_PATH: &str = "/api/channel";
+pub const PROBE_PATH: &str = "/api/probe";
+pub const RENAME_PATH: &str = "/api/rename";
+pub const CONFIGURE_PATH: &str = "/api/configure";
 /// Followed by `/` and a module's name.
 pub const PORTS_PATH: &str = "/api/ports";
 pub const MODULES_PATH: &str = "/api/modules";
@@ -202,6 +213,10 @@ pub struct DeviceInfo {
     pub connected: Option<String>,
     #[serde(default)]
     pub offers: Offers,
+    /// The MIDI channel a synth listens on, 1 to 16; `None` for any other
+    /// kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
 }
 
 /// What a device offers connections, as its adapter knows it, whether it
@@ -669,6 +684,26 @@ pub struct RemoveRequest {
     pub discard: bool,
 }
 
+/// Call module or device `name` of the project `to`. The main clock and
+/// the sound card's sides keep their names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameRequest {
+    pub name: String,
+    pub to: String,
+}
+
+/// Give module `module` the settings of `settings`, named as `POST
+/// /api/add` names them; those left out stay as they are, and so does
+/// what was played into it while the new settings can hold it. A synth, a
+/// gain and a keyboard take them while they play; any other kind is added
+/// again with them, and keeps the connections its inputs and outputs
+/// still take.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigureRequest {
+    pub module: String,
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
 /// Add device `name` to the project, as `gear.yaml` describes one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UseRequest {
@@ -688,6 +723,22 @@ pub struct ReplaceRequest {
     pub with: String,
     #[serde(default)]
     pub discard: bool,
+}
+
+/// Make synth `device` listen on MIDI channel `channel`, 1 to 16:
+/// whatever plays it reaches it there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRequest {
+    pub device: String,
+    pub channel: u8,
+}
+
+/// Play middle C on synth `device` for a second, on MIDI channel
+/// `channel`, 1 to 16, whatever channel it listens on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeRequest {
+    pub device: String,
+    pub channel: u8,
 }
 
 /// Wait for a control of a device of the project to move, and connect it

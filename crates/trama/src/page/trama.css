@@ -50,8 +50,6 @@ button { font: inherit; color: inherit; }
 .list t-section { margin-top: var(--space-2); }
 .list t-row { touch-action: pan-y; }
 .list t-row[data-static] { cursor: default; }
-.gear { display: flex; flex-direction: column; gap: 2px; }
-.gear-name { padding: var(--space-1) var(--space-2) 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-label); color: var(--plan-label); }
 .panel-foot { display: flex; flex-direction: column; gap: var(--space-3); }
 .clock { display: flex; align-items: flex-start; gap: var(--space-2); }
 /* The main clock's bar: four beats of four sixteenths. */
@@ -191,6 +189,10 @@ t-box .middle:empty { display: none; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--text-small); }
 .facts dt { font-family: var(--font-mono); color: var(--plan-label); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+.channel-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-small); }
+.channel-row .setting-name { font-family: var(--font-mono); color: var(--plan-label); }
+.found-channel { font-size: var(--text-small); }
+.found-channel strong { font-family: var(--font-mono); font-size: var(--text-panel); font-variant-numeric: tabular-nums; }
 .connections, .plain { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: var(--text-small); }
 .connections li { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .note { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-small); }
@@ -220,6 +222,7 @@ t-box .middle:empty { display: none; }
 .jack-row .to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--mute); }
 .values { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: var(--space-1) var(--space-2); align-items: center; font-size: var(--text-small); }
 .values .setting-name { overflow-wrap: anywhere; }
+.values t-number, .values t-select, .values t-field { justify-self: end; min-width: 0; max-width: 100%; }
 .values .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--mute); text-align: right; }
 
 /* ---------- dialogs ---------- */
@@ -294,3 +297,6 @@ t-box .middle:empty { display: none; }
   /* The filters take the width, so the zoom sits above them. */
   #zoom { bottom: calc(var(--button) + 2 * var(--space-4)); }
 }
+
+/* A box's name being typed, over the name it had. */
+.renaming { position: fixed; z-index: 30; transform: translateY(-50%); border-radius: var(--radius-round); background: var(--surface); box-shadow: var(--object-shadow); }

@@ -189,8 +189,9 @@ pub struct Opened {
 pub fn open(folder: &Path) -> Result<Opened, String> {
     let path = file_path(folder);
     let mut project = read_file(folder)?;
-    let gear = read_gear(folder)?;
+    let mut gear = read_gear(folder)?;
     let (samples, mut warnings) = samples::scan(folder);
+    warnings.extend(project.give_channels_to_synths(&mut gear));
     let mut audio = Vec::new();
     for (name, entry) in &mut project.modules.0 {
         if let ModuleEntry::Sampler(sampler) = entry {

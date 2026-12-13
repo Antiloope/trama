@@ -23,6 +23,10 @@ use crate::api::{
     USE_PRESET_PATH, UnloadRequest, UsePresetRequest, UseRequest,
 };
 use crate::api::{
+    CHANNEL_PATH, CONFIGURE_PATH, ChannelRequest, ConfigureRequest, PROBE_PATH, ProbeRequest,
+    RENAME_PATH, RenameRequest,
+};
+use crate::api::{
     FOLDERS_PATH, FolderList, KINDS_PATH, KindList, LAYOUT_PATH, MODULES_PATH, ModuleReply, Place,
     RECENT_PATH, RecentList, SKETCH_PATH, Sketch, TAKES_PATH, TakeList,
 };
@@ -116,6 +120,14 @@ impl Client {
         self.post(ADD_PATH, request)
     }
 
+    pub fn rename(&self, request: &RenameRequest) -> anyhow::Result<()> {
+        self.post(RENAME_PATH, request)
+    }
+
+    pub fn configure(&self, request: &ConfigureRequest) -> anyhow::Result<()> {
+        self.post(CONFIGURE_PATH, request)
+    }
+
     /// Removes a module or a device, and answers the connections that went
     /// with it.
     pub fn remove(&self, request: &RemoveRequest) -> anyhow::Result<Connections> {
@@ -151,6 +163,14 @@ impl Client {
 
     pub fn replace(&self, request: &ReplaceRequest) -> anyhow::Result<()> {
         self.post(REPLACE_PATH, request)
+    }
+
+    pub fn channel(&self, request: &ChannelRequest) -> anyhow::Result<()> {
+        self.post(CHANNEL_PATH, request)
+    }
+
+    pub fn probe(&self, request: &ProbeRequest) -> anyhow::Result<()> {
+        self.post(PROBE_PATH, request)
     }
 
     pub fn settings(&self) -> anyhow::Result<SettingsReply> {

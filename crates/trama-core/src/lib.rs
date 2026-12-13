@@ -221,7 +221,7 @@ impl Core {
             ModuleState::Gain(settings) => Box::new(Gain::new(node, settings).map_err(invalid)?),
             ModuleState::Mixer(state) => Box::new(Mixer::new(node, state).map_err(invalid)?),
             ModuleState::Looper(state) => Box::new(Looper::new(node, state).map_err(invalid)?),
-            ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings)),
+            ModuleState::Keyboard(settings) => Box::new(Keyboard::new(settings).map_err(invalid)?),
             ModuleState::Synth(settings) => Box::new(Synth::new(node, settings).map_err(invalid)?),
             ModuleState::Sampler(state) => Box::new(Sampler::new(node, state).map_err(invalid)?),
             ModuleState::Recorder(settings) => {
@@ -298,6 +298,94 @@ impl Core {
         let mut out = Vec::new();
         self.refresh_lights(&mut out);
         Ok(out)
+    }
+
+    /// Calls module `from` by the name `to`, in every connection too. Its
+    /// state and its engine half stay as they are.
+    pub fn rename_module(&mut self, from: ModuleId, to: ModuleId) -> Result<(), PatchError> {
+        if from == MAIN_CLOCK {
+            return Err(PatchError::MainClock);
+        }
+        let index = self
+            .modules
+            .iter()
+            .position(|s| s.id == from)
+            .ok_or(PatchError::UnknownModule(from))?;
+        self.check_name(to.name())?;
+        self.modules[index].id = to;
+        self.modules[index].module.renamed(to);
+        for connection in &mut self.connections {
+            connection.from = connection.from.module_renamed(from, to);
+            connection.to = connection.to.module_renamed(from, to);
+        }
+        self.engine_patch_changed = true;
+        Ok(())
+    }
+
+    /// Calls device `from` by the name `to`, in every connection too. What
+    /// it shows is sent again once the device is there by its new name,
+    /// with [`Core::show_again`].
+    pub fn rename_device(&mut self, from: DeviceId, to: DeviceId) -> Result<(), PatchError> {
+        let index = self
+            .devices
+            .iter()
+            .position(|(id, _)| *id == from)
+            .ok_or(PatchError::UnknownDevice(from))?;
+        self.check_name(to.name())?;
+        self.devices[index].0 = to;
+        for connection in &mut self.connections {
+            connection.from = connection.from.device_renamed(from, to);
+            connection.to = connection.to.device_renamed(from, to);
+        }
+        self.shown.retain(|(device, _), _| *device != from);
+        self.engine_patch_changed = true;
+        Ok(())
+    }
+
+    /// Gives module `id` the settings of `state`, a module of its own kind.
+    /// A kind that takes a preset while it plays takes them so; any other
+    /// is added again as `state` says, under its name, and gets back each
+    /// of its connections that its new inputs and outputs still take. If
+    /// `state` cannot be a module, the module stays as it was.
+    pub fn change_module(
+        &mut self,
+        id: ModuleId,
+        state: ModuleState,
+    ) -> Result<Vec<Output>, PatchError> {
+        if id == MAIN_CLOCK {
+            return Err(PatchError::MainClock);
+        }
+        let before = self.module_state(id).ok_or(PatchError::UnknownModule(id))?;
+        match self.use_preset(id, &state) {
+            Err(PatchError::NoPreset { .. }) => {}
+            result => return result,
+        }
+        let connections: Vec<Connection> = self
+            .connections
+            .iter()
+            .filter(|c| c.from.module_id() == Some(id) || c.to.module_id() == Some(id))
+            .copied()
+            .collect();
+        let mut out = self.remove_module(id)?;
+        let refused = match self.restore_module(id, state) {
+            Ok(added) => {
+                out.extend(added);
+                None
+            }
+            Err(error) => {
+                out.extend(self.restore_module(id, before)?);
+                Some(error)
+            }
+        };
+        for connection in connections {
+            if let Ok(made) = self.connect(connection) {
+                out.extend(made);
+            }
+        }
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(out),
+        }
     }
 
     /// Removes module `id` and every connection it has. It leaves nothing

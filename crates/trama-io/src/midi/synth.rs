@@ -3,12 +3,16 @@
 //! Synths with a MIDI input: hardware, or programs on virtual ports.
 //!
 //! One thread sends to every synth. Synths come and go while it runs, each
-//! a device with a name, and each gets the MIDI addressed to it from two
-//! places:
+//! a device with a name and the MIDI channel it listens on, and each gets
+//! the MIDI addressed to it from two places:
 //!
 //! - the engine's queue: notes and clock placed on exact samples, sent at
 //!   their sample's moment plus a fixed delay;
 //! - notifications: live controls such as pitch bend, sent right away.
+//!
+//! Every channel message leaves on the synth's channel, whatever channel it
+//! was made on. When a synth goes, it is told to let go of every note on
+//! its channel.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -18,7 +22,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use midir::MidiOutputConnection;
 use rtrb::Consumer;
-use trama_protocol::{DeviceId, MidiMessage, MidiOut, Notification};
+use trama_protocol::midi::CC_ALL_NOTES_OFF;
+use trama_protocol::{Channel, DeviceId, MidiMessage, MidiOut, Notification};
 
 use super::clock_map::ClockMap;
 use crate::error::Result;
@@ -30,6 +35,13 @@ const LATENCY: Duration = Duration::from_millis(10);
 
 /// Longest the thread sleeps without checking the engine's queue.
 const MAX_WAIT: Duration = Duration::from_millis(1);
+
+/// The note a probe plays: middle C, loud enough to hear.
+const PROBE_NOTE: u8 = 60;
+const PROBE_VELOCITY: u8 = 100;
+
+/// How long a probe's note lasts.
+pub const PROBE_LENGTH: Duration = Duration::from_secs(1);
 
 /// Where to send the synth's MIDI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +60,8 @@ pub struct SynthOutputs {
 
 /// What changes on the thread while it sends.
 enum Change {
-    Add(DeviceId, MidiOutputConnection),
+    Add(DeviceId, MidiOutputConnection, Channel),
+    Probe(DeviceId, Channel),
     Remove(DeviceId),
     Engine(Consumer<MidiOut>, u32),
 }
@@ -72,15 +85,21 @@ impl SynthOutputs {
         let _ = self.changes.send(Change::Engine(midi, sample_rate));
     }
 
-    /// Opens `port` and sends `device`'s MIDI to it, in place of any port
-    /// `device` had. Returns the full name of the port.
-    pub fn add(&self, device: DeviceId, port: &SynthPort) -> Result<String> {
+    /// Opens `port` and sends `device`'s MIDI to it, on `channel`, in
+    /// place of any port `device` had. Returns the full name of the port.
+    pub fn add(&self, device: DeviceId, port: &SynthPort, channel: Channel) -> Result<String> {
         let (connection, name) = match port {
             SynthPort::Named(pattern) => super::connect_output(pattern)?,
             SynthPort::Virtual(name) => (super::create_virtual_output(name)?, name.clone()),
         };
-        let _ = self.changes.send(Change::Add(device, connection));
+        let _ = self.changes.send(Change::Add(device, connection, channel));
         Ok(name)
+    }
+
+    /// Plays one note on `device`, on `channel` rather than the one it
+    /// listens on, for [`PROBE_LENGTH`]: to find the channel it listens on.
+    pub fn probe(&self, device: DeviceId, channel: Channel) {
+        let _ = self.changes.send(Change::Probe(device, channel));
     }
 
     /// Stops sending to `device` and closes its port.
@@ -104,10 +123,32 @@ struct Pending {
     to: DeviceId,
     bytes: [u8; 3],
     len: u8,
+    /// Sent on the channel it was made on, as a probe's note is, rather
+    /// than the synth's.
+    own_channel: bool,
+}
+
+/// A synth the thread sends to.
+struct Output {
+    device: DeviceId,
+    connection: MidiOutputConnection,
+    channel: Channel,
+}
+
+impl Output {
+    /// Tells the synth to let go of every note on its channel.
+    fn let_go(&mut self) {
+        let all_off = MidiMessage::ControlChange {
+            channel: self.channel,
+            controller: CC_ALL_NOTES_OFF,
+            value: 0,
+        };
+        let _ = self.connection.send(all_off.encode().as_bytes());
+    }
 }
 
 struct Scheduler {
-    outputs: Vec<(DeviceId, MidiOutputConnection)>,
+    outputs: Vec<Output>,
     engine: Option<Consumer<MidiOut>>,
     clock: ClockMap,
     pending: BinaryHeap<Reverse<Pending>>,
@@ -143,7 +184,7 @@ impl Scheduler {
                 .min(MAX_WAIT);
             match notifications.recv_timeout(wait) {
                 Ok(Notification::Midi { device, message }) => {
-                    self.send(device, message.encode().as_bytes());
+                    self.send(device, message.encode().as_bytes(), false);
                 }
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -155,17 +196,22 @@ impl Scheduler {
         }
         self.take_from_engine();
         while let Some(Reverse(message)) = self.pending.pop() {
-            self.send(message.to, &message.bytes[..usize::from(message.len)]);
+            self.send_pending(&message);
         }
     }
 
     fn change(&mut self, change: Change) {
         match change {
-            Change::Add(device, connection) => {
-                self.outputs.retain(|(other, _)| *other != device);
-                self.outputs.push((device, connection));
+            Change::Add(device, connection, channel) => {
+                self.remove(device);
+                self.outputs.push(Output {
+                    device,
+                    connection,
+                    channel,
+                });
             }
-            Change::Remove(device) => self.outputs.retain(|(other, _)| *other != device),
+            Change::Probe(device, channel) => self.probe(device, channel),
+            Change::Remove(device) => self.remove(device),
             Change::Engine(midi, sample_rate) => {
                 // Samples count from 0 again: the anchors of the engine
                 // before say nothing about this one.
@@ -189,8 +235,33 @@ impl Scheduler {
         }
     }
 
+    fn remove(&mut self, device: DeviceId) {
+        if let Some(index) = self.outputs.iter().position(|o| o.device == device) {
+            self.outputs.remove(index).let_go();
+        }
+    }
+
+    fn probe(&mut self, device: DeviceId, channel: Channel) {
+        let on = MidiMessage::NoteOn {
+            channel,
+            note: PROBE_NOTE,
+            velocity: PROBE_VELOCITY,
+        };
+        let off = MidiMessage::NoteOff {
+            channel,
+            note: PROBE_NOTE,
+            velocity: 0,
+        };
+        self.send(device, on.encode().as_bytes(), true);
+        self.push(device, Instant::now() + PROBE_LENGTH, off, true);
+    }
+
     fn schedule(&mut self, to: DeviceId, at_sample: u64, message: MidiMessage) {
         let at = self.clock.time_of(at_sample).unwrap_or_else(Instant::now) + LATENCY;
+        self.push(to, at, message, false);
+    }
+
+    fn push(&mut self, to: DeviceId, at: Instant, message: MidiMessage, own_channel: bool) {
         let encoded = message.encode();
         let mut bytes = [0; 3];
         let len = encoded.as_bytes().len();
@@ -202,6 +273,7 @@ impl Scheduler {
             to,
             bytes,
             len: len as u8,
+            own_channel,
         }));
     }
 
@@ -212,17 +284,69 @@ impl Scheduler {
             .is_some_and(|Reverse(next)| next.at <= now)
         {
             if let Some(Reverse(message)) = self.pending.pop() {
-                self.send(message.to, &message.bytes[..usize::from(message.len)]);
+                self.send_pending(&message);
             }
         }
     }
 
-    fn send(&mut self, to: DeviceId, bytes: &[u8]) {
-        let Some((_, output)) = self.outputs.iter_mut().find(|(device, _)| *device == to) else {
+    fn send_pending(&mut self, message: &Pending) {
+        let bytes = &message.bytes[..usize::from(message.len)];
+        self.send(message.to, bytes, message.own_channel);
+    }
+
+    /// Sends `bytes` to synth `to`, on its channel unless `own_channel`.
+    fn send(&mut self, to: DeviceId, bytes: &[u8], own_channel: bool) {
+        let Some(output) = self.outputs.iter_mut().find(|o| o.device == to) else {
             return;
         };
-        if let Err(error) = output.send(bytes) {
+        let mut sent = [0; 3];
+        let sent = &mut sent[..bytes.len().min(3)];
+        sent.copy_from_slice(&bytes[..sent.len()]);
+        if !own_channel {
+            on_channel(sent, output.channel);
+        }
+        if let Err(error) = output.connection.send(sent) {
             eprintln!("{to}: {error}");
         }
+    }
+}
+
+/// Puts the channel message in `bytes` on `channel`; leaves any other
+/// message, such as clock, as it is.
+fn on_channel(bytes: &mut [u8], channel: Channel) {
+    if let Some(status) = bytes.first_mut() {
+        if (0x80..0xF0).contains(status) {
+            *status = (*status & 0xF0) | channel.index();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_channel;
+    use trama_protocol::{Channel, MidiMessage};
+
+    #[test]
+    fn channel_messages_leave_on_the_synths_channel() {
+        let third = Channel::from_number(3).unwrap();
+        let note = MidiMessage::NoteOn {
+            channel: Channel::ONE,
+            note: 60,
+            velocity: 90,
+        };
+        let mut bytes = note.encode().as_bytes().to_vec();
+        on_channel(&mut bytes, third);
+        assert_eq!(bytes, [0x92, 60, 90]);
+        let bend = MidiMessage::pitch_bend(Channel::from_number(5).unwrap(), 0.0);
+        let mut bytes = bend.encode().as_bytes().to_vec();
+        on_channel(&mut bytes, third);
+        assert_eq!(bytes[0], 0xE2);
+    }
+
+    #[test]
+    fn clock_stays_as_it_is() {
+        let mut bytes = MidiMessage::Clock.encode().as_bytes().to_vec();
+        on_channel(&mut bytes, Channel::from_number(9).unwrap());
+        assert_eq!(bytes, [0xF8]);
     }
 }

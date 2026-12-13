@@ -7,8 +7,13 @@
 //! connected; the others are missing, and their connections do nothing
 //! until they are. Once a second the MIDI ports are looked at again, and
 //! gamepads say when they come and go: a missing device that appears is
-//! connected, and one that goes is missing. Trama never puts another
-//! device in a missing one's place by itself.
+//! connected, and one that goes is missing. A device whose port went away
+//! and came back between two looks, as a device plugged out and in again
+//! does, is connected again too. Trama never puts another device in a
+//! missing one's place by itself.
+//!
+//! A synth listens on one MIDI channel, which its entry says: whatever
+//! plays it reaches it on that channel.
 //!
 //! A MIDI port has two sides, which two devices of a project may share: a
 //! synth with keys is a `midi-controller` on its input and a `midi-synth`
@@ -31,8 +36,9 @@ use trama_io::grouping::{self, Membership};
 use trama_io::midi::controller::MidiController;
 use trama_io::midi::grid::{Grid, GridModel};
 use trama_io::midi::synth::{SynthOutputs, SynthPort};
+use trama_io::midi::watch::PortWatch;
 use trama_io::midi::{self, MidiPorts, port_matches};
-use trama_protocol::{Control, DeviceId, Input, MidiOut, Notification};
+use trama_protocol::{Channel, Control, DeviceId, Input, MidiOut, Notification};
 
 use super::log;
 use crate::api::{DeviceInfo, GridSize, Offers, OtherDevice};
@@ -58,13 +64,23 @@ pub(super) enum Happened {
 /// them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct AudioDevices {
-    pub(super) outputs: Vec<String>,
-    pub(super) inputs: Vec<String>,
+    pub(super) outputs: Vec<AudioDevice>,
+    pub(super) inputs: Vec<AudioDevice>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct AudioDevice {
+    pub(super) name: String,
+    /// Whether it is the system's plumbing rather than gear.
+    pub(super) system: bool,
 }
 
 /// What the devices need of the system.
 pub(super) trait System {
     fn midi_ports(&mut self) -> Result<MidiPorts, String>;
+    /// Those of `ports`, MIDI ports by their full names, that went away
+    /// since the last time it was asked, whether or not they are back.
+    fn ports_gone(&mut self, ports: &[String]) -> Vec<String>;
     fn audio_devices(&mut self) -> AudioDevices;
     /// Connects the grid of `model` on the ports `port` names. Its presses
     /// come back as [`DeviceEvent::Input`] from `device`, and it shows the
@@ -84,9 +100,17 @@ pub(super) trait System {
     /// the full name of its port.
     fn open_controller(&mut self, device: DeviceId, port: &str) -> Result<String, String>;
     fn close_controller(&mut self, device: DeviceId);
-    /// Sends `device`'s MIDI to `port`. Returns the full name of the port.
-    fn open_synth(&mut self, device: DeviceId, port: &SynthPort) -> Result<String, String>;
+    /// Sends `device`'s MIDI to `port`, on `channel`. Returns the full
+    /// name of the port.
+    fn open_synth(
+        &mut self,
+        device: DeviceId,
+        port: &SynthPort,
+        channel: Channel,
+    ) -> Result<String, String>;
     fn close_synth(&mut self, device: DeviceId);
+    /// Plays a note on synth `device`, on `channel` rather than its own.
+    fn probe_synth(&mut self, device: DeviceId, channel: Channel);
     /// Live MIDI for a synth.
     fn send_midi(&mut self, notification: Notification);
     /// The engine whose MIDI the synths play from now on.
@@ -103,6 +127,7 @@ pub(super) struct Hardware {
     synths: Option<SynthOutputs>,
     to_synths: Option<Sender<Notification>>,
     gamepads: Option<Gamepads>,
+    watch: Option<PortWatch>,
 }
 
 impl Hardware {
@@ -121,6 +146,16 @@ impl Hardware {
                 None
             }
         };
+        let watch = match PortWatch::start() {
+            Ok(watch) => Some(watch),
+            Err(error) => {
+                log(
+                    "midi",
+                    format!("{error}; a device plugged out and in at once is not seen"),
+                );
+                None
+            }
+        };
         Hardware {
             events,
             grids: Vec::new(),
@@ -128,6 +163,7 @@ impl Hardware {
             synths: Some(synths),
             to_synths: Some(to_synths),
             gamepads,
+            watch,
         }
     }
 }
@@ -137,12 +173,29 @@ impl System for Hardware {
         midi::list_ports().map_err(|error| error.to_string())
     }
 
+    fn ports_gone(&mut self, ports: &[String]) -> Vec<String> {
+        self.watch
+            .as_ref()
+            .map(|watch| watch.gone(ports))
+            .unwrap_or_default()
+    }
+
     fn audio_devices(&mut self) -> AudioDevices {
         match audio::list_devices() {
-            Ok(report) => AudioDevices {
-                outputs: report.outputs.into_iter().map(|d| d.name).collect(),
-                inputs: report.inputs.into_iter().map(|d| d.name).collect(),
-            },
+            Ok(report) => {
+                let devices = |list: Vec<audio::DeviceInfo>| {
+                    list.into_iter()
+                        .map(|d| AudioDevice {
+                            name: d.name,
+                            system: d.system,
+                        })
+                        .collect()
+                };
+                AudioDevices {
+                    outputs: devices(report.outputs),
+                    inputs: devices(report.inputs),
+                }
+            }
             Err(_) => AudioDevices::default(),
         }
     }
@@ -192,14 +245,27 @@ impl System for Hardware {
         self.controllers.retain(|(id, _)| *id != device);
     }
 
-    fn open_synth(&mut self, device: DeviceId, port: &SynthPort) -> Result<String, String> {
+    fn open_synth(
+        &mut self,
+        device: DeviceId,
+        port: &SynthPort,
+        channel: Channel,
+    ) -> Result<String, String> {
         let synths = self.synths.as_ref().ok_or("Trama is stopping")?;
-        synths.add(device, port).map_err(|error| error.to_string())
+        synths
+            .add(device, port, channel)
+            .map_err(|error| error.to_string())
     }
 
     fn close_synth(&mut self, device: DeviceId) {
         if let Some(synths) = &self.synths {
             synths.remove(device);
+        }
+    }
+
+    fn probe_synth(&mut self, device: DeviceId, channel: Channel) {
+        if let Some(synths) = &self.synths {
+            synths.probe(device, channel);
         }
     }
 
@@ -238,6 +304,10 @@ impl System for NoHardware {
         Ok(no_ports())
     }
 
+    fn ports_gone(&mut self, _: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+
     fn audio_devices(&mut self) -> AudioDevices {
         AudioDevices::default()
     }
@@ -260,11 +330,13 @@ impl System for NoHardware {
 
     fn close_controller(&mut self, _: DeviceId) {}
 
-    fn open_synth(&mut self, _: DeviceId, _: &SynthPort) -> Result<String, String> {
+    fn open_synth(&mut self, _: DeviceId, _: &SynthPort, _: Channel) -> Result<String, String> {
         Err("this server opens no devices".into())
     }
 
     fn close_synth(&mut self, _: DeviceId) {}
+
+    fn probe_synth(&mut self, _: DeviceId, _: Channel) {}
 
     fn send_midi(&mut self, _: Notification) {}
 
@@ -424,6 +496,26 @@ impl Devices {
         }
     }
 
+    /// Plays a note on synth `id`, on `channel` rather than the one it
+    /// listens on, so a person hears which channel it answers to.
+    pub(super) fn probe(&mut self, id: DeviceId, channel: Channel) -> Result<(), String> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("the project has no device called {id}"))?;
+        match slot.state {
+            State::Synth { .. } => {
+                self.system.probe_synth(id, channel);
+                Ok(())
+            }
+            _ if matches!(slot.entry, DeviceEntry::MidiSynth(_)) => {
+                Err(format!("{id} is not plugged in"))
+            }
+            _ => Err(format!("{id} is not a midi-synth")),
+        }
+    }
+
     /// Looks at the MIDI ports again, if a device of the project is on one:
     /// devices whose port went are missing, and missing devices that are
     /// there are connected.
@@ -434,6 +526,18 @@ impl Devices {
                 DeviceEntry::Grid(_) | DeviceEntry::MidiSynth(_) | DeviceEntry::MidiController(_)
             )
         });
+        let in_use: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| !is_virtual(&s.entry))
+            .filter_map(|s| match &s.state {
+                State::Grid { port, .. } | State::Synth { port } | State::Controller { port } => {
+                    Some(port.clone())
+                }
+                State::Missing | State::Gamepad { .. } => None,
+            })
+            .collect();
+        let went = self.system.ports_gone(&in_use);
         if !on_midi {
             return Vec::new();
         }
@@ -441,11 +545,12 @@ impl Devices {
         let mut happened = Vec::new();
         for index in 0..self.slots.len() {
             let gone = match &self.slots[index].state {
-                State::Grid { port, .. } => !ports.outputs.contains(port),
+                State::Grid { port, .. } => !ports.outputs.contains(port) || went.contains(port),
                 State::Synth { port } => {
-                    !is_virtual(&self.slots[index].entry) && !ports.outputs.contains(port)
+                    !is_virtual(&self.slots[index].entry)
+                        && (!ports.outputs.contains(port) || went.contains(port))
                 }
-                State::Controller { port } => !ports.inputs.contains(port),
+                State::Controller { port } => !ports.inputs.contains(port) || went.contains(port),
                 State::Missing | State::Gamepad { .. } => false,
             };
             if gone {
@@ -453,11 +558,11 @@ impl Devices {
                 happened.push(Happened::Missing(self.slots[index].id));
             }
         }
-        happened.extend(
-            self.connect_missing(&ports)
-                .into_iter()
-                .map(Happened::Connected),
-        );
+        let connected = self.connect_missing(&ports);
+        // A device back on the port it went from is connected, never
+        // missing.
+        happened.retain(|h| !matches!(h, Happened::Missing(id) if connected.contains(id)));
+        happened.extend(connected.into_iter().map(Happened::Connected));
         happened
     }
 
@@ -584,20 +689,29 @@ impl Devices {
             }
         }
         let audio = self.system.audio_devices();
-        let named: Vec<(&str, String)> = audio
+        let named: Vec<(&str, AudioDevice)> = audio
             .outputs
             .into_iter()
-            .map(|name| ("audio-output", name))
-            .chain(audio.inputs.into_iter().map(|name| ("audio-input", name)))
+            .map(|device| ("audio-output", device))
+            .chain(
+                audio
+                    .inputs
+                    .into_iter()
+                    .map(|device| ("audio-input", device)),
+            )
             .collect();
-        let members =
-            grouping::audio_devices(&named.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>());
-        for ((kind, name), Membership { group, part }) in named.into_iter().zip(members) {
+        let members = grouping::audio_devices(
+            &named
+                .iter()
+                .map(|(_, d)| d.name.as_str())
+                .collect::<Vec<_>>(),
+        );
+        for ((kind, device), Membership { group, part }) in named.into_iter().zip(members) {
             others.push(OtherDevice {
                 kind: kind.into(),
                 model: None,
-                system: audio::is_alias(&name),
-                name,
+                system: device.system,
+                name: device.name,
                 group,
                 part,
             });
@@ -647,10 +761,13 @@ impl Devices {
                 .audio_devices()
                 .outputs
                 .iter()
-                .any(|n| wanted(n)),
-            DeviceEntry::AudioInput(_) => {
-                self.system.audio_devices().inputs.iter().any(|n| wanted(n))
-            }
+                .any(|n| wanted(&n.name)),
+            DeviceEntry::AudioInput(_) => self
+                .system
+                .audio_devices()
+                .inputs
+                .iter()
+                .any(|n| wanted(&n.name)),
         }
     }
 
@@ -778,7 +895,11 @@ impl Devices {
                 ..
             }) => self
                 .system
-                .open_synth(id, &SynthPort::Virtual(name.clone()))
+                .open_synth(
+                    id,
+                    &SynthPort::Virtual(name.clone()),
+                    entry.channel().unwrap_or(Channel::ONE),
+                )
                 .map(|port| State::Synth { port }),
             DeviceEntry::MidiSynth(_) => {
                 let taken = self.taken_outputs(Some(id));
@@ -790,7 +911,11 @@ impl Devices {
                     return false;
                 };
                 self.system
-                    .open_synth(id, &SynthPort::Named(port.clone()))
+                    .open_synth(
+                        id,
+                        &SynthPort::Named(port.clone()),
+                        entry.channel().unwrap_or(Channel::ONE),
+                    )
                     .map(|port| State::Synth { port })
             }
             DeviceEntry::MidiController(ControllerEntry { .. }) => {
@@ -869,6 +994,7 @@ impl Slot {
                 State::Gamepad { name, .. } => Some(name.clone()),
             },
             offers: offers(&self.entry),
+            channel: self.entry.channel().map(Channel::number),
         }
     }
 }

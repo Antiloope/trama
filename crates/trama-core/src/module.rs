@@ -10,8 +10,8 @@
 //! which the core puts in the engine patch.
 
 use trama_protocol::{
-    Action, Cell, Channel, EngineCommand, EngineEvent, Light, MidiMessage, NodeKind, Notification,
-    StepNote,
+    Action, Cell, Channel, EngineCommand, EngineEvent, Light, MidiMessage, ModuleId, NodeKind,
+    Notification, StepNote,
 };
 
 use crate::modules::ModuleState;
@@ -229,6 +229,9 @@ pub(crate) trait Module {
     fn take_preset(&mut self, _state: &ModuleState, _out: &mut Effects) -> bool {
         false
     }
+
+    /// The module is called `id` from now on.
+    fn renamed(&mut self, _id: ModuleId) {}
 
     /// The module as a sampler, whose pads take samples, if it is one.
     fn as_sampler(&mut self) -> Option<&mut Sampler> {

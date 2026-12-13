@@ -43,12 +43,13 @@ use serde::Serialize;
 use super::project::{Refusal, Reply, ToProject};
 use super::{StartError, log, page, recordings};
 use crate::api::{
-    self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHOP_PATH, CONNECT_PATH, CONNECTIONS_PATH,
-    CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH, LEARN_PATH, LOAD_PATH,
-    PORTS_PATH, PRESETS_PATH, PresetInfo, PresetList, PresetReply, REMOVE_PATH, REPLACE_PATH,
-    RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH, SAVE_PRESET_PATH, SETTINGS_PATH,
-    STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
+    self, ADD_PATH, AUTOSAVE_PATH, CHANGES_PATH, CHANNEL_PATH, CHOP_PATH, CONNECT_PATH,
+    CONNECTIONS_PATH, CONTROL_PATH, DEVICES_PATH, DISCONNECT_PATH, ErrorReply, IMPORT_PATH,
+    LEARN_PATH, LOAD_PATH, PORTS_PATH, PRESETS_PATH, PROBE_PATH, PresetInfo, PresetList,
+    PresetReply, REMOVE_PATH, REPLACE_PATH, RESAMPLE_PATH, SAMPLE_PATH, SAMPLES_PATH, SAVE_PATH,
+    SAVE_PRESET_PATH, SETTINGS_PATH, STATUS_PATH, UNLOAD_PATH, USE_PATH, USE_PRESET_PATH,
 };
+use crate::api::{CONFIGURE_PATH, RENAME_PATH};
 use crate::api::{
     FOLDERS_PATH, KINDS_PATH, LAYOUT_PATH, MODULES_PATH, ModuleReply, RECENT_PATH, RecentList,
     SKETCH_PATH, TAKES_PATH,
@@ -158,6 +159,10 @@ async fn serve(
         .route(DEVICES_PATH, get(devices))
         .route(USE_PATH, post(use_device))
         .route(REPLACE_PATH, post(replace))
+        .route(CHANNEL_PATH, post(channel))
+        .route(PROBE_PATH, post(probe))
+        .route(RENAME_PATH, post(rename))
+        .route(CONFIGURE_PATH, post(configure))
         .route(&format!("{PORTS_PATH}/{{module}}"), get(ports))
         .route(&format!("{MODULES_PATH}/{{module}}"), get(module))
         .route(PRESETS_PATH, get(presets))
@@ -570,6 +575,20 @@ async fn add(
     done(&api, body, ToProject::Add).await
 }
 
+async fn rename(
+    State(api): State<Api>,
+    body: Result<Json<api::RenameRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Rename).await
+}
+
+async fn configure(
+    State(api): State<Api>,
+    body: Result<Json<api::ConfigureRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Configure).await
+}
+
 async fn remove(
     State(api): State<Api>,
     body: Result<Json<api::RemoveRequest>, JsonRejection>,
@@ -617,6 +636,20 @@ async fn replace(
     body: Result<Json<api::ReplaceRequest>, JsonRejection>,
 ) -> Response {
     done(&api, body, ToProject::Replace).await
+}
+
+async fn channel(
+    State(api): State<Api>,
+    body: Result<Json<api::ChannelRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Channel).await
+}
+
+async fn probe(
+    State(api): State<Api>,
+    body: Result<Json<api::ProbeRequest>, JsonRejection>,
+) -> Response {
+    done(&api, body, ToProject::Probe).await
 }
 
 async fn connections(State(api): State<Api>) -> Response {

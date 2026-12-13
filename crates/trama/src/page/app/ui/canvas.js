@@ -31,6 +31,7 @@ import { drawBoxes } from './boxes.js';
 import { drawCables } from './cables.js';
 import { offerUndo } from './edit.js';
 import { attempt, say } from './messages.js';
+import { renameBox } from './rename.js';
 import { placeSheet } from './sheet.js';
 
 export const ENDS = '[data-sends], [data-receives], [data-group-sends], [data-group-receives]';
@@ -293,6 +294,10 @@ export function clearSelection() {
 
 export function startCanvas() {
   world.addEventListener('pointerdown', press);
+  world.addEventListener('dblclick', (event) => {
+    const box = event.target.closest('t-box');
+    if (box && event.composedPath().some((node) => node.getAttribute?.('part') === 'name')) renameBox(box);
+  });
   stage.addEventListener('pointerdown', pressFloor);
   layer.addEventListener('choose', (event) => select({ type: 'cable', text: event.detail }));
   // A box rises when selected and when held; its cables follow it.
@@ -325,8 +330,9 @@ function press(event) {
     pressPad(event, pad);
     return;
   }
+  // Anything else of a box moves it, but what has its own use.
   const box = target.closest('t-box');
-  if (box && event.composedPath().some((node) => node.getAttribute?.('part') === 'head')) pressHead(event, box);
+  if (box && !target.closest('button, input, select, textarea, t-field, t-button, t-select, [data-sends]')) pressBox(event, box);
 }
 
 function pressFloor(event) {
@@ -350,7 +356,7 @@ function pressFloor(event) {
   });
 }
 
-function pressHead(event, box) {
+function pressBox(event, box) {
   event.preventDefault();
   const name = box.dataset.box;
   const start = placeOf(name);

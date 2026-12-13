@@ -8,15 +8,16 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use trama::api::{
-    Action, AddRequest, Cell, ChopRequest, ConnectRequest, ControlRequest, DisconnectRequest,
-    ImportRequest, LEARN_TIME, LearnRequest, LoadRequest, RemoveRequest, ReplaceRequest,
-    ResampleRequest, SampleRequest, SavePresetRequest, SaveRequest, UnloadRequest,
-    UsePresetRequest, UseRequest, describe_devices, describe_ports, describe_presets,
-    describe_sample, describe_samples,
+    Action, AddRequest, Cell, ChannelRequest, ChopRequest, ConfigureRequest, ConnectRequest,
+    ControlRequest, DisconnectRequest, ImportRequest, LEARN_TIME, LearnRequest, LoadRequest,
+    ProbeRequest, RemoveRequest, RenameRequest, ReplaceRequest, ResampleRequest, SampleRequest,
+    SavePresetRequest, SaveRequest, UnloadRequest, UsePresetRequest, UseRequest, describe_devices,
+    describe_ports, describe_presets, describe_sample, describe_samples,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{
@@ -28,6 +29,7 @@ use trama::project::gear::{
     AUDIO_IN, AUDIO_OUT, ControllerEntry, DeviceEntry, GridEntry, SynthEntry, SystemDevice,
 };
 use trama_core::music::parse_note;
+use trama_io::midi::synth::PROBE_LENGTH;
 
 /// What to do with unsaved changes when leaving what is open, or opening
 /// it again with another sound card.
@@ -66,8 +68,7 @@ pub struct FromPreset {
 /// or the preset's.
 #[derive(Subcommand)]
 pub enum AddModule {
-    /// A step sequencer: a pattern of steps, each a scale degree or a rest,
-    /// played on a MIDI channel.
+    /// A step sequencer: a pattern of steps, each a scale degree or a rest.
     StepSequencer {
         name: String,
         #[command(flatten)]
@@ -89,9 +90,6 @@ pub enum AddModule {
         /// sixteenth notes.
         #[arg(long)]
         rate: Option<u32>,
-        /// The MIDI channel, 1 to 16.
-        #[arg(long)]
-        channel: Option<u8>,
     },
     /// A gain: audio in, the same audio louder or softer out.
     Gain {
@@ -141,15 +139,16 @@ pub enum AddModule {
         #[arg(long)]
         restart: bool,
     },
-    /// A keyboard: the keys connected to it played as notes on a MIDI
-    /// channel, as they are pressed.
+    /// A keyboard: the keys connected to it played as notes, as they are
+    /// pressed.
     Keyboard {
         name: String,
         #[command(flatten)]
         from: FromPreset,
-        /// The MIDI channel, 1 to 16.
-        #[arg(long)]
-        channel: Option<u8>,
+        /// The note of the bottom-left pad of a zone connected to its
+        /// pads: a name such as C3, or a MIDI number.
+        #[arg(long, value_parser = parse_root)]
+        root: Option<u8>,
     },
     /// A synth: Trama's own instrument, which plays the notes connected to
     /// its `notes` and sends its sound out of `out`. Its settings are
@@ -268,6 +267,10 @@ pub enum UseDevice {
         /// Create a MIDI port called this, for a program to connect to.
         #[arg(long = "virtual", value_name = "NAME")]
         virtual_port: Option<String>,
+        /// The MIDI channel it listens on, 1 to 16: whatever plays it
+        /// reaches it there.
+        #[arg(long, default_value_t = 1)]
+        channel: u8,
     },
     /// A gamepad.
     Gamepad {
@@ -347,7 +350,6 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
             root,
             scale,
             rate,
-            channel,
         } => {
             let base = match preset(client, &from, "step-sequencer")? {
                 Some(ModuleEntry::StepSequencer(entry)) => entry,
@@ -359,7 +361,6 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
                 root: root.unwrap_or(base.root),
                 scale: scale.unwrap_or(base.scale),
                 rate: rate.unwrap_or(base.rate),
-                channel: channel.unwrap_or(base.channel),
                 ..base
             };
             (name, ModuleEntry::StepSequencer(entry))
@@ -424,17 +425,14 @@ pub fn add(client: &Client, module: AddModule) -> anyhow::Result<()> {
             };
             (name, ModuleEntry::Looper(entry))
         }
-        AddModule::Keyboard {
-            name,
-            from,
-            channel,
-        } => {
+        AddModule::Keyboard { name, from, root } => {
             let base = match preset(client, &from, "keyboard")? {
                 Some(ModuleEntry::Keyboard(entry)) => entry,
                 _ => KeyboardEntry::default(),
             };
             let entry = KeyboardEntry {
-                channel: channel.unwrap_or(base.channel),
+                root: root.unwrap_or(base.root),
+                ..base
             };
             (name, ModuleEntry::Keyboard(entry))
         }
@@ -583,9 +581,14 @@ pub fn use_device(client: &Client, device: UseDevice) -> anyhow::Result<()> {
             name,
             port,
             virtual_port,
+            channel,
         } => (
             name,
-            DeviceEntry::MidiSynth(SynthEntry { port, virtual_port }),
+            DeviceEntry::MidiSynth(SynthEntry {
+                port,
+                virtual_port,
+                channel,
+            }),
             &none,
         ),
         UseDevice::MidiController { name, port } => (
@@ -626,6 +629,35 @@ pub fn use_device(client: &Client, device: UseDevice) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn rename(client: &Client, name: &str, to: &str) -> anyhow::Result<()> {
+    client.rename(&RenameRequest {
+        name: name.into(),
+        to: to.into(),
+    })?;
+    println!("{name} is {to} now");
+    Ok(())
+}
+
+/// Each of `settings` is `name=value`; a value that reads as JSON (a
+/// number, `true`, a list) is that, and any other is text.
+pub fn configure(client: &Client, module: &str, settings: &[String]) -> anyhow::Result<()> {
+    let mut fields = serde_json::Map::new();
+    for setting in settings {
+        let (name, value) = setting
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("\"{setting}\": a setting is name=value"))?;
+        let value =
+            serde_json::from_str(value).unwrap_or_else(|_| serde_json::Value::String(value.into()));
+        fields.insert(name.trim().into(), value);
+    }
+    client.configure(&ConfigureRequest {
+        module: module.into(),
+        settings: fields,
+    })?;
+    println!("{module} has its new settings");
+    Ok(())
+}
+
 pub fn replace(client: &Client, name: &str, with: &str, leaving: &Leaving) -> anyhow::Result<()> {
     let replaced = leave(client, leaving, |discard| {
         client.replace(&ReplaceRequest {
@@ -636,6 +668,37 @@ pub fn replace(client: &Client, name: &str, with: &str, leaving: &Leaving) -> an
     })?;
     if replaced {
         print_device(client, name)?;
+    }
+    Ok(())
+}
+
+/// From one probe to the next: its note, then a moment of quiet.
+const PROBE_GAP: Duration = PROBE_LENGTH.saturating_add(Duration::from_millis(500));
+
+pub fn channel(client: &Client, device: &str, channel: u8) -> anyhow::Result<()> {
+    client.channel(&ChannelRequest {
+        device: device.into(),
+        channel,
+    })?;
+    println!("{device} listens on channel {channel}");
+    Ok(())
+}
+
+/// Plays a note on `device` on each of `channels` in turn, a second each,
+/// saying which.
+pub fn probe(client: &Client, device: &str, channels: &[u8]) -> anyhow::Result<()> {
+    let channels = if channels.is_empty() {
+        (1..=16).collect()
+    } else {
+        channels.to_vec()
+    };
+    for channel in channels {
+        println!("channel {channel}");
+        client.probe(&ProbeRequest {
+            device: device.into(),
+            channel,
+        })?;
+        std::thread::sleep(PROBE_GAP);
     }
     Ok(())
 }

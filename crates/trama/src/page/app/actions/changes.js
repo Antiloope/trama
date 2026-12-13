@@ -14,7 +14,11 @@ export function apply(event) {
   else if (event.change) change(event.change);
 }
 
+// A snapshot comes when another project opens, and after a box is renamed
+// or a module's settings change: in the same project, a box that is still
+// there stays selected.
 function snapshot(status) {
+  const sameProject = S.project && status.project && S.project.folder === status.project.folder;
   S.project = status.project;
   S.card = status.sound_card || null;
   S.modules = new Map(status.modules.map((m) => [m.name, { ...m, ports: null }]));
@@ -27,7 +31,9 @@ function snapshot(status) {
   S.takes = new Map();
   S.warnings = status.warnings;
   for (const shown of status.state) state(shown);
-  V.selected = null;
+  const box = V.selected && ['module', 'device'].includes(V.selected.type) ? V.selected.box : null;
+  const stays = sameProject && box && (S.modules.has(box) || S.devices.has(box));
+  if (!stays) V.selected = null;
   V.zone = null;
   clearPicks();
   V.arranged = new Map();

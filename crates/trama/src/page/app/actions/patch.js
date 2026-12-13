@@ -12,6 +12,14 @@ export const remove = (name, discard) => post('/api/remove', { name, discard: Bo
 export const use = (name, device, discard) => post('/api/use', { name, device, discard: Boolean(discard) });
 export const replace = (name, other, discard) => post('/api/replace', { name, with: other, discard: Boolean(discard) });
 export const devices = () => get('/api/devices');
+// Makes synth `device` listen on MIDI channel `number`, 1 to 16.
+export const channel = (device, number) => post('/api/channel', { device, channel: number });
+// Plays middle C on synth `device` for a second on channel `number`.
+export const probe = (device, number) => post('/api/probe', { device, channel: number });
+export const rename = (name, to) => post('/api/rename', { name, to });
+// Gives module `module` the settings in `settings`, named as `add` takes
+// them; the others stay as they are.
+export const configure = (module, settings) => post('/api/configure', { module, settings });
 // A module's settings, as `add` takes them.
 export const settingsOf = async (name) => (await get(`/api/modules/${encodeURIComponent(name)}`)).module;
 

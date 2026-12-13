@@ -102,6 +102,18 @@ enum Command {
         #[command(flatten)]
         leaving: commands::Leaving,
     },
+    /// Call a module or a device of the project by another name, such as
+    /// `trama rename keys my-keys`. Its connections follow it.
+    Rename { name: String, to: String },
+    /// Change settings of a module, each as `name=value`, such as `trama
+    /// configure seq steps=8 scale=minor`. A synth, a gain and a keyboard
+    /// take them while they play; any other kind is added again with them,
+    /// with the connections it can still take.
+    Configure {
+        module: String,
+        #[arg(required = true)]
+        settings: Vec<String>,
+    },
     /// The devices the project uses, connected or missing, and the others
     /// Trama can see.
     Devices,
@@ -122,6 +134,13 @@ enum Command {
         #[command(flatten)]
         leaving: commands::Leaving,
     },
+    /// The MIDI channel a synth of the project listens on, 1 to 16, such as
+    /// `trama channel bass 2`. Whatever plays it reaches it there.
+    Channel { device: String, channel: u8 },
+    /// Play middle C on a synth for a second on each MIDI channel, or on
+    /// those given, saying which: the one it sounds on is the one it
+    /// listens on.
+    Probe { device: String, channels: Vec<u8> },
     /// A module's inputs and outputs.
     Ports { module: String },
     /// The presets: yours, and Trama's own.
@@ -251,6 +270,10 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Autosave { state }) => commands::autosave(&client()?, state),
         Some(Command::Add { module }) => commands::add(&client()?, module),
         Some(Command::Remove { name, leaving }) => commands::remove(&client()?, &name, &leaving),
+        Some(Command::Rename { name, to }) => commands::rename(&client()?, &name, &to),
+        Some(Command::Configure { module, settings }) => {
+            commands::configure(&client()?, &module, &settings)
+        }
         Some(Command::Devices) => commands::devices(&client()?),
         Some(Command::Use { device }) => commands::use_device(&client()?, device),
         Some(Command::Replace {
@@ -258,6 +281,12 @@ fn main() -> anyhow::Result<()> {
             with,
             leaving,
         }) => commands::replace(&client()?, &name, &with, &leaving),
+        Some(Command::Channel { device, channel }) => {
+            commands::channel(&client()?, &device, channel)
+        }
+        Some(Command::Probe { device, channels }) => {
+            commands::probe(&client()?, &device, &channels)
+        }
         Some(Command::Ports { module }) => commands::ports(&client()?, &module),
         Some(Command::Presets) => commands::presets(&client()?),
         Some(Command::Preset { action }) => commands::preset_action(&client()?, action),

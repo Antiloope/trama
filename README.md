@@ -89,7 +89,9 @@ trama connect loops.out_1_left audio-out.1
 trama connections
 trama press clock.play       # as a button would
 trama set clock.tempo 96     # as a knob would
-trama remove seq
+trama configure seq steps=8 scale=minor
+trama rename seq bassline    # its connections follow it
+trama remove bassline
 ```
 
 A step sequencer, a metronome, and a looper on a clock, play only with a
@@ -169,11 +171,17 @@ browser on the same computer. The page is one more client of the server,
 like the commands: what it does, a command can do too, and several pages at
 once see the same project and its changes.
 
-- The side panel lists the kinds of module and the gear: the devices the
-  project uses and those plugged in that it does not. Dragging a row onto
-  the canvas, or clicking it, adds a module from its settings or a preset,
-  or a device. Resting the pointer on a row shows it at a glance, beside
-  the list: a small face with its jacks named, and a line on what it does.
+- The side panel's Modules view lists the kinds of module, and its Gear
+  view the devices the project uses and the gear plugged in that it does
+  not, one row for each piece of gear. Dragging a row onto the canvas, or
+  clicking it, adds it at once: a module with its defaults, or a piece of
+  gear as a box for each of its parts, such as `my-synth-midi-in` and
+  `my-synth-midi-out` for a synth Trama reads and plays, or one box,
+  `my-grid-pads`, for gear Trama has an adapter for. A double click on a
+  box's name renames it, and a module's settings change in its detail.
+  Resting the pointer on a row shows it at a glance, beside the list: a
+  small face with its jacks named, and a line on what it does, or which
+  boxes a piece of gear adds.
   The Takes view lists what the project's recorders wrote, by recorder,
   newest first, each take with its length; a recorder that records says
   so with a red light. The Sounds view lists the project's samples. The
@@ -210,7 +218,9 @@ once see the same project and its changes.
 - Clicking a box, a jack or a cable shows its detail on a sheet at the top
   of the view, with a line down to what is selected. A module's detail
   lists its jacks, each with where it goes, and its settings, each with a
-  ladder; a device's lists its jacks and what it offers. A problem turns
+  ladder; a device's lists its jacks and what it offers, and a synth's
+  the MIDI channel it listens on, with "Find channel…", which plays it
+  middle C one channel at a time until the person hears it. A problem turns
   the sheet red, says what is wrong and offers its fix: connect the main
   clock to a module that has none, use another device in place of a
   missing one. From the detail a module takes a preset or is kept as one,
@@ -275,7 +285,7 @@ has a name its connections call it by, a kind, and part of the name the
 system gives it, as `trama doctor` lists it:
 
 ```yaml
-version: 1
+version: 2
 devices:
   audio-out:
     kind: audio-output
@@ -286,6 +296,7 @@ devices:
   mono:
     kind: midi-synth
     port: My Synth
+    channel: 2
   keys:
     kind: midi-controller
     port: My Keyboard
@@ -296,7 +307,7 @@ devices:
 | Kind              | What it is                     | Recognised by                                         |
 |-------------------|--------------------------------|-------------------------------------------------------|
 | `grid`            | pads in rows and columns, lit  | `model` (`launchpad-x`), and `port` to tell two apart |
-| `midi-synth`      | anything with a MIDI input     | `port`, or `virtual`: a port Trama creates            |
+| `midi-synth`      | anything with a MIDI input, on the MIDI `channel` it listens on (1 without one) | `port`, or `virtual`: a port Trama creates |
 | `midi-controller` | keys, knobs, faders, pedals and a pitch bend wheel that send MIDI, no lights | `port` |
 | `gamepad`         | buttons and sticks, no lights  | `device`; without it, any gamepad                     |
 | `audio-output` | the sound card's output, `audio-out`, Trama's clock | `device`; without it, the system's default |
@@ -308,8 +319,10 @@ and without `audio-in` it opens no input.
 ```sh
 trama devices                                  # the project's devices, connected or missing, and the others here
 trama use grid pads --model launchpad-x        # add a device, under the name its connections use
-trama use midi-synth mono --port "My Synth"
+trama use midi-synth mono --port "My Synth" --channel 2
 trama use midi-synth soft --virtual "trama synth"
+trama channel mono 3                           # the MIDI channel it listens on
+trama probe mono                               # middle C on each channel in turn, to hear which it answers
 trama use midi-controller keys --port "My Keyboard"
 trama use gamepad joy
 trama use audio-output --device "USB Audio"    # the project opens again with it
@@ -324,10 +337,27 @@ when it connects by itself. Trama never puts another device in a missing
 one's place: `trama replace` does, with a device of the same kind, and
 saving writes it to `gear.yaml`. A device plugged in that the project does
 not use is listed by `trama devices`, and nothing is connected to it. In
-the web page, the panel's Gear lists them with the ports and sound card
-devices of one piece of gear together, such as a card's outputs and
-inputs; the system's own ports (the MIDI loopback, Trama's ports, the
-sound card's default) stay out of the list until "Show all".
+the web page, the panel's Gear view lists them a row for each piece of
+gear, with its ports and sound card devices, such as a card's outputs and
+inputs, together; the system's own (the
+MIDI loopback, Trama's ports, the sound card's default, and on PipeWire
+programs' streams, speakers on the network, and of a card that PipeWire
+also splits into parts, the whole of its output and the parts of its
+input) stay out of the list until "Show all". A card's input is listed
+whole, with every channel, since a project opens one input.
+
+A synth listens on one MIDI channel, which it keeps in `gear.yaml`:
+whatever plays it, a keyboard or a sequencer, reaches it on that channel,
+so the channel is set once, on the synth. A synth's own keys may send on
+another channel than the one it listens on. To find the one it listens
+on, `trama probe` plays middle C on each channel in turn, and in the web
+page "Find channel…", in the synth's detail, plays one channel at a time
+until it sounds. A project from before a synth kept its channel gives each
+synth the channel its keyboards and sequencers played on, when it opens.
+
+A device plugged out and in again, or one that restarts, is connected
+again, even when it comes back between two looks at the MIDI ports with
+the same name; on Linux the ALSA sequencer says when a port goes.
 
 A MIDI port has two sides: a synth with keys can be a `midi-controller` on
 the port it sends on and a `midi-synth` on the one it listens to, two
@@ -343,17 +373,27 @@ without one nothing plays; once it is plugged in, `trama replace audio-out
 
 ### Playing a keyboard
 
-A `keyboard` module plays the keys connected to it as notes on its MIDI
-channel, the moment they are pressed, with the pitch bend and modulation
-wheels and a sustain pedal:
+A `keyboard` module plays the keys connected to it as notes, the moment
+they are pressed, with the pitch bend and modulation wheels and a sustain
+pedal. The synth it plays hears them on the channel it listens on:
 
 ```sh
-trama add keyboard kb --channel 1
+trama add keyboard kb
 trama connect keys.keys:1 kb.keys        # every key of channel 1
 trama connect keys.bend:1 kb.pitch_bend
 trama connect keys.knob:1,1 kb.modulation
 trama connect keys.knob:1,64 kb.sustain  # the sustain pedal
 trama connect kb.notes mono.midi
+```
+
+A zone of a grid's pads plays it too: its bottom-left pad plays the
+keyboard's `root`, each pad to the right a semitone higher and each row
+up a fourth, and the pads light up as they play.
+
+```sh
+trama add keyboard notes --root C2
+trama connect pads.pads:1-4,1-8 notes.pads   # the bottom four rows
+trama connect notes.notes mono.midi
 ```
 
 Each key plays its own note, so two keyboard modules, each on a range of
@@ -431,7 +471,7 @@ depends on a preset to open. Any module's settings can be saved as one (a
 looper's without its recordings, a sampler's without its samples). A synth
 glides to the new sound and keeps
 its notes, a gain glides to its level, and a keyboard lets go of its notes
-and plays on its new channel; the other kinds take a preset when they are
+and plays from its new root; the other kinds take a preset when they are
 added, with `trama add <kind> <name> --preset <preset>`.
 
 ### Trama's sampler
@@ -614,7 +654,7 @@ cargo run -- load examples/sequencer
 #### Playing the step sequencer
 
 `examples/sequencer` plays a synth from a Launchpad X and a gamepad, in C2
-minor, sixteenth notes, MIDI channel 1, at 120 BPM. Its synth is a virtual
+minor, sixteenth notes, at 120 BPM. Its synth is a virtual
 MIDI port Trama creates, "trama synth", for a synth or another program to
 connect to; to play a synth with a MIDI input instead, name its port (part
 of the name `trama doctor` shows):
@@ -624,9 +664,9 @@ trama replace synth "My Synth"
 ```
 
 Its grid and gamepad are used when they are connected, and connect by
-themselves when they are plugged in later. To play in another key or on
-another channel, change `root`, `scale`, `rate` or `channel` in a copy's
-`trama.yaml` and open it again; the tempo changes as it plays, with the
+themselves when they are plugged in later. To play in another key, change
+`root`, `scale` or `rate` in a copy's `trama.yaml` and open it again; a
+synth that listens on another channel takes `trama channel synth 2`; the tempo changes as it plays, with the
 grid's arrows, the gamepad or `trama set clock.tempo 100`.
 
 Controls:

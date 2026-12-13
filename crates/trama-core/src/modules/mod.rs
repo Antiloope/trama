@@ -81,7 +81,7 @@ pub enum ModuleState {
     Gain(GainSettings),
     Mixer(MixerState),
     Looper(LooperState),
-    /// A keyboard's settings are all it has: its channel.
+    /// A keyboard's settings are all it has: its root.
     Keyboard(KeyboardSettings),
     /// A synth's settings are all it has.
     Synth(SynthSettings),

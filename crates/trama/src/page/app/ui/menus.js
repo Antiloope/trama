@@ -2,8 +2,9 @@
 
 // The menus of the canvas, each a <t-menu>:
 //
-// - a box, on right click or with the menu key: Preset ›, Duplicate,
-//   Learn a control ›, Remove; a device's: Replace ›, Remove;
+// - a box, on right click or with the menu key: Rename, Preset ›,
+//   Duplicate, Learn a control ›, Remove; a device's: Rename, Replace ›,
+//   Remove;
 // - a cable, on right click: Light back, Disconnect;
 // - the jacks a cable can go to, with Enter on a jack, which connects the
 //   one chosen; Space on a jack does what a click does, and so does Enter
@@ -15,6 +16,7 @@ import { canMeet, cableOf, deviceInfo, groupPoints, isDevice, isLive, isSoundCar
 import { $, $$ } from '../lib/html.js';
 import { ENDS, chooseJack, drop, endOf } from './canvas.js';
 import { savePreset } from './dialogs/presets.js';
+import { rename } from './rename.js';
 import {
   disconnect, duplicate, forgetPresets, learn, lightBackTo, presets, removeBox, replace, replacements, usePreset,
 } from './edit.js';
@@ -69,7 +71,7 @@ async function boxItems(name) {
   if (isDevice(name)) {
     const device = deviceInfo(name);
     if (!device) return [];
-    const items = [];
+    const items = isSoundCard(name) ? [] : [{ label: 'Rename', run: () => rename(name) }];
     if (REPLACEABLE.includes(device.kind)) items.push({ label: isLive(device) ? 'Replace' : 'Use another device', items: await replaceItems(name) });
     // The system's own sound card is no device of the project.
     if (!isSoundCard(name) || S.devices.has(name)) {
@@ -83,7 +85,7 @@ async function boxItems(name) {
   const controls = ((module.ports && module.ports.inputs) || []).filter((p) => p.kind === 'control');
   const main = name === 'clock';
   return [
-    ...(main ? [] : [{ label: 'Preset', items: await presetItems(name) }, { label: 'Duplicate', keys: 'mod+d', run: () => duplicate(name) }]),
+    ...(main ? [] : [{ label: 'Rename', run: () => rename(name) }, { label: 'Preset', items: await presetItems(name) }, { label: 'Duplicate', keys: 'mod+d', run: () => duplicate(name) }]),
     controls.length
       ? { label: 'Learn a control', items: controls.map((p) => ({ label: p.name, run: () => learn(`${name}.${p.name}`) })) }
       : { label: 'Learn a control', disabled: true },

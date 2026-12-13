@@ -55,16 +55,15 @@ fn pad(row: u8, column: u8) -> Input {
     }
 }
 
-fn sequencer_on(channel: u8, rows: u8) -> ModuleSettings {
+fn sequencer_of(rows: u8) -> ModuleSettings {
     ModuleSettings::StepSequencer(StepSequencerSettings {
         rows,
-        channel: Channel::from_number(channel).unwrap(),
         ..StepSequencerSettings::default()
     })
 }
 
 /// Devices `pads` (a grid), `knobs` (a gamepad), `bass-synth` and
-/// `lead-synth`, and a sequencer on channel 1 called `bass`, on the main
+/// `lead-synth`, and a sequencer called `bass`, on the main
 /// clock, playing the device `bass-synth`.
 fn core() -> Core {
     let mut core = Core::new(120.0);
@@ -76,7 +75,7 @@ fn core() -> Core {
     ] {
         core.add_device(device(name), kind).unwrap();
     }
-    core.add_module(module("bass"), sequencer_on(1, 8)).unwrap();
+    core.add_module(module("bass"), sequencer_of(8)).unwrap();
     core.connect(Connection::new(
         Point::module(module("bass"), "notes"),
         Point::Midi(device("bass-synth")),
@@ -128,7 +127,7 @@ fn lights(out: &[Output]) -> Vec<(DeviceId, Control, Light)> {
 #[test]
 fn one_control_feeds_two_modules() {
     let mut core = core();
-    core.add_module(module("lead"), sequencer_on(2, 8)).unwrap();
+    core.add_module(module("lead"), sequencer_of(8)).unwrap();
     core.connect(Connection::new(
         Point::module(module("lead"), "notes"),
         Point::Midi(device("lead-synth")),
@@ -153,7 +152,7 @@ fn one_control_feeds_two_modules() {
             ),
             (
                 device("lead-synth"),
-                MidiMessage::pitch_bend(Channel::from_number(2).unwrap(), 1.0)
+                MidiMessage::pitch_bend(Channel::ONE, 1.0)
             ),
         ]
     );
@@ -374,10 +373,10 @@ fn only_one_connection_lights_a_control() {
 }
 
 #[test]
-fn two_sequencers_share_a_grid_and_play_on_their_own_channels() {
+fn two_sequencers_share_a_grid_and_play_their_own_synths() {
     let mut core = core();
     let lead = module("lead");
-    core.add_module(lead, sequencer_on(2, 4)).unwrap();
+    core.add_module(lead, sequencer_of(4)).unwrap();
     core.connect(on_the_clock(lead)).unwrap();
     core.connect(Connection::new(
         Point::module(lead, "notes"),
@@ -427,7 +426,7 @@ fn two_sequencers_share_a_grid_and_play_on_their_own_channels() {
         players,
         vec![
             (module("bass"), MAIN_CLOCK, 1, vec![device("bass-synth")]),
-            (lead, MAIN_CLOCK, 2, vec![device("lead-synth")]),
+            (lead, MAIN_CLOCK, 1, vec![device("lead-synth")]),
         ]
     );
     assert_eq!(patch.step_players[1].pattern[2].map(|n| n.pitch), Some(38));
@@ -631,15 +630,15 @@ fn connections_that_cannot_work_are_refused() {
 fn modules_are_checked_when_added_and_removed() {
     let mut core = core();
     assert_eq!(
-        core.add_module(module("bass"), sequencer_on(3, 8)),
+        core.add_module(module("bass"), sequencer_of(8)),
         Err(PatchError::DuplicateModule(module("bass")))
     );
     assert_eq!(
-        core.add_module(MAIN_CLOCK, sequencer_on(3, 8)),
+        core.add_module(MAIN_CLOCK, sequencer_of(8)),
         Err(PatchError::DuplicateModule(MAIN_CLOCK))
     );
     assert!(matches!(
-        core.add_module(module("long"), sequencer_on(1, 0)),
+        core.add_module(module("long"), sequencer_of(0)),
         Err(PatchError::InvalidSettings { .. })
     ));
     assert_eq!(core.remove_module(MAIN_CLOCK), Err(PatchError::MainClock));
@@ -712,7 +711,7 @@ fn modules_added_while_playing_show_up_at_once() {
     core.start();
     core.take_engine_patch();
     let lead = module("lead");
-    core.add_module(lead, sequencer_on(2, 8)).unwrap();
+    core.add_module(lead, sequencer_of(8)).unwrap();
     core.connect(on_the_clock(lead)).unwrap();
     let out = core
         .connect(Connection::new(
@@ -761,4 +760,75 @@ fn commands_reach_a_module_without_any_device() {
     };
     assert!(core.handle_command(nothing("notes")).is_empty());
     assert!(core.handle_command(nothing("volume")).is_empty());
+}
+
+#[test]
+fn a_renamed_module_or_device_keeps_its_connections() {
+    let mut core = core();
+    core.rename_module(module("bass"), module("low")).unwrap();
+    core.rename_device(device("bass-synth"), device("mono"))
+        .unwrap();
+    assert_eq!(
+        core.connections(),
+        [
+            Connection::new(
+                Point::module(module("low"), "notes"),
+                Point::Midi(device("mono")),
+            ),
+            on_the_clock(module("low")),
+        ]
+    );
+    assert!(core.module_state(module("bass")).is_none());
+    assert_eq!(
+        core.rename_module(module("low"), module("lead-synth")),
+        Err(PatchError::NameTaken(
+            trama_protocol::Name::new("lead-synth").unwrap()
+        )),
+        "a name is the patch's once"
+    );
+    assert_eq!(
+        core.rename_module(MAIN_CLOCK, module("tempo")),
+        Err(PatchError::MainClock)
+    );
+}
+
+#[test]
+fn new_settings_keep_the_connections_the_module_still_takes() {
+    let mut core = core();
+    core.connect(Connection::new(
+        grid(4, 8, 0),
+        Point::module(module("bass"), "grid"),
+    ))
+    .unwrap();
+    let before = core.connections().to_vec();
+    let fewer_rows = trama_core::ModuleState::from(sequencer_of(4));
+    core.change_module(module("bass"), fewer_rows).unwrap();
+    assert_eq!(
+        core.connections().len(),
+        before.len(),
+        "a grid input of another size still takes the zone"
+    );
+    for connection in &before {
+        assert!(core.connections().contains(connection), "{connection:?}");
+    }
+    let Some(trama_core::ModuleState::StepSequencer(state)) = core.module_state(module("bass"))
+    else {
+        panic!("still a sequencer");
+    };
+    assert_eq!(state.settings.rows, 4);
+
+    let broken = StepSequencerSettings {
+        steps: 0,
+        ..StepSequencerSettings::default()
+    };
+    let refused = core.change_module(
+        module("bass"),
+        trama_core::ModuleState::from(ModuleSettings::StepSequencer(broken)),
+    );
+    assert!(matches!(refused, Err(PatchError::InvalidSettings { .. })));
+    assert_eq!(
+        core.connections().len(),
+        before.len(),
+        "a refused change leaves the module and its connections as they were"
+    );
 }

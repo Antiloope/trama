@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The step sequencer: a pattern of steps, each a scale degree or a rest,
-//! played on a MIDI channel in time with a clock.
+//! played in time with a clock. Its notes leave on channel 1; a synth
+//! device puts them on the channel it listens on.
 //!
 //! Inputs:
 //!
@@ -48,11 +49,10 @@ pub struct StepSequencerSettings {
     /// notes, 12 for eighth-note triplets. It must divide 96, the MIDI clock
     /// pulses in a whole note.
     pub rate: u32,
-    pub channel: Channel,
 }
 
 impl Default for StepSequencerSettings {
-    /// Eight sixteenth-note steps of C2 minor, on channel 1.
+    /// Eight sixteenth-note steps of C2 minor.
     fn default() -> StepSequencerSettings {
         StepSequencerSettings {
             steps: 8,
@@ -60,7 +60,6 @@ impl Default for StepSequencerSettings {
             root: 36,
             scale: Scale::Minor,
             rate: 16,
-            channel: Channel::ONE,
         }
     }
 }
@@ -222,7 +221,7 @@ impl StepSequencer {
     }
 
     fn bend(&mut self, amount: f32, out: &mut Effects) {
-        let message = MidiMessage::pitch_bend(self.settings.channel, amount);
+        let message = MidiMessage::pitch_bend(Channel::ONE, amount);
         if let MidiMessage::PitchBend { value, .. } = message {
             if value != self.pitch_bend {
                 self.pitch_bend = value;
@@ -241,7 +240,7 @@ impl StepSequencer {
 
     fn control_change(&self, controller: u8, value: u8) -> MidiMessage {
         MidiMessage::ControlChange {
-            channel: self.settings.channel,
+            channel: Channel::ONE,
             controller,
             value,
         }
@@ -341,7 +340,7 @@ impl Module for StepSequencer {
     fn engine_half(&self) -> EngineHalf {
         let pulses_per_step = PULSES_PER_WHOLE_NOTE / self.settings.rate;
         EngineHalf::StepPlayer {
-            channel: self.settings.channel,
+            channel: Channel::ONE,
             pulses_per_step,
             gate_pulses: (pulses_per_step / 2).max(1),
             pattern: (0..self.pattern.len()).map(|s| self.note_at(s)).collect(),
@@ -364,13 +363,17 @@ impl Module for StepSequencer {
 
     fn start(&mut self, out: &mut Effects) {
         self.pitch_bend = PITCH_BEND_CENTER;
-        out.midi("notes", MidiMessage::pitch_bend(self.settings.channel, 0.0));
+        out.midi("notes", MidiMessage::pitch_bend(Channel::ONE, 0.0));
+    }
+
+    fn renamed(&mut self, id: ModuleId) {
+        self.id = id;
     }
 
     fn shutdown(&mut self, out: &mut Effects) {
         self.pitch_bend = PITCH_BEND_CENTER;
         self.modulation = 0;
-        out.midi("notes", MidiMessage::pitch_bend(self.settings.channel, 0.0));
+        out.midi("notes", MidiMessage::pitch_bend(Channel::ONE, 0.0));
         out.midi("notes", self.control_change(CC_MODULATION, 0));
         out.midi("notes", self.control_change(CC_ALL_NOTES_OFF, 0));
     }

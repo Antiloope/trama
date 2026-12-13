@@ -36,7 +36,6 @@ modules:
     root: 36
     scale: minor
     rate: 16
-    channel: 1
     octave: 0
     pattern:
     - degree: 1

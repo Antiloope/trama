@@ -27,11 +27,12 @@ export const S = {
 
 export const V = {
   live: false,
-  view: 'modules', // the panel's list: modules, takes, sounds or projects
+  view: 'modules', // the panel's list: modules, gear, takes, sounds or projects
   zoom: 1, // the canvas's scale
   selected: null, // { type: module | device | cable | input | output | point, … }
   zone: null, // pads being marked on a grid
   learning: null, // { to, shape, abort, message }
+  finding: null, // { device, channel }: the MIDI channel a synth listens on, one channel at a time
   unfolded: new Set(), // folded groups opened: "module:group"
   picked: { sends: [], receives: [] }, // points picked with Shift, in order
   typed: new Map(), // device -> points typed for a MIDI controller

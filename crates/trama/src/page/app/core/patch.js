@@ -37,6 +37,114 @@ export function deviceList() {
   return list;
 }
 
+// The gear plugged in that the project does not use, a piece of gear at a
+// time, in the order the server lists it: { name, model, parts }, each
+// part { other, index } with its place in S.others. The system's
+// plumbing only with `showAll`, and gear that is nothing but plumbing
+// last, as the server lists it.
+export function gearGroups(showAll) {
+  const groups = [];
+  S.others.forEach((other, index) => {
+    if (other.system && !showAll) return;
+    const last = groups[groups.length - 1];
+    if (last && last.name === other.group) last.parts.push({ other, index });
+    else groups.push({ name: other.group, parts: [{ other, index }] });
+  });
+  for (const group of groups) group.model = group.parts.map((p) => p.other.model).find(Boolean) || null;
+  return groups;
+}
+
+// The device of the project, if any, that uses `other` already.
+export const usedAs = (other) => [...S.devices.values()].find((d) => d.kind === other.kind && d.connected === other.name) || null;
+
+// What a part of a piece of gear is to Trama, in a word that ends its
+// name: a MIDI controller's port is where MIDI comes in, a synth's where
+// it goes out. A gamepad is named by its gear alone.
+export const GEAR_ROLES = {
+  grid: 'pads',
+  gamepad: '',
+  'midi-controller': 'midi-in',
+  'midi-synth': 'midi-out',
+  'audio-output': 'audio-out',
+  'audio-input': 'audio-in',
+};
+
+// The same, for a person to read.
+const ROLE_LABELS = {
+  grid: 'pads',
+  gamepad: 'controls',
+  'midi-controller': 'MIDI in',
+  'midi-synth': 'MIDI out',
+  'audio-output': 'audio out',
+  'audio-input': 'audio in',
+};
+
+// What `other`, a part of a piece of gear, is to Trama: MIDI in, audio
+// out… with the name the system gives the part when the gear has more
+// than one of that kind, such as audio in · Input 2.
+export function partLabel(other) {
+  const role = ROLE_LABELS[other.kind] || other.kind;
+  const alike = S.others.filter((o) => o.group === other.group && o.kind === other.kind).length;
+  return alike > 1 && other.part ? `${role} · ${other.part}` : role;
+}
+
+const isSoundCardKind = (kind) => kind === 'audio-output' || kind === 'audio-input';
+const NAME_LENGTH = 32;
+
+// `text` as the words of a name: lowercase letters and digits joined by
+// dashes, starting with a letter, cut at a word so `room` letters are left.
+function slug(text, room) {
+  const words = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.length && /^[0-9]/.test(words[0])) words.unshift('device');
+  let name = '';
+  for (const word of words) {
+    const longer = name ? `${name}-${word}` : word;
+    if (longer.length > room) break;
+    name = longer;
+  }
+  return name || 'device';
+}
+
+// The name a part of the gear `group` gets when it is added: the sound
+// card's sides have theirs; anything else is the gear's name and its role,
+// such as my-synth-midi-in, made free among the project's names and
+// `taken`.
+export function gearName(other, taken = new Set()) {
+  if (isSoundCardKind(other.kind)) return GEAR_ROLES[other.kind];
+  const role = GEAR_ROLES[other.kind] ?? '';
+  const words = slug(other.group || other.name, NAME_LENGTH - (role ? role.length + 1 : 0) - 3);
+  const base = role ? `${words}-${role}` : words;
+  const busy = (name) => taken.has(name) || freeName(name) !== name;
+  let name = base;
+  for (let i = 2; busy(name); i++) name = `${base}-${i}`;
+  return name;
+}
+
+// The parts of `gear` (one of gearGroups()) that placing it adds, each
+// { other, name }: the part a model's adapter talks to, when there is
+// one, as the gear's other ports are for other programs; otherwise every
+// MIDI port and gamepad, and the first output and input of a sound card
+// whose names the project does not use yet. Parts the project uses
+// already are left out.
+export function gearPlan(gear) {
+  const sides = new Set();
+  const keeps = (other) => {
+    if (gear.model) return Boolean(other.model);
+    if (!isSoundCardKind(other.kind)) return true;
+    const side = GEAR_ROLES[other.kind];
+    if (sides.has(side) || S.devices.has(side)) return false;
+    sides.add(side);
+    return true;
+  };
+  const taken = new Set();
+  return gear.parts.map((p) => p.other).filter((other) => !usedAs(other) && keeps(other)).map((other) => {
+    const name = gearName(other, taken);
+    taken.add(name);
+    return { other, name };
+  });
+}
+
 export const deviceInfo = (name) => deviceList().find((d) => d.name === name);
 export const isLive = (device) => device.kind === 'audio-output' || Boolean(device.connected);
 
