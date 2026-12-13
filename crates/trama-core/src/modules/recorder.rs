@@ -202,6 +202,10 @@ impl Module for Recorder {
         out.push(self.notification());
     }
 
+    fn renamed(&mut self, id: ModuleId) {
+        self.id = id;
+    }
+
     fn shutdown(&mut self, out: &mut Effects) {
         if self.going_to() != TakeState::Stopped {
             self.ask(TakeAction::Stop, out);

@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The panel's list, which its view keys choose: the kinds of module and
-// the gear (Modules), the takes its recorders wrote (Takes), the
-// project's samples (Sounds), or the projects of this computer
-// (Projects). Dragging a row of Modules onto the canvas places it where it
-// is dropped; a click places it near the top of the view, or shows a box
-// that is placed already. Resting the pointer on a row shows what it
-// stands for at a glance. A click on a project opens it.
+// The panel's list, which its view keys choose: the kinds of module
+// (Modules), the project's devices and the gear plugged in (Gear), the
+// takes its recorders wrote (Takes), the project's samples (Sounds), or
+// the projects of this computer (Projects). Dragging a row of Modules or
+// Gear onto the canvas places it where it is dropped; a click places it
+// near the top of the view, or shows a box that is placed already.
+// Resting the pointer on a row shows what it stands for at a glance, so
+// those rows carry no tooltip that would cover it. A click on a project
+// opens it.
 
 import * as patch from '../actions/patch.js';
 import { S, V, afterDraw, changed } from '../core/store.js';
-import { deviceList, gearColours, isLive } from '../core/patch.js';
+import { deviceList, gearColours, gearGroups, isLive } from '../core/patch.js';
 import { $, fill, flag, html } from '../lib/html.js';
 import { follow } from '../lib/pointer.js';
 import { middleOfView, onCanvas, overCanvas, reveal } from './canvas.js';
-import { addDevice, addModule } from './dialogs/add.js';
+import { addGear, addModule } from './add.js';
 import { glanceAt, hideGlance } from './glance.js';
 import { attempt } from './messages.js';
 import { open, openFolder } from './project.js';
@@ -23,7 +25,7 @@ const list = $('#list');
 
 const jacksOf = (device) => gearColours(device.kind, device.offers);
 
-const VIEWS = { modules, takes, sounds, projects };
+const VIEWS = { modules, gear, takes, sounds, projects };
 
 export function drawList() {
   fill(list, (VIEWS[V.view] || modules)());
@@ -31,34 +33,25 @@ export function drawList() {
 
 function modules() {
   const count = (kind) => [...S.modules.values()].filter((m) => m.kind === kind).length;
-  const plumbing = S.others.filter((o) => o.system).length;
   return html`
     <t-section>Modules</t-section>
-    ${S.kinds.map((k) => html`<t-row role="button" data-kind="${k.kind}" count="${count(k.kind) || ''}" title="Drag onto the canvas to add a ${k.kind}">${k.kind}</t-row>`)}
-    <t-section>Gear${plumbing ? html`<t-button slot="end" look="drawn" toggle data-show-all ${flag('on', V.showAll)}>${V.showAll ? 'Hide system' : `Show all · ${plumbing}`}</t-button>` : ''}</t-section>
-    ${deviceList().map((d) => html`<t-row role="button" data-device="${d.name}" jacks="${jacksOf(d)}" state="${isLive(d) ? 'placed' : 'missing'}" title="${d.looks_for}">${d.name}</t-row>`)}
-    ${othersByGear()}`;
+    ${S.kinds.map((k) => html`<t-row role="button" data-kind="${k.kind}" count="${count(k.kind) || ''}">${k.kind}</t-row>`)}`;
 }
 
-// The devices plugged in that the project does not use, with the ports
-// of one piece of gear together. A device on its own is one row; one with
-// several ports keeps its name above them, so a following device is never
-// read as one of its ports.
-function othersByGear() {
-  const groups = [];
-  S.others.forEach((other, i) => {
-    if (other.system && !V.showAll) return;
-    const last = groups[groups.length - 1];
-    if (last && last.name === other.group) last.items.push([other, i]);
-    else groups.push({ name: other.group, items: [[other, i]] });
-  });
-  const row = ([other, i], label) => html`<t-row role="button" data-other="${i}" jacks="${jacksOf(other)}" state="new" title="${other.group || other.name}: drag onto the canvas to add it">${label}</t-row>`;
-  return groups.map((group) => {
-    const [only] = group.items;
-    return group.items.length === 1 && !only[0].part
-      ? row(only, only[0].name)
-      : html`<div class="gear" role="group" aria-label="${group.name}"><span class="gear-name">${group.name}</span>${group.items.map((item) => row(item, item[0].part || item[0].name))}</div>`;
-  });
+// The project's devices, then the gear plugged in that it does not use,
+// one row for each piece of gear, whatever ports and sound card devices
+// it has: placing it asks which of them to add.
+function gear() {
+  const plumbing = S.others.filter((o) => o.system).length;
+  const groups = gearGroups(V.showAll);
+  const colours = (group) => [...new Set(group.parts.flatMap((p) => jacksOf(p.other).split(' ')))].join(' ');
+  return html`
+    <t-section>In the project</t-section>
+    ${deviceList().map((d) => html`<t-row role="button" data-device="${d.name}" jacks="${jacksOf(d)}" state="${isLive(d) ? 'placed' : 'missing'}">${d.name}</t-row>`)}
+    <t-section>Plugged in${plumbing ? html`<t-button slot="end" look="drawn" toggle data-show-all ${flag('on', V.showAll)}>${V.showAll ? 'Hide system' : `Show all · ${plumbing}`}</t-button>` : ''}</t-section>
+    ${groups.length
+    ? groups.map((g, i) => html`<t-row role="button" data-gear="${i}" jacks="${colours(g)}" state="new">${g.name}</t-row>`)
+    : html`<t-empty shape="row">Nothing else plugged in</t-empty>`}`;
 }
 
 function sounds() {
@@ -121,7 +114,7 @@ function projects() {
 // What a row stands for.
 function itemOf(row) {
   if (row.dataset.kind) return { kind: S.kinds.find((k) => k.kind === row.dataset.kind) };
-  if (row.dataset.other) return { other: S.others[Number(row.dataset.other)] };
+  if (row.dataset.gear) return { gear: gearGroups(V.showAll)[Number(row.dataset.gear)] };
   if (row.dataset.device) return { device: row.dataset.device };
   if (row.dataset.project) return { project: row.dataset.project };
   return null;
@@ -129,7 +122,7 @@ function itemOf(row) {
 
 function placeAt(item, at) {
   if (item.kind) addModule(item.kind, at);
-  else if (item.other) addDevice(item.other, at);
+  else if (item.gear) addGear(item.gear, at);
   else if (item.device) {
     attempt(() => patch.place(item.device, at));
     changed('patch');

@@ -4,9 +4,10 @@
 // a module, a device, a cable, an input or an output, or a control of a
 // device, with what can be done to it. A module and a device show their
 // jacks, each with where it goes, and a module its settings, each with a
-// ladder. A problem turns the sheet red, says what is wrong, and offers
-// its fix as the primary action. Learning a control shows here too, and
-// in a live message, until a control moves or it is cancelled.
+// ladder and what changes it, and a synth the MIDI channel it listens on. A problem turns
+// the sheet red, says what is wrong, and offers its fix as the primary action. Learning a
+// control shows here too, and in a live message, until a control moves or it is
+// cancelled; so does finding a synth's channel, one channel at a time, until one sounds.
 
 import * as patch from '../actions/patch.js';
 import { S, V, changed } from '../core/store.js';
@@ -21,9 +22,11 @@ import {
   cancelLearning, connectClock, disconnect, duplicate, learn, lightBackTo, removeBox, transform,
 } from './edit.js';
 import { presetMenu, replaceMenu } from './menus.js';
+import { attempt, say } from './messages.js';
 import { placeSheet } from './sheet.js';
 
 const MOST = 16;
+const CHANNELS = 16;
 // Where a jack goes, before "+2".
 const SHOWN_ENDS = 2;
 const SETTINGS_EVERY = 2000;
@@ -39,7 +42,7 @@ const settings = new Map();
 
 export function drawDetail(what = new Set()) {
   const s = V.selected;
-  const detail = V.learning ? learning() : s && detailOf(s);
+  const detail = V.learning ? learning() : V.finding ? finding() : s && detailOf(s);
   hint.hidden = Boolean(detail) || !$('#empty').hidden;
   if (!detail) {
     // What is selected is gone, or has not arrived yet.
@@ -53,7 +56,7 @@ export function drawDetail(what = new Set()) {
   sheet.toggleAttribute('problem', Boolean(detail.problem));
   sheet.classList.toggle('wide', Boolean(detail.wide));
   fill(sheet, html`${detail.body}${detail.actions || ''}`);
-  const key = V.learning ? `learning ${V.learning.to}` : JSON.stringify(s);
+  const key = V.learning ? `learning ${V.learning.to}` : V.finding ? `finding ${V.finding.device}` : JSON.stringify(s);
   if (key !== shown) {
     shown = key;
     placeSheet({ scroll: true });
@@ -131,17 +134,60 @@ function amount(value, info = {}) {
   return (value - min) / (max - min);
 }
 
+// The step of a number setting: whole numbers stay whole.
+function stepOf(value, info = {}) {
+  const whole = [value, info.default, info.min, info.max].every((n) => n == null || Number.isInteger(n));
+  if (whole) return 1;
+  return info.min != null && info.max != null && info.max - info.min <= 2 ? 0.01 : 0.1;
+}
+
+// What changes setting `name` of a module, now at `value`: a choice, a
+// number within its range, or text; a list as text with commas.
+function settingControl(name, value, info = {}) {
+  if (Array.isArray(value)) {
+    return html`<t-field data-configure="${name}" data-list value="${value.join(', ')}" label="${name}"></t-field>`;
+  }
+  if (info.choices && info.choices.length) {
+    return html`<t-select data-configure="${name}" value="${JSON.stringify(value)}" label="${name}">
+      ${info.choices.map((c) => html`<option value="${JSON.stringify(c)}">${String(c)}</option>`)}</t-select>`;
+  }
+  if (typeof value === 'number') {
+    return html`<t-number data-configure="${name}" data-number value="${Number(value.toPrecision(6))}" step="${stepOf(value, info)}"
+      ${info.min != null ? html`min="${info.min}"` : ''} ${info.max != null ? html`max="${info.max}"` : ''} unit="${info.unit || ''}" label="${name}"></t-number>`;
+  }
+  if (typeof value === 'string') return html`<t-field data-configure="${name}" value="${value}" label="${name}"></t-field>`;
+  return html`<span class="v">${shownValue(value, info)}</span>`;
+}
+
+// A module's settings, each with what changes it; the main clock's are
+// only shown, as its tempo is an input.
 function settingsColumn(name, kind) {
   const values = settings.get(name);
   if (!values) return html`<div><t-section>Settings</t-section><p class="hint">Reading…</p></div>`;
   const infos = ((S.kinds.find((k) => k.kind === kind) || {}).settings) || [];
   const names = infos.length ? infos.map((i) => i.name) : Object.keys(values).filter((n) => n !== 'kind');
+  const editable = name !== 'clock';
   const rows = names.filter((n) => n in values).map((n) => {
     const info = infos.find((i) => i.name === n);
     const along = amount(values[n], info);
-    return html`<span class="setting-name">${n}</span>${along == null ? html`<span></span>` : html`<t-ladder value="${along}"></t-ladder>`}<span class="v">${shownValue(values[n], info)}</span>`;
+    return html`<span class="setting-name">${n}</span>${along == null ? html`<span></span>` : html`<t-ladder value="${along}"></t-ladder>`}${editable ? settingControl(n, values[n], info) : html`<span class="v">${shownValue(values[n], info)}</span>`}`;
   });
   return html`<div><t-section>Settings</t-section>${rows.length ? html`<div class="values">${rows}</div>` : html`<p class="hint">None.</p>`}</div>`;
+}
+
+// Gives the module that is selected the setting `control` was changed to.
+async function configure(control) {
+  const s = V.selected;
+  if (!s || s.type !== 'module') return;
+  const setting = control.dataset.configure;
+  const text = String(control.value);
+  let value;
+  if ('list' in control.dataset) value = text.split(/[\s,]+/).filter(Boolean);
+  else if ('number' in control.dataset) value = Number(control.value);
+  else if (control.localName === 't-select') value = JSON.parse(text);
+  else value = text;
+  if ((await attempt(() => patch.configure(s.box, { [setting]: value }))) !== undefined) say(`${s.box}: ${setting} set`);
+  readSettings(s.box);
 }
 
 function moduleDetail(name) {
@@ -175,7 +221,9 @@ async function readSettings(name) {
     const values = await patch.settingsOf(name);
     const before = JSON.stringify(settings.get(name));
     settings.set(name, values);
-    if (JSON.stringify(values) !== before) changed('page');
+    // Drawing again would take a setting being changed from under the hand.
+    const changing = sheet.contains(document.activeElement);
+    if (JSON.stringify(values) !== before && !changing) changed('page');
   } catch {
     // A module removed meanwhile has no settings to show.
   }
@@ -212,12 +260,48 @@ function deviceDetail(name) {
       ${problems.map((p) => note(p, true))}
       ${live ? '' : html`<p class="hint">Trama connects it by itself once it is plugged in, and never picks another in its place.</p>`}
       ${facts([['looks for', device.looks_for], ['connected as', device.connected || 'nothing']])}
+      ${device.channel ? channelRow(device, live) : ''}
       <div class="columns">${jacksColumn(rows)}
         <div><t-section>Offers</t-section>${offers.length ? html`<ul class="plain">${offers.map((t) => html`<li>${t}</li>`)}</ul>` : html`<p class="hint">Nothing known.</p>`}</div>
       </div>
       ${system ? html`<p class="hint">The system's default.</p>` : ''}`,
     actions,
   };
+}
+
+// The MIDI channel a synth listens on, and a way to find it.
+const channelRow = (device, live) => html`<div class="channel-row">
+  <span class="setting-name">listens on channel</span>
+  <t-number data-channel value="${device.channel}" min="1" max="${CHANNELS}" step="1" label="MIDI channel"></t-number>
+  <t-button look="drawn" data-act="find-channel" ${live ? '' : 'disabled'}>Find channel…</t-button>
+</div>`;
+
+function finding() {
+  const F = V.finding;
+  return {
+    heading: `Finding ${F.device}'s channel`,
+    kind: `channel ${F.channel} of ${CHANNELS}`,
+    body: html`
+      <p>Trama plays middle C on ${F.device} on one MIDI channel at a time. Listen to it: the channel it sounds on is the one it listens on.</p>
+      <p class="found-channel">Channel <strong>${F.channel}</strong></p>`,
+    actions: html`${primary('I hear it', 'channel-found')}${button('Next channel', 'channel-next')}${button('Again', 'channel-again')}${danger('Cancel', 'channel-cancel')}`,
+  };
+}
+
+// Plays the note of the channel being tried.
+const probe = () => attempt(() => patch.probe(V.finding.device, V.finding.channel));
+
+function startFinding(device) {
+  V.finding = { device, channel: 1 };
+  changed('page');
+  probe();
+}
+
+async function found() {
+  const { device, channel } = V.finding;
+  V.finding = null;
+  changed('page');
+  if ((await attempt(() => patch.channel(device, channel))) !== undefined) say(`${device} listens on channel ${channel}`);
 }
 
 // ---------- a cable, a jack, a control ----------
@@ -346,6 +430,18 @@ function learning() {
 // ---------- what its buttons do ----------
 
 export function startDetail() {
+  sheet.addEventListener('change', (event) => {
+    const control = event.target.closest('[data-configure]');
+    if (control) configure(control);
+    const channel = event.target.closest('[data-channel]');
+    if (channel && V.selected && V.selected.type === 'device') {
+      const device = V.selected.box;
+      const number = Number(channel.value);
+      attempt(() => patch.channel(device, number)).then((done) => {
+        if (done !== undefined) say(`${device} listens on channel ${number}`);
+      });
+    }
+  });
   sheet.addEventListener('click', (event) => {
     const target = event.target.closest('[data-act]');
     if (target && !target.hasAttribute('disabled')) act(target.dataset.act, target);
@@ -378,6 +474,16 @@ function act(what, target) {
     case 'preset': return presetMenu(s.box, target);
     case 'replace': return replaceMenu(s.box, target);
     case 'clock': return connectClock(s.box);
+    case 'find-channel': return startFinding(s.box);
+    case 'channel-found': return found();
+    case 'channel-next':
+      V.finding.channel = (V.finding.channel % CHANNELS) + 1;
+      changed('page');
+      return probe();
+    case 'channel-again': return probe();
+    case 'channel-cancel':
+      V.finding = null;
+      return changed('page');
     case 'clock-input': return connectClock(ownerOf(s.point), s.point);
     case 'zone-connect':
       return drop({ side: 'sends', point: zoneText() }, { side: 'receives', point: $('[data-zone-to]', sheet).value });

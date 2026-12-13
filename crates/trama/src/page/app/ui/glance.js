@@ -4,13 +4,14 @@
 // what it does. It shows what a row of the panel's list stands for,
 // beside the row while the pointer rests on it, and what the finder has
 // highlighted, in its preview. A kind of module, a module of the patch,
-// a device of the project or one plugged in, or a preset, which shows
-// its settings too.
+// a device of the project, one plugged in or a piece of gear with its
+// parts, or a preset, which shows its settings too.
 
 import * as patch from '../actions/patch.js';
 import { S } from '../core/store.js';
 import {
-  deviceInfo, faceJacks, gearJacks, isLive, moduleJacks, stateOf, deviceJacks,
+  deviceInfo, faceJacks, gearJacks, gearPlan, isLive, moduleJacks, partLabel, stateOf, deviceJacks,
+  usedAs,
 } from '../core/patch.js';
 import { $, fill, flag, html } from '../lib/html.js';
 
@@ -48,13 +49,15 @@ const facts = (rows) => html`<dl class="facts">${rows.map(([name, value]) => htm
 
 // What `item` is at a glance: { heading, kind, body }, or null. An item
 // is { kind } (one of GET /api/kinds), { module } or { device } (a name),
-// { other } (a device plugged in) or { preset } (one of GET
-// /api/presets). `later` is called when something asked for arrives.
+// { other } (a device plugged in), { gear } (one of gearGroups()) or
+// { preset } (one of GET /api/presets). `later` is called when something
+// asked for arrives.
 export function glanceOf(item, later) {
   if (item.kind) return kindGlance(item.kind);
   if (item.module) return moduleGlance(item.module);
   if (item.device) return deviceGlance(item.device);
   if (item.other) return otherGlance(item.other);
+  if (item.gear) return gearGlance(item.gear);
   if (item.preset) return presetGlance(item.preset, later);
   return null;
 }
@@ -98,12 +101,27 @@ function deviceGlance(name) {
 }
 
 function otherGlance(other) {
-  const name = other.part || other.name;
+  const name = partLabel(other);
   return {
-    heading: name,
+    heading: other.group && other.group !== other.name ? `${other.group} · ${name}` : other.name,
     kind: `${other.kind} · plugged in`,
     body: html`${face({ name, kind: other.kind, device: true, jacks: gearJacks(other.kind) })}${line(GEAR[other.kind])}
       ${facts([['the system calls it', other.name], ...(other.group && other.group !== other.name ? [['part of', other.group]] : []), ...(other.model ? [['model', other.model]] : [])])}`,
+  };
+}
+
+// What placing a piece of gear adds, a box for each part, and the parts
+// it leaves out.
+function gearGlance(gear) {
+  if (gear.parts.length === 1) return otherGlance(gear.parts[0].other);
+  const plan = gearPlan(gear);
+  const left = gear.parts.map((p) => p.other).filter((o) => !usedAs(o) && !plan.some((p) => p.other === o));
+  return {
+    heading: gear.name,
+    kind: `${gear.model ? `${gear.model} · ` : ''}plugged in`,
+    body: html`<p class="about">${plan.length ? `Placing it adds ${plan.length === 1 ? 'a box' : `${plan.length} boxes`}:` : 'The project uses it already.'}</p>
+      ${plan.length ? facts(plan.map(({ other, name }) => [name, partLabel(other)])) : ''}
+      ${left.length ? html`<p class="hint">Also there, in the finder: ${left.map(partLabel).join(', ')}.</p>` : ''}`,
   };
 }
 

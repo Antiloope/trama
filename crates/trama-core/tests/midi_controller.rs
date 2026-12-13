@@ -12,7 +12,8 @@ use trama_core::{
     Transform, Zone,
 };
 use trama_protocol::{
-    Action, Channel, Control, DeviceId, EngineCommand, Input, MidiMessage, ModuleId, Notification,
+    Action, Channel, Color, Control, DeviceId, EngineCommand, Input, Light, MidiMessage, ModuleId,
+    Notification,
 };
 
 fn device(name: &str) -> DeviceId {
@@ -321,16 +322,92 @@ fn keys_meet_a_keyboard_a_row_or_a_column_and_nothing_else() {
 }
 
 #[test]
-fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
+fn a_keyboard_plays_a_zone_of_pads_a_fourth_up_each_row() {
     let mut core = core();
     let kb = module("kb");
-    core.add_module(
-        kb,
-        ModuleSettings::Keyboard(KeyboardSettings {
-            channel: channel(3),
-        }),
-    )
-    .unwrap();
+    core.add_module(kb, ModuleSettings::Keyboard(KeyboardSettings { root: 36 }))
+        .unwrap();
+    let zone = Point::Pads {
+        device: device("pads"),
+        zone: Zone {
+            row: 4,
+            column: 0,
+            rows: 4,
+            columns: 8,
+        },
+    };
+    connect(&mut core, zone, Point::module(kb, "pads"));
+    connect(&mut core, Point::module(kb, "pads"), zone);
+    connect(
+        &mut core,
+        Point::module(kb, "notes"),
+        Point::Midi(device("synth")),
+    );
+    let pad = |row, column, action| Input {
+        device: device("pads"),
+        control: Control::Pad { row, column },
+        action,
+    };
+    let lit = |out: &[Output]| -> Vec<(Control, Light)> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Notify(Notification::Light { control, light, .. }) => {
+                    Some((*control, *light))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The zone's bottom-left pad is its row 4; two rows up and three
+    // columns right is 36 + 2 × 5 + 3.
+    let out = core.handle_input(&pad(6, 3, Action::Press { velocity: 1.0 }));
+    assert_eq!(
+        midi(&out),
+        [(
+            device("synth"),
+            MidiMessage::NoteOn {
+                channel: Channel::ONE,
+                note: 49,
+                velocity: 127
+            }
+        )]
+    );
+    assert_eq!(
+        lit(&out),
+        [(
+            Control::Pad { row: 6, column: 3 },
+            Light::solid(Color::White)
+        )]
+    );
+    let out = core.handle_input(&pad(6, 3, Action::Release));
+    assert_eq!(
+        midi(&out),
+        [(
+            device("synth"),
+            MidiMessage::NoteOff {
+                channel: Channel::ONE,
+                note: 49,
+                velocity: 0
+            }
+        )]
+    );
+    assert_eq!(
+        lit(&out),
+        [(Control::Pad { row: 6, column: 3 }, Light::solid(Color::Dim))]
+    );
+    assert!(
+        midi(&core.handle_input(&pad(3, 0, Action::Press { velocity: 1.0 }))).is_empty(),
+        "a pad below the zone plays nothing"
+    );
+}
+
+#[test]
+fn a_keyboard_plays_its_keys_as_notes_on_channel_1() {
+    let mut core = core();
+    let kb = module("kb");
+    core.add_module(kb, ModuleSettings::Keyboard(KeyboardSettings::default()))
+        .unwrap();
     connect(&mut core, keys(0, 127), Point::module(kb, "keys"));
     connect(&mut core, on_keys(knob(64)), Point::module(kb, "sustain"));
     connect(&mut core, on_keys(BEND), Point::module(kb, "pitch_bend"));
@@ -340,12 +417,12 @@ fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
         Point::Midi(device("synth")),
     );
     let to_synth = |message| [(device("synth"), message)];
-    let ch3 = channel(3);
+    let ch1 = Channel::ONE;
 
     assert_eq!(
         midi(&core.handle_input(&input(key(60), Action::Press { velocity: 0.5 }))),
         to_synth(MidiMessage::NoteOn {
-            channel: ch3,
+            channel: ch1,
             note: 60,
             velocity: 64
         })
@@ -353,19 +430,19 @@ fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
     assert_eq!(
         midi(&core.handle_input(&press(knob(64)))),
         to_synth(MidiMessage::ControlChange {
-            channel: ch3,
+            channel: ch1,
             controller: 64,
             value: 127
         })
     );
     assert_eq!(
         midi(&core.handle_input(&turn(BEND, 1.0))),
-        to_synth(MidiMessage::pitch_bend(ch3, 1.0))
+        to_synth(MidiMessage::pitch_bend(ch1, 1.0))
     );
     assert_eq!(
         midi(&core.handle_input(&release(key(60)))),
         to_synth(MidiMessage::NoteOff {
-            channel: ch3,
+            channel: ch1,
             note: 60,
             velocity: 0
         })
@@ -384,7 +461,7 @@ fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
             (
                 device("synth"),
                 MidiMessage::NoteOff {
-                    channel: ch3,
+                    channel: ch1,
                     note: 64,
                     velocity: 0
                 }
@@ -392,12 +469,12 @@ fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
             (
                 device("synth"),
                 MidiMessage::ControlChange {
-                    channel: ch3,
+                    channel: ch1,
                     controller: 64,
                     value: 0
                 }
             ),
-            (device("synth"), MidiMessage::pitch_bend(ch3, 0.0)),
+            (device("synth"), MidiMessage::pitch_bend(ch1, 0.0)),
         ],
         "it leaves nothing hanging"
     );
@@ -406,17 +483,10 @@ fn a_keyboard_plays_its_keys_as_notes_on_its_channel() {
 #[test]
 fn a_keyboard_split_in_two_plays_each_key_as_its_own_note() {
     let mut core = core();
-    for (name, number, first, last, synth) in
-        [("low", 1, 0, 59, "synth"), ("high", 2, 60, 127, "lead")]
-    {
+    for (name, first, last, synth) in [("low", 0, 59, "synth"), ("high", 60, 127, "lead")] {
         let kb = module(name);
-        core.add_module(
-            kb,
-            ModuleSettings::Keyboard(KeyboardSettings {
-                channel: channel(number),
-            }),
-        )
-        .unwrap();
+        core.add_module(kb, ModuleSettings::Keyboard(KeyboardSettings::default()))
+            .unwrap();
         connect(&mut core, keys(first, last), Point::module(kb, "keys"));
         connect(
             &mut core,
@@ -440,7 +510,7 @@ fn a_keyboard_split_in_two_plays_each_key_as_its_own_note() {
         [(
             device("lead"),
             MidiMessage::NoteOn {
-                channel: channel(2),
+                channel: channel(1),
                 note: 72,
                 velocity: 127
             }

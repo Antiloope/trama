@@ -57,8 +57,8 @@ use trama_engine::{
 };
 use trama_io::audio::{AudioOutput, InputDevice, OutputDevice};
 use trama_protocol::{
-    Action, Cell, Command, Control, DeviceId, EngineCommand, EngineEvent, Input, ModuleId, NodeId,
-    Notification, SamplerMode, TakeAction,
+    Action, Cell, Channel, Command, Control, DeviceId, EngineCommand, EngineEvent, Input, ModuleId,
+    NodeId, Notification, SamplerMode, TakeAction,
 };
 
 use super::AudioOptions;
@@ -76,8 +76,9 @@ use crate::api::{
     SampleRequest, SaveRequest, SettingsReply, SettingsRequest, Skipped, SoundCard, SoundInput,
     Status, UnloadRequest, UsePresetRequest, UseRequest,
 };
+use crate::api::{ChannelRequest, ConfigureRequest, ProbeRequest, RenameRequest};
 use crate::project::file::{DEFAULT_BPM, Layout, ModuleEntry, ProjectFile, transform};
-use crate::project::gear::{AUDIO_IN, AUDIO_OUT, Gear, SystemDevice};
+use crate::project::gear::{AUDIO_IN, AUDIO_OUT, DeviceEntry, Gear, SynthEntry, SystemDevice};
 use crate::project::{self, ClipKey, Opened};
 use crate::samples::{self, SAMPLES, SampleInfo};
 use crate::settings::BLOCK_SIZES;
@@ -120,6 +121,10 @@ pub(super) enum ToProject {
     Devices(oneshot::Sender<api::Devices>),
     Use(UseRequest, Reply<()>),
     Replace(ReplaceRequest, Reply<()>),
+    Channel(ChannelRequest, Reply<()>),
+    Probe(ProbeRequest, Reply<()>),
+    Rename(RenameRequest, Reply<()>),
+    Configure(ConfigureRequest, Reply<()>),
     Settings(oneshot::Sender<SettingsReply>),
     ChangeSettings(SettingsRequest, Reply<()>),
     /// A module's entry as a preset keeps it.
@@ -504,6 +509,18 @@ impl OpenProject {
             }
             ToProject::Replace(request, reply) => {
                 let _ = reply.send(self.replace(&request));
+            }
+            ToProject::Channel(request, reply) => {
+                let _ = reply.send(self.channel(&request));
+            }
+            ToProject::Probe(request, reply) => {
+                let _ = reply.send(self.probe(&request));
+            }
+            ToProject::Rename(request, reply) => {
+                let _ = reply.send(self.rename(&request));
+            }
+            ToProject::Configure(request, reply) => {
+                let _ = reply.send(self.configure(&request));
             }
             ToProject::Settings(reply) => {
                 let _ = reply.send(self.settings());
@@ -1083,6 +1100,7 @@ impl OpenProject {
                     channels,
                     ..super::devices::offers(entry)
                 },
+                channel: None,
             });
         }
         infos
@@ -1690,6 +1708,91 @@ impl OpenProject {
         Ok(())
     }
 
+    /// Calls module or device `request.name` `request.to`, and sends every
+    /// client a new snapshot, as everything that names it changes.
+    fn rename(&mut self, request: &RenameRequest) -> Result<(), Refusal> {
+        let (from, to) = (request.name.as_str(), request.to.as_str());
+        if from == to {
+            return Ok(());
+        }
+        if [AUDIO_IN, AUDIO_OUT].contains(&from) {
+            return Err(bad(format!(
+                "{from} is the sound card's, and keeps its name: connections to it read {from}.1"
+            )));
+        }
+        if from == MAIN_CLOCK.to_string() {
+            return Err(bad(
+                "the main clock keeps its name: connections to it read clock.play",
+            ));
+        }
+        if let Some(entry) = self.gear.get(from).cloned() {
+            let from_id = DeviceId::new(from)
+                .ok_or_else(|| bad(format!("the project has no device called {from}")))?;
+            let to_id = DeviceId::new(to).ok_or_else(|| bad(name_rule(to)))?;
+            let mut gear = self.gear.clone();
+            gear.rename(from, to).map_err(bad)?;
+            self.core.rename_device(from_id, to_id).map_err(bad)?;
+            self.gear = gear;
+            self.devices.remove(from_id);
+            self.devices.set_device(to_id, entry);
+            let out = self.core.show_again(to_id);
+            self.dispatch(out);
+        } else {
+            let from_id = module_id(from).map_err(Refusal::Bad)?;
+            let to_id = ModuleId::new(to).ok_or_else(|| bad(name_rule(to)))?;
+            self.core.rename_module(from_id, to_id).map_err(bad)?;
+        }
+        if let Some(at) = self.layout.remove(from) {
+            self.layout.insert(to.into(), at);
+        }
+        log("renamed", format!("{from} is {to}"));
+        self.tell_watchers(Event::Snapshot(self.status()));
+        Ok(())
+    }
+
+    /// Gives module `request.module` the settings of the request over the
+    /// ones it has, and sends every client a new snapshot, as its inputs,
+    /// outputs and connections may change.
+    fn configure(&mut self, request: &ConfigureRequest) -> Result<(), Refusal> {
+        let id = module_id(&request.module).map_err(Refusal::Bad)?;
+        if id == MAIN_CLOCK {
+            return Err(bad(
+                "the main clock's one setting is its tempo, which its tempo input sets",
+            ));
+        }
+        let now = self
+            .core
+            .module_state(id)
+            .ok_or_else(|| bad(format!("there is no module called {id}")))?;
+        let serde_json::Value::Object(mut fields) =
+            serde_json::to_value(ModuleEntry::from(&now)).map_err(bad)?
+        else {
+            return Err(bad(format!("{id} has no settings")));
+        };
+        for (name, value) in &request.settings {
+            if name == "channel" && !fields.contains_key(name) {
+                return Err(bad(format!(
+                    "{id}'s notes reach a synth on the channel it listens on, which `trama \
+                     channel` sets for the synth"
+                )));
+            }
+            if name == "kind" || !fields.contains_key(name) {
+                return Err(bad(format!("{id} has no setting called {name}")));
+            }
+            fields.insert(name.clone(), value.clone());
+        }
+        let entry: ModuleEntry = serde_json::from_value(serde_json::Value::Object(fields))
+            .map_err(|e| bad(format!("{id}: {e}")))?;
+        let state = entry
+            .state()
+            .map_err(|reason| bad(format!("{id}: {reason}")))?;
+        let out = self.core.change_module(id, state).map_err(bad)?;
+        self.dispatch(out);
+        log("module", format!("{id} has new settings"));
+        self.tell_watchers(Event::Snapshot(self.status()));
+        Ok(())
+    }
+
     /// Uses, as device `request.name`, the one the system calls
     /// `request.with`, of the same kind. The connections stay as they are.
     fn replace(&mut self, request: &ReplaceRequest) -> Result<(), Refusal> {
@@ -1726,6 +1829,41 @@ impl OpenProject {
                 Ok(())
             }
         }
+    }
+
+    /// Makes synth `request.device` listen on `request.channel`. Its port
+    /// opens again, and what it played on the channel before is let go.
+    fn channel(&mut self, request: &ChannelRequest) -> Result<(), Refusal> {
+        let name = request.device.as_str();
+        let Some(DeviceEntry::MidiSynth(synth)) = self.gear.get(name).cloned() else {
+            return Err(bad(format!("the project has no midi-synth called {name}")));
+        };
+        let id = DeviceId::new(name)
+            .ok_or_else(|| bad(format!("the project has no device called {name}")))?;
+        let entry = DeviceEntry::MidiSynth(SynthEntry {
+            channel: request.channel,
+            ..synth
+        });
+        let mut gear = self.gear.clone();
+        gear.set(name, entry.clone()).map_err(bad)?;
+        self.gear = gear;
+        self.devices.set_device(id, entry);
+        log(
+            "device",
+            format!("{name} listens on channel {}", request.channel),
+        );
+        self.tell_device(id);
+        Ok(())
+    }
+
+    /// Plays a note on synth `request.device` on `request.channel`.
+    fn probe(&mut self, request: &ProbeRequest) -> Result<(), Refusal> {
+        let name = request.device.as_str();
+        let id = DeviceId::new(name)
+            .ok_or_else(|| bad(format!("the project has no device called {name}")))?;
+        let channel = Channel::from_number(request.channel)
+            .ok_or_else(|| bad("a MIDI channel is 1 to 16"))?;
+        self.devices.probe(id, channel).map_err(bad)
     }
 
     /// Opens what is open again with the sound card `gear` names and the
@@ -2735,6 +2873,14 @@ fn empty_scratch() -> String {
     ProjectFile::describe(&empty().core, true).to_yaml()
 }
 
+/// Why `name` cannot name a module or a device.
+fn name_rule(name: &str) -> String {
+    format!(
+        "\"{name}\" is not a name: up to 32 lowercase letters, digits, - and _, starting with a \
+         letter"
+    )
+}
+
 fn module_id(name: &str) -> Result<ModuleId, String> {
     ModuleId::new(name).ok_or_else(|| format!("\"{name}\" is not a module name"))
 }
@@ -2905,10 +3051,18 @@ mod tests {
     #[derive(Default)]
     struct FakeGear {
         ports: Vec<String>,
+        /// Ports plugged out and in again since the devices last asked.
+        replugged: Vec<String>,
         /// The grids open, with the port each is on and what it was lit.
         grids: Vec<(DeviceId, String, Receiver<Notification>)>,
         /// The controllers open, with the port each listens to.
         controllers: Vec<(DeviceId, String)>,
+        /// How many times a controller was opened.
+        controller_opens: usize,
+        /// The synths open, with the channel each listens on.
+        synths: Vec<(DeviceId, Channel)>,
+        /// The notes probes played, on which synth and channel.
+        probes: Vec<(DeviceId, Channel)>,
     }
 
     impl Fake {
@@ -2918,6 +3072,11 @@ mod tests {
 
         fn unplug(&self, port: &str) {
             self.0.borrow_mut().ports.retain(|p| p != port);
+        }
+
+        /// Plugs `port` out and in again between two looks at the ports.
+        fn replug(&self, port: &str) {
+            self.0.borrow_mut().replugged.push(port.into());
         }
 
         /// The lights the grid on `port` was sent, lit or not.
@@ -2943,6 +3102,15 @@ mod tests {
                 inputs: ports.clone(),
                 outputs: ports,
             })
+        }
+
+        fn ports_gone(&mut self, ports: &[String]) -> Vec<String> {
+            let replugged = std::mem::take(&mut self.0.borrow_mut().replugged);
+            ports
+                .iter()
+                .filter(|p| replugged.contains(p))
+                .cloned()
+                .collect()
         }
 
         fn audio_devices(&mut self) -> AudioDevices {
@@ -2977,6 +3145,7 @@ mod tests {
                 return Err("no such port".into());
             }
             gear.controllers.push((device, port.into()));
+            gear.controller_opens += 1;
             Ok(port.into())
         }
 
@@ -2987,13 +3156,25 @@ mod tests {
                 .retain(|(id, _)| *id != device);
         }
 
-        fn open_synth(&mut self, _: DeviceId, port: &SynthPort) -> Result<String, String> {
+        fn open_synth(
+            &mut self,
+            device: DeviceId,
+            port: &SynthPort,
+            channel: Channel,
+        ) -> Result<String, String> {
+            self.0.borrow_mut().synths.push((device, channel));
             match port {
                 SynthPort::Named(name) | SynthPort::Virtual(name) => Ok(name.clone()),
             }
         }
 
-        fn close_synth(&mut self, _: DeviceId) {}
+        fn close_synth(&mut self, device: DeviceId) {
+            self.0.borrow_mut().synths.retain(|(id, _)| *id != device);
+        }
+
+        fn probe_synth(&mut self, device: DeviceId, channel: Channel) {
+            self.0.borrow_mut().probes.push((device, channel));
+        }
 
         fn send_midi(&mut self, _: Notification) {}
 
@@ -3636,15 +3817,15 @@ mod tests {
         let synth = |port: &str| {
             DeviceEntry::MidiSynth(SynthEntry {
                 port: Some(port.into()),
-                virtual_port: None,
+                ..SynthEntry::default()
             })
         };
         use_device(
             &mut project,
             "soft",
             DeviceEntry::MidiSynth(SynthEntry {
-                port: None,
                 virtual_port: Some("trama synth".into()),
+                ..SynthEntry::default()
             }),
         );
         use_device(&mut project, "keys", controller("Synth Keys"));
@@ -3671,7 +3852,7 @@ mod tests {
         project
             .add(&AddRequest {
                 name: "kb".into(),
-                module: ModuleEntry::Keyboard(KeyboardEntry { channel: 2 }),
+                module: ModuleEntry::Keyboard(KeyboardEntry::default()),
             })
             .unwrap();
         for (from, to) in [("keys.keys:1", "kb.keys"), ("kb.notes", "mono.midi")] {
@@ -3715,6 +3896,72 @@ mod tests {
         project.tick();
         assert_eq!(connected(&project, "keys").as_deref(), Some("Synth Keys"));
         assert_eq!(fake.0.borrow().controllers.len(), 1);
+
+        // Plugged out and in between two looks, it is listened to again.
+        let opens = fake.0.borrow().controller_opens;
+        fake.replug("Synth Keys");
+        project.next_check = Instant::now();
+        project.tick();
+        assert_eq!(connected(&project, "keys").as_deref(), Some("Synth Keys"));
+        assert_eq!(fake.0.borrow().controller_opens, opens + 1);
+        assert_eq!(fake.0.borrow().controllers.len(), 1);
+    }
+
+    #[test]
+    fn a_synth_listens_on_its_channel_and_a_probe_finds_it() {
+        let data = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.plug("My Synth");
+        let mut project = scratch_with(data.path(), &fake);
+        use_device(
+            &mut project,
+            "mono",
+            DeviceEntry::MidiSynth(SynthEntry {
+                port: Some("My Synth".into()),
+                ..SynthEntry::default()
+            }),
+        );
+        let mono = device("mono");
+        assert_eq!(fake.0.borrow().synths, [(mono, Channel::ONE)]);
+
+        project
+            .probe(&ProbeRequest {
+                device: "mono".into(),
+                channel: 5,
+            })
+            .unwrap();
+        let fifth = Channel::from_number(5).unwrap();
+        assert_eq!(fake.0.borrow().probes, [(mono, fifth)]);
+
+        let second = Channel::from_number(2).unwrap();
+        project
+            .channel(&ChannelRequest {
+                device: "mono".into(),
+                channel: 2,
+            })
+            .unwrap();
+        assert_eq!(fake.0.borrow().synths, [(mono, second)]);
+        assert_eq!(project.devices.info(mono).unwrap().channel, Some(2));
+        assert_eq!(
+            project.gear.get("mono").and_then(DeviceEntry::channel),
+            Some(second)
+        );
+
+        for (device, channel) in [("mono", 17), ("nobody", 2)] {
+            let request = ChannelRequest {
+                device: device.into(),
+                channel,
+            };
+            assert!(project.channel(&request).is_err(), "{device} {channel}");
+        }
+        fake.unplug("My Synth");
+        project.next_check = Instant::now();
+        project.tick();
+        let missing = project.probe(&ProbeRequest {
+            device: "mono".into(),
+            channel: 1,
+        });
+        assert!(missing.is_err(), "a missing synth plays nothing");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use trama_protocol::{
 
 use std::collections::BTreeMap;
 
-use super::gear::Gear;
+use super::gear::{DeviceEntry, Gear, SynthEntry};
 
 /// The version of the file Trama writes. It reads every version up to it.
 pub const VERSION: u32 = 1;
@@ -113,8 +113,11 @@ pub struct SequencerEntry {
     pub root: u8,
     pub scale: String,
     pub rate: u32,
-    /// 1 to 16.
-    pub channel: u8,
+    /// The MIDI channel it played on, in a project from before a synth
+    /// device kept the channel it listens on. Opening the project gives it
+    /// to the synths the module plays; it is never written.
+    #[serde(default, skip_serializing)]
+    pub channel: Option<u8>,
     pub octave: i8,
     /// One entry per step, or none for an empty pattern.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -266,13 +269,21 @@ impl Default for RecorderEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeyboardEntry {
-    /// 1 to 16.
-    pub channel: u8,
+    /// The MIDI channel it played on, in a project from before a synth
+    /// device kept the channel it listens on. Opening the project gives it
+    /// to the synths the module plays; it is never written.
+    #[serde(default, skip_serializing)]
+    pub channel: Option<u8>,
+    /// The MIDI note of the bottom-left pad.
+    pub root: u8,
 }
 
 impl Default for KeyboardEntry {
     fn default() -> KeyboardEntry {
-        KeyboardEntry { channel: 1 }
+        KeyboardEntry {
+            channel: None,
+            root: KeyboardSettings::default().root,
+        }
     }
 }
 
@@ -651,7 +662,7 @@ impl From<&StepSequencerState> for SequencerEntry {
             root: settings.root,
             scale: settings.scale.name().into(),
             rate: settings.rate,
-            channel: settings.channel.number(),
+            channel: None,
             octave: state.octave,
             pattern: if empty {
                 Vec::new()
@@ -712,7 +723,8 @@ impl From<&ModuleState> for ModuleEntry {
             ModuleState::Mixer(state) => ModuleEntry::Mixer(state.into()),
             ModuleState::Looper(state) => ModuleEntry::Looper(state.into()),
             ModuleState::Keyboard(settings) => ModuleEntry::Keyboard(KeyboardEntry {
-                channel: settings.channel.number(),
+                channel: None,
+                root: settings.root,
             }),
             ModuleState::Synth(settings) => ModuleEntry::Synth(settings.into()),
             ModuleState::Sampler(state) => ModuleEntry::Sampler(state.into()),
@@ -753,15 +765,12 @@ impl ModuleEntry {
                     let names: Vec<_> = Scale::ALL.iter().map(|s| s.name()).collect();
                     format!("the scale is one of {}", names.join(", "))
                 })?;
-                let channel =
-                    Channel::from_number(entry.channel).ok_or("the MIDI channel is 1 to 16")?;
                 let settings = StepSequencerSettings {
                     steps: entry.steps,
                     rows: entry.rows,
                     root: entry.root,
                     scale,
                     rate: entry.rate,
-                    channel,
                 };
                 let pattern = if entry.pattern.is_empty() {
                     vec![None; usize::from(entry.steps)]
@@ -823,8 +832,9 @@ impl ModuleEntry {
                 ModuleState::Looper(LooperState { settings, clips })
             }
             ModuleEntry::Keyboard(entry) => ModuleState::Keyboard(KeyboardSettings {
-                channel: Channel::from_number(entry.channel)
-                    .ok_or("the MIDI channel is 1 to 16")?,
+                root: Some(entry.root)
+                    .filter(|root| *root <= 127)
+                    .ok_or("the root is not a MIDI note")?,
             }),
             ModuleEntry::Synth(entry) => ModuleState::Synth(entry.settings()?),
             ModuleEntry::Sampler(entry) => ModuleState::Sampler(entry.state()?),
@@ -935,6 +945,62 @@ impl ProjectFile {
             Some(_) => {}
         }
         serde_yaml_ng::from_str(text).map_err(|error| error.to_string())
+    }
+
+    /// Gives each synth of `gear` the channel the keyboards and sequencers
+    /// that play it played on, in a project from before a synth kept its
+    /// own. Says, in what it returns, where two of them played one synth
+    /// on two channels: the synth listens on the first.
+    pub fn give_channels_to_synths(&mut self, gear: &mut Gear) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let mut given: BTreeMap<String, (u8, String)> = BTreeMap::new();
+        for (name, entry) in &mut self.modules.0 {
+            let channel = match entry {
+                ModuleEntry::Keyboard(kb) => kb.channel.take(),
+                ModuleEntry::StepSequencer(seq) => seq.channel.take(),
+                _ => continue,
+            }
+            .unwrap_or(Channel::ONE.number());
+            if Channel::from_number(channel).is_none() {
+                warnings.push(format!(
+                    "module {name}: channel {channel} is not a MIDI channel, 1 to 16; it is left out"
+                ));
+                continue;
+            }
+            let notes = format!("{name}.notes");
+            for entry in &self.connections {
+                let Some((from, to)) = split_connection(entry.cable()) else {
+                    continue;
+                };
+                let Some(synth) = to.strip_suffix(".midi") else {
+                    continue;
+                };
+                if from != notes || gear.get(synth).and_then(DeviceEntry::channel).is_none() {
+                    continue;
+                }
+                match given.get(synth) {
+                    None => {
+                        given.insert(synth.into(), (channel, name.clone()));
+                    }
+                    Some((first, by)) if *first != channel => warnings.push(format!(
+                        "{by} played {synth} on channel {first} and {name} on channel {channel}: \
+                         {synth} listens on channel {first}"
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+        for (synth, (channel, _)) in given {
+            if let Some(DeviceEntry::MidiSynth(entry)) = gear.get(&synth).cloned() {
+                if entry.channel == Channel::ONE.number() && channel != entry.channel {
+                    let _ = gear.set(
+                        &synth,
+                        DeviceEntry::MidiSynth(SynthEntry { channel, ..entry }),
+                    );
+                }
+            }
+        }
+        warnings
     }
 
     /// The patch it describes, stopped, with the devices of `gear`.
@@ -1088,9 +1154,7 @@ mod tests {
         core.connect(right).unwrap();
         core.add_module(
             module("kb"),
-            ModuleSettings::Keyboard(KeyboardSettings {
-                channel: Channel::from_number(2).unwrap(),
-            }),
+            ModuleSettings::Keyboard(KeyboardSettings { root: 36 }),
         )
         .unwrap();
         core.add_module(
@@ -1150,9 +1214,8 @@ mod tests {
             "autosave: true",
             "  clock:\n    kind: clock\n    bpm: 96.0",
             "kind: step-sequencer",
-            "channel: 1",
             "- degree: 3\n      velocity: 64",
-            "  kb:\n    kind: keyboard\n    channel: 2",
+            "  kb:\n    kind: keyboard\n    root: 36",
             "  mix:\n    kind: recorder\n    channels: 1\n    capture: 60",
             "  click:\n    kind: metronome\n    accent: false",
             "- clock.clock -> click.clock",
@@ -1179,7 +1242,7 @@ mod tests {
         let Some((_, ModuleEntry::StepSequencer(seq))) = file.modules.0.first() else {
             panic!("a sequencer first");
         };
-        assert_eq!((seq.steps, seq.rows, seq.channel), (16, 8, 1));
+        assert_eq!((seq.steps, seq.rows, seq.channel), (16, 8, None));
         assert!(
             file.build(&Gear::default())
                 .err()
@@ -1199,7 +1262,7 @@ mod tests {
                     autosave: true\n\
                     modules:\n  \
                       clock:\n    kind: clock\n    bpm: 120.0\n  \
-                      kb:\n    kind: keyboard\n    channel: 3\n\
+                      kb:\n    kind: keyboard\n    root: 48\n\
                     connections:\n\
                     - keys.keys:1 -> kb.keys\n\
                     - keys.knob:1,64 -> kb.sustain\n\
@@ -1208,14 +1271,59 @@ mod tests {
                     - cable: keys.knob:1,74 -> clock.tempo\n  map: 0..1:60..180\n";
         let built = ProjectFile::from_yaml(yaml).unwrap().build(&gear).unwrap();
         assert_eq!(ProjectFile::describe(&built, true).to_yaml(), yaml);
-        let bad_channel = ProjectFile::from_yaml(
-            "version: 1\nmodules:\n  kb:\n    kind: keyboard\n    channel: 17\n",
+    }
+
+    #[test]
+    fn an_old_project_gives_its_modules_channels_to_the_synths_they_play() {
+        let mut gear = Gear::from_yaml(
+            "version: 1\ndevices:\n  \
+               mono:\n    kind: midi-synth\n    port: Mono\n  \
+               lead:\n    kind: midi-synth\n    port: Lead\n  \
+               drums:\n    kind: midi-synth\n    port: Drums\n",
         )
-        .unwrap()
-        .build(&Gear::default())
-        .err()
         .unwrap();
-        assert!(bad_channel.contains("1 to 16"), "{bad_channel}");
+        let mut file = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  \
+               kb:\n    kind: keyboard\n    channel: 3\n  \
+               seq:\n    kind: step-sequencer\n    channel: 5\n  \
+               beat:\n    kind: step-sequencer\n    channel: 1\n\
+             connections:\n\
+             - kb.notes -> mono.midi\n\
+             - seq.notes -> mono.midi\n\
+             - seq.notes -> lead.midi\n\
+             - beat.notes -> drums.midi\n",
+        )
+        .unwrap();
+        let warnings = file.give_channels_to_synths(&mut gear);
+        let channel = |name| {
+            gear.get(name)
+                .and_then(DeviceEntry::channel)
+                .map(Channel::number)
+        };
+        assert_eq!(channel("mono"), Some(3), "the first to play it");
+        assert_eq!(channel("lead"), Some(5));
+        assert_eq!(channel("drums"), Some(1));
+        assert_eq!(
+            warnings,
+            ["kb played mono on channel 3 and seq on channel 5: mono listens on channel 3"]
+        );
+        let again = file.give_channels_to_synths(&mut gear);
+        assert!(again.is_empty(), "the channels are given once: {again:?}");
+    }
+
+    #[test]
+    fn a_module_s_old_channel_is_read_but_never_written() {
+        let file = ProjectFile::from_yaml(
+            "version: 1\nmodules:\n  kb:\n    kind: keyboard\n    channel: 3\n",
+        )
+        .unwrap();
+        let Some((_, ModuleEntry::Keyboard(kb))) = file.modules.0.first() else {
+            panic!("a keyboard");
+        };
+        assert_eq!(kb.channel, Some(3));
+        let built = file.build(&Gear::default()).unwrap();
+        let yaml = ProjectFile::describe(&built, true).to_yaml();
+        assert!(!yaml.contains("channel"), "{yaml}");
     }
 
     #[test]

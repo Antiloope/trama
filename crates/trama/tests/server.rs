@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama::api::{
-    Action, AddRequest, CHANGES_PATH, Cell, Change, ChopRequest, ConnectRequest, ConnectionInfo,
-    ControlRequest, DeviceInfo, DisconnectRequest, Event, GridSize, ImportRequest, LEARN_PATH,
-    LoadRequest, ModuleInfo, Note, Offers, PadSample, Part, Place, Project, RemoveRequest,
-    ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest, SavePresetRequest, SaveRequest,
-    SettingsRequest, Status, UnloadRequest, UsePresetRequest, UseRequest,
+    Action, AddRequest, CHANGES_PATH, Cell, Change, ChannelRequest, ChopRequest, ConnectRequest,
+    ConnectionInfo, ControlRequest, DeviceInfo, DisconnectRequest, Event, GridSize, ImportRequest,
+    LEARN_PATH, LoadRequest, ModuleInfo, Note, Offers, PadSample, Part, Place, ProbeRequest,
+    Project, RemoveRequest, ReplaceRequest, ResampleRequest, STATUS_PATH, SampleRequest,
+    SavePresetRequest, SaveRequest, SettingsRequest, Status, UnloadRequest, UsePresetRequest,
+    UseRequest,
 };
 use trama::client::{Client, Unsaved};
 use trama::project::file::{GainEntry, MetronomeEntry, ModuleEntry, SamplerEntry, SequencerEntry};
@@ -838,6 +839,7 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
             lights: true,
             ..Offers::default()
         },
+        channel: None,
     };
     assert!(matches!(
         wait_for(&mut socket, |e| matches!(e, Event::Change(Change::Device(_)))).pop(),
@@ -851,7 +853,8 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
     assert!(refused.unwrap_err().to_string().contains("already"));
     let synth = DeviceEntry::MidiSynth(SynthEntry {
         port: Some("My Synth".into()),
-        virtual_port: None,
+        channel: 3,
+        ..SynthEntry::default()
     });
     client
         .use_device(&UseRequest {
@@ -862,6 +865,20 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
         .unwrap();
     let devices = client.devices().unwrap().devices;
     assert_eq!(devices.len(), 2);
+    assert_eq!(devices[1].channel, Some(3), "the channel it listens on");
+    client
+        .channel(&ChannelRequest {
+            device: "mono".into(),
+            channel: 4,
+        })
+        .unwrap();
+    let devices = client.devices().unwrap().devices;
+    assert_eq!(devices[1].channel, Some(4));
+    let missing = client.probe(&ProbeRequest {
+        device: "mono".into(),
+        channel: 1,
+    });
+    assert!(missing.unwrap_err().to_string().contains("not plugged in"));
     assert!(
         devices.iter().all(|d| d.connected.is_none()),
         "a server without hardware has every device missing"
@@ -910,8 +927,8 @@ fn devices_join_the_project_and_are_saved_in_its_gear() {
     let gear = std::fs::read_to_string(folder.join("gear.yaml")).unwrap();
     assert_eq!(
         gear,
-        "version: 1\ndevices:\n  pads:\n    kind: grid\n    model: launchpad-x\n  mono:\n    \
-         kind: midi-synth\n    port: My Synth\n"
+        "version: 2\ndevices:\n  pads:\n    kind: grid\n    model: launchpad-x\n  mono:\n    \
+         kind: midi-synth\n    port: My Synth\n    channel: 4\n"
     );
     client.unload(&UnloadRequest::default()).unwrap();
     client

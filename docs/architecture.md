@@ -225,14 +225,15 @@ Trama's modules:
 | gain           | `in` (audio), `level` (dB), `mute`                    | `out` (audio); light of `mute`  | a gain node |
 | mixer          | per channel: audio `in_1`, or `in_1_left` and `in_1_right`; `level_1` (dB), `pan_1`, `mute_1`; and `level` (dB), `mute` | `out_left`, `out_right` (audio); lights of `mute_1`… and `mute` | a mixer node |
 | looper         | `clips` (scenes × tracks), `scenes` (a column), `stop` (a row), `delete`, `clock`; audio `in_1`, `in_2`… per track and channel | audio `out_1`, `out_2`… per track and channel; lights of `clips`, `scenes`, `stop`, `delete` | a looper node |
-| keyboard       | `keys` (a keyboard), `pitch_bend`, `modulation`, `sustain` | `notes`                         | none        |
+| keyboard       | `keys` (a keyboard), `pads` (16 × 16), `pitch_bend`, `modulation`, `sustain` | `notes`; lights of `pads` | none        |
 | synth          | `notes`; one control input per setting: `osc1`, `osc2`, `detune`, `mix`, `pulse_width`, `noise`, `filter`, `cutoff`, `resonance`, `filter_env`, `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release`, `attack`, `decay`, `sustain`, `release`, `lfo_rate`, `lfo_filter`, `vibrato`, `level` | `out` (audio) | a synth node |
 | sampler        | `pads` (rows × columns), `notes`, `level` (dB)        | `out_left`, `out_right` (audio); lights of `pads` | a sampler node |
 | recorder       | `in`, or `in_left` and `in_right` (audio); `record`, `pause`, `keep` | `out`, or `out_left` and `out_right` (audio); lights of `record`, `pause`, `keep` | a recorder node |
 
-A sequencer has settings: steps (1 to 64), rows, root, scale, rate and MIDI
-channel. Any number of sequencers can play at once, each on its own
-channel and to its own devices.
+A sequencer has settings: steps (1 to 64), rows, root, scale and rate.
+Any number of sequencers can play at once, each to its own devices. A
+sequencer and a keyboard make their notes on channel 1; a synth device
+hears them on the channel it listens on (see "Devices").
 
 A metronome follows a clock, like a sequencer, and makes the clock heard
 and seen: it clicks on every beat of the clock connected to its `clock`
@@ -255,11 +256,15 @@ into two linear factors, one to each side of the main output, and the
 engine only multiplies. Its mutes light red while muted and dim otherwise.
 Stopping Trama mutes its main output.
 
-A keyboard plays the keys that reach it on its MIDI channel, its one
-setting, the moment they are pressed and released: nothing waits for the
-beat, so it has no engine half. `sustain`, held, sends the sustain pedal's
-control change. When it is removed or Trama stops, it releases every note
-it holds.
+A keyboard plays the keys that reach it the moment they are pressed and
+released: nothing waits for the beat, so it has no
+engine half. A zone of pads plays it too, through `pads`: its bottom-left
+pad plays the keyboard's `root` (C3, 48, unless set), each pad to the
+right a semitone higher and each row up a fourth higher, as the strings of
+a bass are tuned. Its `pads` light shows the pads that play in white, those
+of the root's pitch class in purple, and the rest dimly, so the zone shows
+where it is. `sustain`, held, sends the sustain pedal's control change.
+When it is removed or Trama stops, it releases every note it holds.
 
 A synth plays every note that reaches its `notes`, whatever its MIDI
 channel, with as many voices as its settings give it (1 to 16). Its other
@@ -1069,6 +1074,10 @@ The API, on 127.0.0.1 and ::1, port 8726 unless `--port` says otherwise:
 | `GET /api/devices`   | the project's devices, connected or missing, and the others there are, each with its `group` (the gear it belongs to), its `part` of it, and whether it is `system` plumbing; those of one group come together, system ones last |
 | `POST /api/use`      | add a `device` to the project, as `gear.yaml` describes one, called `name` |
 | `POST /api/replace`  | use, as device `name`, the one the system calls `with`, of the same kind |
+| `POST /api/channel`  | make synth `device` listen on MIDI `channel`, 1 to 16 |
+| `POST /api/probe`    | play middle C on synth `device` for a second on MIDI `channel`, whatever channel it listens on |
+| `POST /api/rename`   | call module or device `name` `to`, in its connections, its place on the canvas and `gear.yaml` too; the main clock and the sound card's sides keep their names. A module keeps its state and its engine half; a device is let go and connected again by its new name. Every client gets a new snapshot |
+| `POST /api/configure` | give `module` the `settings` named, over the ones it has and what was played into it; a synth, a gain and a keyboard take them while they play, any other kind is added again with them and keeps each connection its new inputs and outputs still take, and a module that the settings could not make stays as it was. Every client gets a new snapshot |
 | `GET /api/settings`  | the settings of this computer: the `block_size` now, and the `block_sizes` offered (64, 128, 256, 512, 1024 frames) |
 | `POST /api/settings` | set the `block_size`, one of those offered, and keep it; 400 for any other, 409 like `load` when it would lose changes, unless `discard` |
 | `POST /api/layout`   | where the box of the device or module `name` sits on the web page's canvas, `x` and `y` |
@@ -1141,15 +1150,25 @@ The store tells the views what changed once per turn of the browser,
 whatever came in: what modules show as they play redraws only the boxes
 and the clock, and anything else the whole page.
 
-- The side panel lists the kinds of module and the gear (`GET /api/kinds`,
-  `GET /api/devices`); a row dropped on the canvas, or clicked, adds what
-  it stands for where it lands. The devices plugged in that the project
-  does not use come with the ports and sound card devices of one piece
-  of gear together; the system's plumbing (Trama's own MIDI ports, the
-  MIDI loopback, the sound card's default and unnamed devices) is left out
-  until "Show all" asks for it. `trama-io` decides what belongs together
-  and what is plumbing, from the names alone: the client of an ALSA port,
-  the words that a card's outputs and inputs share. Resting the pointer on
+- The side panel's Modules view lists the kinds of module (`GET
+  /api/kinds`) and its Gear view the gear (`GET /api/devices`); a row
+  dropped on the canvas, or clicked, adds what it stands for where it
+  lands. Gear lists the project's devices, then the gear plugged in that
+  the project does not use, a row for each piece of gear whatever ports
+  and sound card devices it has. Placing one with several asks which to
+  add, each a device of the project with a box of its own: at first the
+  port its model's adapter talks to, when it has one, and otherwise its
+  MIDI ports and the first output and input of a sound card whose names
+  the project does not use yet. The system's plumbing is left out until
+  "Show all" asks for it: Trama's own MIDI ports, the MIDI loopback, the
+  sound card's default and unnamed devices, and on PipeWire what is on no
+  bus of the computer (a program's stream, a speaker on the network, a
+  device in software) and, of a card PipeWire also offers in parts, the
+  whole of its output and the parts of its input: the whole has exactly
+  the channels of two or more others at its address, and only the whole
+  of an input brings every channel into the project's one input. `trama-io` decides what belongs together and what is
+  plumbing: the client of an ALSA port, the words that a card's outputs
+  and inputs share, and what the audio system says of each device. Resting the pointer on
   a row shows it at a glance: a kind's face is drawn from the jacks
   `GET /api/kinds` gives it, so a module looks the same before and after
   it is placed.
@@ -1186,6 +1205,20 @@ and the clock, and anything else the whole page.
   module fold into a group, and the cables that reach a folded group are
   drawn together, with how many they are. A missing device and its cables
   stand out, and so does a `clock` input with no clock connected.
+- A row of the panel or a result of the finder placed on the canvas adds
+  what it stands for at once, with no question: a module with its kind's
+  defaults, or a preset's settings, and a name free in the project; a
+  piece of gear, the parts the panel's Gear view says, one box below the
+  other. A part of a piece of gear is named after the gear and what it
+  is to Trama, such as `my-synth-midi-in` for a port Trama reads MIDI
+  from and `my-synth-midi-out` for one it plays, `my-grid-pads` for a
+  grid, the sound card's sides `audio-out` and `audio-in`. Its settings
+  and name change afterwards: a double click on a box's name, or Rename
+  in its menu, puts a field over the name (`POST /api/rename`), and a
+  module's detail changes each setting (`POST /api/configure`). The
+  snapshot that follows either keeps a box that is still there selected.
+- A box moves when it is dragged from anywhere but its jacks, its pads
+  and the fields and buttons it holds.
 - Each box's place is saved in `trama.yaml` (`POST /api/layout`), so every
   page shows the same canvas, and moving a box changes the project. A box
   without a place goes in a column: devices that send, then modules by
@@ -1205,8 +1238,12 @@ and the clock, and anything else the whole page.
   the sheet. When it sits too high, the canvas scrolls it down if it can,
   and otherwise the sheet goes beside it, with the line going across. A
   module's detail shows its settings from `GET /api/modules/<module>`,
-  asked again every two seconds while it is shown, as controls move them
-  and no change says so. A problem with what is selected turns the sheet
+  each with what changes it, asked again every two seconds while it is
+  shown, as controls move them and no change says so, but not while one
+  is being changed there. A synth's detail sets the channel it listens on
+  (`POST /api/channel`), and finds it: one channel at a time, it plays the
+  synth a note (`POST /api/probe`) until the person says they hear it, and
+  that channel is set. A problem with what is selected turns the sheet
   red and offers its fix as the primary action.
 - A box's menu and a cable's open on right click; with the keyboard, the
   menu key opens a box's, and Enter on a jack lists the jacks a cable from
@@ -1227,8 +1264,8 @@ and the clock, and anything else the whole page.
   one `POST /api/connect` for each cable: many outputs to many inputs go
   in order, one output feeds every input, and many outputs dropped on one
   input go on from it, round the channels of the sound card or to the
-  next inputs of its kind in a module. The form to add a module comes from
-  `GET /api/kinds`, and folders to open and save projects from
+  next inputs of its kind in a module. What a module's settings take
+  comes from `GET /api/kinds`, and folders to open and save projects from
   `GET /api/folders`. The finder's Arrange lays every box out in columns
   again.
 - Warnings are in the status, not in the changes, so the page asks for the
@@ -1316,7 +1353,6 @@ modules:
     root: 36
     scale: minor
     rate: 16
-    channel: 1
     octave: 0
     pattern:
     - degree: 1
@@ -1378,16 +1414,24 @@ file is missing, or ends before its part, is left empty, with a warning.
 the project has saved it and from the engine otherwise, and puts it on a
 pad.
 
-**Devices.** `gear.yaml` starts with `version: 1` too, and lists the
+**Devices.** `gear.yaml` starts with `version: 2`, and lists the
 devices in the order they were added, by the names the connections call
 them: each with its kind and part of the name the system gives it, its
 MIDI port's or its own, ignoring case. A grid also names its model, which
 picks the adapter in `trama-io` that talks to it. A MIDI controller names
 no model, but always its port: any port would take in other programs',
-and Trama's own. A project without devices has no `gear.yaml`.
+and Trama's own. A synth names the MIDI `channel` it listens on, 1 to 16,
+and 1 when it names none, as every synth of a file of version 1 does. A
+project without devices has no `gear.yaml`.
+
+A keyboard or a sequencer of a `trama.yaml` written before synths kept
+their channel names a `channel` of its own. Opening the project gives it
+to the synths the module's `notes` play, unless one already listens on
+another; two modules that played one synth on two channels leave it on
+the first, with a warning. A module's `channel` is never written again.
 
 ```yaml
-version: 1
+version: 2
 devices:
   audio-out:
     kind: audio-output
@@ -1399,6 +1443,7 @@ devices:
   mono:
     kind: midi-synth
     port: My Synth
+    channel: 2
   soft:
     kind: midi-synth
     virtual: trama synth
@@ -1427,7 +1472,20 @@ The others are missing: each is a warning, in the log and the status, and
 their connections do nothing. Once a second the project looks at the MIDI
 ports again, and gamepads say when they come and go: a missing device that
 appears is connected and gets every light it shows, and a connected one
-that goes is missing. A device the project does not use is never connected,
+that goes is missing. A device plugged out and in again between two looks
+comes back on a port of the same name, and the connections to its old
+ports are gone: on Linux a thread of `trama-io` listens to the ALSA
+sequencer's announcements, which say when a client or a port ends, and a
+device whose port ended is connected again on the next look, without
+being missing in between. Elsewhere a device is seen to go only when its
+port leaves the list.
+
+The synth outputs send every channel message to a synth on the channel it
+listens on, whatever channel it was made on, and tell a synth that goes,
+or opens again on another channel, to let go of every note on its old
+one. `POST /api/probe` plays middle C on a synth for a second on any
+channel, which is how `trama probe` and the web page find the one it
+listens on. A device the project does not use is never connected,
 and `trama devices` lists it. Trama never puts a device in a missing one's
 place by itself: `trama replace` does, with one of the same kind, which
 keeps every connection, since connections name controls by kind.
@@ -1487,8 +1545,8 @@ lets save itself.
 
 `examples/sequencer`:
 
-- the module `sequencer`, 8 steps of C2 minor in sixteenth notes on MIDI
-  channel 1, with a row for each of the grid's bottom four rows, its
+- the module `sequencer`, 8 steps of C2 minor in sixteenth notes, with a
+  row for each of the grid's bottom four rows, its
   `clock` input connected to the main clock;
 - the module `looper`, on the main clock, connected the same way: 8 stereo
   tracks of 4 scenes,

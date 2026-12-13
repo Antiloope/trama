@@ -8,7 +8,8 @@
 //! A device is recognised by part of the name the system gives it, its
 //! MIDI port's or its own, ignoring case. A grid also names its model,
 //! which says which adapter talks to it; a MIDI controller of any model
-//! needs none.
+//! needs none. A synth also names the MIDI channel it listens on, and
+//! whatever plays it reaches it on that channel.
 
 use std::fmt;
 
@@ -17,10 +18,10 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use trama_core::DeviceKind;
 use trama_io::midi::grid::GridModel;
-use trama_protocol::DeviceId;
+use trama_protocol::{Channel, DeviceId};
 
 /// The version of the file Trama writes. It reads every version up to it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The sound card's output, the clock every project plays to.
 pub const AUDIO_OUT: &str = "audio-out";
@@ -57,7 +58,7 @@ pub struct GridEntry {
 
 /// A synth with a MIDI input: on a port the system has, or on one Trama
 /// creates for other programs to connect to. One of the two.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SynthEntry {
     /// Part of the name of its MIDI output port.
@@ -66,6 +67,28 @@ pub struct SynthEntry {
     /// The name of the port Trama creates.
     #[serde(default, rename = "virtual", skip_serializing_if = "Option::is_none")]
     pub virtual_port: Option<String>,
+    /// The MIDI channel it listens on, 1 to 16. Files of version 1 have
+    /// none: their synths listen on channel 1.
+    #[serde(default = "first_channel", skip_serializing_if = "is_first_channel")]
+    pub channel: u8,
+}
+
+impl Default for SynthEntry {
+    fn default() -> SynthEntry {
+        SynthEntry {
+            port: None,
+            virtual_port: None,
+            channel: first_channel(),
+        }
+    }
+}
+
+fn first_channel() -> u8 {
+    Channel::ONE.number()
+}
+
+fn is_first_channel(channel: &u8) -> bool {
+    *channel == first_channel()
 }
 
 /// A MIDI controller of any model, by the MIDI port it sends on. It names
@@ -136,6 +159,14 @@ impl DeviceEntry {
         }
     }
 
+    /// The MIDI channel a synth listens on; `None` for any other kind.
+    pub fn channel(&self) -> Option<Channel> {
+        match self {
+            DeviceEntry::MidiSynth(synth) => Channel::from_number(synth.channel),
+            _ => None,
+        }
+    }
+
     /// The same device, recognised by `found`, part of what the system
     /// calls the one to use in its place.
     pub fn found_as(&self, found: &str) -> DeviceEntry {
@@ -145,9 +176,10 @@ impl DeviceEntry {
                 model: grid.model.clone(),
                 port: name,
             }),
-            DeviceEntry::MidiSynth(_) => DeviceEntry::MidiSynth(SynthEntry {
+            DeviceEntry::MidiSynth(synth) => DeviceEntry::MidiSynth(SynthEntry {
                 port: name,
                 virtual_port: None,
+                channel: synth.channel,
             }),
             DeviceEntry::MidiController(_) => {
                 DeviceEntry::MidiController(ControllerEntry { port: found.into() })
@@ -197,6 +229,9 @@ impl DeviceEntry {
                 if synth.port.is_some() == synth.virtual_port.is_some() =>
             {
                 Err("a midi-synth has a port or a virtual port, one of the two".into())
+            }
+            DeviceEntry::MidiSynth(synth) if Channel::from_number(synth.channel).is_none() => {
+                Err("a midi-synth listens on a MIDI channel from 1 to 16".into())
             }
             DeviceEntry::MidiController(controller) if controller.port.is_empty() => {
                 Err("a midi-controller has a port: part of the name of its MIDI port".into())
@@ -335,6 +370,21 @@ impl Gear {
         Ok(())
     }
 
+    /// Calls device `from` by the name `to`, in the place it had.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if self.get(to).is_some() {
+            return Err(format!("the project has a device called {to} already"));
+        }
+        let (name, entry) = self
+            .0
+            .iter_mut()
+            .find(|(n, _)| n == from)
+            .ok_or_else(|| format!("the project has no device called {from}"))?;
+        entry.check(to)?;
+        *name = to.into();
+        Ok(())
+    }
+
     /// Whether there was a device called `name` to remove.
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.0.len();
@@ -385,7 +435,7 @@ mod tests {
     use super::*;
 
     const SKETCH: &str = "\
-version: 1
+version: 2
 devices:
   audio-out:
     kind: audio-output
@@ -399,6 +449,7 @@ devices:
   mono:
     kind: midi-synth
     port: My Synth
+    channel: 2
   soft:
     kind: midi-synth
     virtual: trama synth
@@ -445,7 +496,7 @@ devices:
     #[test]
     fn gear_that_cannot_be_used_says_why() {
         let read = |devices: &str| {
-            Gear::from_yaml(&format!("version: 1\ndevices:\n{devices}")).map(|_| ())
+            Gear::from_yaml(&format!("version: 2\ndevices:\n{devices}")).map(|_| ())
         };
         for (devices, reason) in [
             (
@@ -455,6 +506,10 @@ devices:
             (
                 "  mono:\n    kind: midi-synth\n",
                 "device mono: a midi-synth has a port or a virtual port",
+            ),
+            (
+                "  mono:\n    kind: midi-synth\n    port: My Synth\n    channel: 17\n",
+                "device mono: a midi-synth listens on a MIDI channel from 1 to 16",
             ),
             (
                 "  keys:\n    kind: midi-controller\n    port: \"\"\n",
@@ -479,8 +534,26 @@ devices:
             "a controller names its port"
         );
         assert!(read("  a:\n    kind: gamepad\n  a:\n    kind: gamepad\n").is_err());
-        let newer = Gear::from_yaml("version: 2\n").unwrap_err();
+        let newer = Gear::from_yaml("version: 3\n").unwrap_err();
         assert!(newer.contains("newer Trama"), "{newer}");
+    }
+
+    #[test]
+    fn a_synth_of_a_first_version_file_listens_on_channel_1() {
+        let gear = Gear::from_yaml(
+            "version: 1\ndevices:\n  mono:\n    kind: midi-synth\n    port: My Synth\n",
+        )
+        .unwrap();
+        let mono = gear.get("mono").unwrap();
+        assert_eq!(mono.channel(), Some(Channel::ONE));
+        assert!(!gear.to_yaml().unwrap().contains("channel"));
+    }
+
+    #[test]
+    fn a_synth_found_as_another_keeps_its_channel() {
+        let gear = Gear::from_yaml(SKETCH).unwrap();
+        let other = gear.get("mono").unwrap().found_as("Other Synth");
+        assert_eq!(other.channel(), Channel::from_number(2));
     }
 
     #[test]

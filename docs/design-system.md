@@ -107,7 +107,7 @@ are. In short:
 | Part | What it is |
 |------|------------|
 | `<t-button>` | a button: `look="object"`, `"primary"` (the one action a dialog or a problem is for) or `"drawn"`; `toggle`, `on`, `momentary`, `light`, `danger`, `icon`, `size="large"`, `disabled` |
-| `<t-choices>` | one choice among a few `<option>`s: keys over their lights, in a frame with `label`, or a drawn strip; `change` |
+| `<t-choices>` | one choice among a few `<option>`s: keys over their lights, which go on to a second line when they do not fit, in a frame with `label`, or a drawn strip; `change` |
 | `<t-field>` | a drawn text field, with `icon` and a shortcut in `keys`; `invalid`, `readonly`; `change` |
 | `<t-number>` | a sunk number field with its `unit`: typing, − and +, ↑ ↓, or dragging the unit sideways |
 | `<t-select>` | a choice among many `<option>`s, in a drawn field that opens a menu |

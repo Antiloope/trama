@@ -445,9 +445,7 @@ fn a_keyboard_given_a_preset_lets_go_of_its_notes_first() {
         },
         action: Action::Press { velocity: 1.0 },
     });
-    let other = ModuleState::Keyboard(KeyboardSettings {
-        channel: Channel::from_number(2).unwrap(),
-    });
+    let other = ModuleState::Keyboard(KeyboardSettings { root: 36 });
     let out = core.use_preset(module("kb"), &other).unwrap();
     assert!(engine_commands(&out).contains(&EngineCommand::PlayMidi {
         node,

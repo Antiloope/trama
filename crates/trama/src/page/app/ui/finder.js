@@ -24,13 +24,13 @@ import { S, V, afterDraw, changed, listen } from '../core/store.js';
 import { score, wordsOf } from '../core/find.js';
 import {
   cableOf, cablesBetween, cablesFrom, deviceInfo, deviceList, devicePoints, gearColours, isDevice, isLive, isSoundCard,
-  jackColours, lightBack, lightsOf, needsClock, ownerOf, portOf,
+  jackColours, lightBack, lightsOf, needsClock, ownerOf, partLabel, portOf,
 } from '../core/patch.js';
 import { $, $$, fill, flag, html } from '../lib/html.js';
 import {
   ENDS, ZOOMS, arrangeAll, clearSelection, endOf, fit, landing, reveal, zoomStep, zoomTo,
 } from './canvas.js';
-import { addDevice, addModule } from './dialogs/add.js';
+import { addDevice, addModule } from './add.js';
 import { savePreset } from './dialogs/presets.js';
 import { applyBlockSize, soundDialog } from './dialogs/sound.js';
 import {
@@ -144,8 +144,8 @@ function gear() {
   const others = S.others.filter((o) => V.showAll || !o.system).map((o) => ({
     id: `other:${o.name}`,
     tab: 'gear',
-    name: o.part ? `${o.group} · ${o.part}` : o.name,
-    aside: [o.kind, o.group, o.model, o.name],
+    name: o.group && o.group !== o.name ? `${o.group} · ${partLabel(o)}` : o.name,
+    aside: [o.kind, o.group, o.model, o.part, o.name],
     what: `${o.kind}, plugged in`,
     state: 'new',
     jacks: gearColours(o.kind),
@@ -447,7 +447,7 @@ const boxOf = (s) => (s && (s.box || (s.point && ownerOf(s.point)))) || null;
 // A result runs with `near`, the box a box it places lands beside, and
 // `connect`, what was selected when ⌘↵ asks to connect to it, or null.
 async function placeKind(kind, preset, { near, connect }) {
-  const name = await addModule(kind, landing(near), { preset, connecting: connect ? selectionName(connect) : '' });
+  const name = await addModule(kind, landing(near), { preset });
   if (name && connect) await connectWith(connect, name);
 }
 

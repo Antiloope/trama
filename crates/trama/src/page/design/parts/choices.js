@@ -4,8 +4,9 @@
 // choice among a few. The chosen one floats over its light.
 //
 // - look="object" (the default): keys, each with a short line of light in
-//   the base below it; the chosen key rises and its light turns on. With
-//   `label`, the keys sit in a drawn frame named by it, like VIEW.
+//   the base below it; the chosen key rises and its light turns on. Keys
+//   that do not fit on one line go on to the next. With `label`, the keys
+//   sit in a drawn frame named by it, like VIEW.
 // - look="drawn": a drawn strip; the chosen part fills and shows a dot.
 //
 // An option's `data-light` colours its light (record, or a kind of port,
@@ -34,8 +35,8 @@ const STYLE = `${OBJECT}${DRAWN}${LAMP}
   text-transform: uppercase;
   color: var(--plan-label);
 }
-.keys { display: flex; gap: 4px; }
-.key { display: flex; flex-direction: column; gap: 5px; flex: 1 1 auto; min-width: 0; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px 4px; }
+.key { display: flex; flex-direction: column; gap: 5px; flex: 1 0 auto; max-width: 100%; }
 .key button {
   width: 100%;
   height: var(--button);

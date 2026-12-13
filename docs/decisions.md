@@ -220,8 +220,9 @@ nothing.
 
 Notes from a keyboard are played, not placed on a beat: they go to the
 synth the moment the key is pressed, like the pitch bend wheel, and the
-`keyboard` module has no engine half. It plays on a MIDI channel of its
-own, so a keyboard on channel 1 plays a synth listening on another.
+`keyboard` module has no engine half. Its notes reach a synth device on the
+channel the synth listens on (see "A synth keeps the channel it listens
+on").
 
 A range of keys meets an input shaped like a keyboard key by key, each on
 its own note, wherever the range starts: two keyboard modules on two
@@ -229,6 +230,12 @@ ranges split one keyboard, and each key still plays the note it is. Every
 other input meets a range from its lowest key, as zones of pads do, and
 only an input of one row or one column takes keys, since keys are in a
 line.
+
+Pads play a keyboard through an input of their own, a grid, not through
+`keys`: a zone of pads is not in a line. Rows a fourth apart give a pad
+an octave within two rows and three columns, the same shape for every
+key, as on a bass; the pads light the root's pitch class, so the hand
+finds its place without counting.
 
 ## Modules and connections, not layouts
 
@@ -752,6 +759,20 @@ sends. A MIDI controller always names its port, and never listens to a
 virtual port Trama creates: any port would take in Trama's own synth port,
 and Trama would hear its own notes.
 
+The web page lists a piece of gear once, as a person sees it on the desk,
+and adds its parts as devices of their own, a box each: a device stays one
+kind on one port, and the dialog that places the gear asks which parts to
+keep. Which ports and sound card devices make one piece of gear, and which
+are the system's plumbing, is decided from what the system says of them,
+never from a list of models: on PipeWire, what is on no bus of the
+computer is a program's stream, a speaker on the network or a device in
+software, and a device with exactly the channels of two or more others at
+its address is the whole of a card PipeWire also offers in parts. Of an
+output the parts are the gear, each a pair of jacks to play through, and
+the whole is plumbing; of an input the whole is the gear, and its parts
+are plumbing, because a project opens one input, and only the whole
+brings every channel of the card into it.
+
 A missing device is a warning and not an error: the project opens, and
 that device's connections do nothing until it appears, so a forgotten
 cable never stops a rehearsal. Trama never puts another device in its
@@ -759,6 +780,34 @@ place by itself, since the one it would pick may not be the one meant:
 `trama replace` does, with a device of the same kind, and every connection
 keeps working, because connections name controls by kind. A device the
 project does not use is never connected; `trama use` adds it.
+
+A device that restarts, or is plugged out and in, can be back within the
+second between two looks at the MIDI ports, under the same name, while
+the connections to its old ports are gone. Comparing names cannot see
+that, so on Linux Trama also listens to the ALSA sequencer's
+announcements, which say when a port ends, through the `alsa` crate that
+`midir` already uses (MIT or Apache-2.0), and opens such a device again.
+It is never reported missing in between, since nothing was lost for the
+person playing.
+
+## A synth keeps the channel it listens on
+
+The MIDI channel a synth listens on is a fact of the synth, set on the
+synth itself, and its own keys may send on another one. So the channel
+belongs to the synth device, in `gear.yaml`, and not to what plays it:
+keyboards and sequencers make their notes on channel 1, and every channel
+message leaves for a synth on the channel it listens on. The channel is
+set once, where the synth is, and another keyboard or sequencer playing
+it needs no setting at all. A synth that plays several parts on several
+channels is several devices on one port, one for each channel, so each
+connection still says who plays what.
+
+Nothing in MIDI says which channel a synth listens on, so Trama helps
+find it: it plays middle C on one channel at a time, from the command
+line or the web page, until the person hears it, and that channel is the
+synth's. A project written when keyboards and sequencers had a channel
+of their own gives it to the synths they play when it opens, so it sounds
+as it did.
 
 ## The sound card is gear, and another one opens the project again
 
@@ -910,6 +959,29 @@ detail says what is wrong and offers the fix. The server's warnings are
 sentences, so the page tells which box one is about from the name it
 starts with, or the box it says it is of; the warnings about no box stay
 at the foot of the panel.
+
+## Placing adds at once, and settings change afterwards
+
+A row dropped on the canvas adds its module or gear at once, with its
+defaults and a name of its own, rather than behind a form: the box is
+there to connect straight away, and what needs changing is changed on it,
+in its detail and on its name, where it stays to be changed again. A
+module's settings change in one step, `POST /api/configure`, whatever the
+kind: a kind that takes a preset while it plays takes them so, and any
+other is added again with them under its name, keeping what was played
+into it and the connections it still takes. A name changes in one step
+too, `POST /api/rename`, and a module keeps its state and its engine
+half, since its connections, its place and its gear entry all follow the
+name.
+
+A part of a piece of gear is named after the gear and what it is to
+Trama, never what the gear calls its port: a synth's one USB port is a
+`midi-controller` and a `midi-synth`, two boxes, `my-synth-midi-in` and
+`my-synth-midi-out`, MIDI in and out as Trama sees them, since a
+synth's own label says "MIDI Out" for both. Gear with an adapter is one
+box, the adapter's, since what the adapter knows of it is everything the
+box needs; its other ports are for other programs, and the finder still
+lists them.
 
 ## One finder for everything, ranked on the page
 

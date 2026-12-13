@@ -78,7 +78,7 @@ class Box extends HTMLElement {
   constructor() {
     super();
     const root = shade(this, STYLE, `<span class="floor" aria-hidden="true"></span>
-      <div class="head" part="head"><span class="name"></span><span class="kind"></span><t-light></t-light></div>
+      <div class="head" part="head"><span class="name" part="name"></span><span class="kind"></span><t-light></t-light></div>
       <div class="middle" part="middle"><slot></slot></div>
       <div class="missing">${iconSvg('error', 14)}<span>not connected</span></div>
       <div class="strip" part="strip"><slot name="jacks"></slot><span class="between"></span></div>`);

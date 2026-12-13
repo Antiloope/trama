@@ -50,39 +50,158 @@ pub struct DeviceInfo {
     /// The channels Trama opens on it; `None` if the device would not say.
     pub channels: Option<u16>,
     pub is_default: bool,
+    /// Not gear of its own: a name for the default device, a program's
+    /// stream, a device on the network or in software, or, of a device the
+    /// audio system also offers in parts, the whole of an output or the
+    /// parts of an input. See [`is_system`].
+    pub system: bool,
 }
 
 pub fn list_devices() -> Result<AudioReport> {
     let host = cpal::default_host();
     let default_output = host.default_output_device().map(|d| d.to_string());
     let default_input = host.default_input_device().map(|d| d.to_string());
-    let outputs = host
+    let outputs: Vec<Device> = host
         .output_devices()
         .map_err(|e| Error::context("listing audio outputs", e))?
-        .map(|device| {
-            let name = device.to_string();
-            DeviceInfo {
-                is_default: default_output.as_deref() == Some(name.as_str()),
-                channels: device.default_output_config().ok().map(|c| c.channels()),
-                name,
-            }
-        })
         .collect();
-    let inputs = capture_devices(&host)?
-        .map(|device| {
-            let name = device.to_string();
-            DeviceInfo {
-                is_default: default_input.as_deref() == Some(name.as_str()),
-                channels: device.default_input_config().ok().map(|c| c.channels()),
-                name,
-            }
-        })
-        .collect();
+    let inputs: Vec<Device> = capture_devices(&host)?.collect();
+    let outputs = describe(
+        &host,
+        outputs,
+        default_output.as_deref(),
+        Direction::Output,
+        |device| device.default_output_config().ok().map(|c| c.channels()),
+    );
+    let inputs = describe(
+        &host,
+        inputs,
+        default_input.as_deref(),
+        Direction::Input,
+        |device| device.default_input_config().ok().map(|c| c.channels()),
+    );
     Ok(AudioReport {
         host: host.id().to_string(),
         outputs,
         inputs,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    Output,
+    Input,
+}
+
+fn describe(
+    host: &Host,
+    devices: Vec<Device>,
+    default: Option<&str>,
+    direction: Direction,
+    channels: impl Fn(&Device) -> Option<u16>,
+) -> Vec<DeviceInfo> {
+    let parts: Vec<Part> = devices
+        .iter()
+        .map(|device| {
+            let description = device.description().ok();
+            Part {
+                hardware: !is_pipewire(host)
+                    || description
+                        .as_ref()
+                        .is_some_and(|d| is_hardware(d.interface_type())),
+                address: description.and_then(|d| d.address().map(str::to_owned)),
+                channels: channels(device),
+            }
+        })
+        .collect();
+    let system = is_system(
+        &devices.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
+        &parts,
+        direction,
+    );
+    devices
+        .into_iter()
+        .zip(parts)
+        .zip(system)
+        .map(|((device, part), system)| {
+            let name = device.to_string();
+            DeviceInfo {
+                is_default: default == Some(name.as_str()),
+                channels: part.channels,
+                name,
+                system,
+            }
+        })
+        .collect()
+}
+
+/// What the audio system says of a device, to tell gear from the rest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Part {
+    /// Whether it is on a bus of the computer: USB, PCI, Bluetooth and the
+    /// like. Only PipeWire says, so elsewhere every device is.
+    hardware: bool,
+    /// Where it is on its hardware, such as an ALSA device; `None` if the
+    /// audio system does not say.
+    address: Option<String>,
+    channels: Option<u16>,
+}
+
+/// Which of the devices `names`, described by `parts`, are not gear of
+/// their own: a name for the default device, one not on a bus of the
+/// computer (a program's stream, a speaker on the network, a device in
+/// software), or one of a card's devices offered both whole and in parts.
+/// PipeWire splits a card's input or output into parts, and offers the
+/// whole too: a device with exactly the channels of two or more others at
+/// its address. Of an output the parts are the gear, since each is a pair
+/// of jacks to play through; of an input the whole is, since it opens
+/// every channel at once, and Trama opens one input.
+fn is_system(names: &[String], parts: &[Part], direction: Direction) -> Vec<bool> {
+    let whole: Vec<bool> = (0..parts.len())
+        .map(|index| is_whole(parts, index))
+        .collect();
+    // An input's parts give way only to a whole that is gear itself.
+    let has_whole = |index: usize| {
+        parts[index].address.is_some()
+            && (0..parts.len()).any(|other| {
+                whole[other]
+                    && parts[other].hardware
+                    && !is_alias(&names[other])
+                    && parts[other].address == parts[index].address
+            })
+    };
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let split_away = match direction {
+                Direction::Output => whole[index],
+                Direction::Input => !whole[index] && has_whole(index),
+            };
+            is_alias(&names[index]) || !part.hardware || split_away
+        })
+        .collect()
+}
+
+/// Whether the device at `index` has exactly the channels of two or more
+/// others at its address.
+fn is_whole(parts: &[Part], index: usize) -> bool {
+    let Some(address) = &parts[index].address else {
+        return false;
+    };
+    let others: Vec<&Part> = parts
+        .iter()
+        .enumerate()
+        .filter(|(other, p)| *other != index && p.address.as_ref() == Some(address))
+        .map(|(_, p)| p)
+        .collect();
+    let together: Option<u16> = others.iter().map(|p| p.channels).sum();
+    others.len() >= 2 && together.is_some() && together == parts[index].channels
+}
+
+fn is_hardware(interface: cpal::InterfaceType) -> bool {
+    use cpal::InterfaceType::{Aggregate, Network, Unknown, Virtual};
+    !matches!(interface, Network | Virtual | Aggregate | Unknown)
 }
 
 /// Whether `name` is not a device but what the audio system calls the
@@ -102,6 +221,10 @@ pub fn is_alias(name: &str) -> bool {
 /// Whether the audio system runs every stream on one clock, whatever the
 /// devices.
 fn one_clock_for_all(host: &Host) -> bool {
+    is_pipewire(host)
+}
+
+fn is_pipewire(host: &Host) -> bool {
     #[cfg(target_os = "linux")]
     {
         host.id() == cpal::HostId::PipeWire
@@ -416,7 +539,68 @@ impl AudioOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::is_alias;
+    use super::{Direction, Part, is_alias, is_system};
+
+    fn part(address: &str, channels: u16) -> Part {
+        Part {
+            hardware: true,
+            address: Some(address.into()),
+            channels: Some(channels),
+        }
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (1..=count).map(|n| format!("Card {n}")).collect()
+    }
+
+    #[test]
+    fn the_whole_of_a_split_output_is_the_systems() {
+        let parts = [part("hw:1,0", 2), part("hw:1,0", 2), part("hw:1,0", 4)];
+        assert_eq!(
+            is_system(&names(3), &parts, Direction::Output),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn the_parts_of_a_split_input_are_the_systems() {
+        let parts = [
+            part("hw:1,0", 1),
+            part("hw:1,0", 1),
+            part("hw:1,0", 2),
+            part("hw:2,0", 2),
+        ];
+        assert_eq!(
+            is_system(&names(4), &parts, Direction::Input),
+            [true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn two_ways_to_one_device_are_both_gear() {
+        let parts = [part("hw:0,0", 2), part("hw:0,0", 2), part("hw:2,0", 2)];
+        for direction in [Direction::Output, Direction::Input] {
+            assert_eq!(
+                is_system(&names(3), &parts, direction),
+                [false, false, false]
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_on_no_bus_and_the_default_are_the_systems() {
+        let stream = Part {
+            hardware: false,
+            address: None,
+            channels: Some(2),
+        };
+        let parts = [stream, part("hw:0,0", 2), part("hw:1,0", 2)];
+        let names = ["My Player".into(), "default".into(), "Card".into()];
+        assert_eq!(
+            is_system(&names, &parts, Direction::Input),
+            [true, true, false]
+        );
+    }
 
     #[test]
     fn the_names_of_the_default_device_are_aliases() {

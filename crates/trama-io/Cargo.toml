@@ -16,6 +16,9 @@ rtrb = "0.4.1"
 rubato = { version = "5.1.0", default-features = false }
 trama-protocol.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.11.0"
+
 [lints]
 workspace = true
 

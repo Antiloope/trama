@@ -76,6 +76,39 @@ impl Point {
         }
     }
 
+    /// The point, with device `from` called `to`.
+    pub(crate) fn device_renamed(self, from: DeviceId, to: DeviceId) -> Point {
+        let rename = |device| if device == from { to } else { device };
+        match self {
+            Point::Control { device, control } => Point::Control {
+                device: rename(device),
+                control,
+            },
+            Point::Pads { device, zone } => Point::Pads {
+                device: rename(device),
+                zone,
+            },
+            Point::RowButtons { device, rows } => Point::RowButtons {
+                device: rename(device),
+                rows,
+            },
+            Point::Keys { device, keys } => Point::Keys {
+                device: rename(device),
+                keys,
+            },
+            Point::Midi(device) => Point::Midi(rename(device)),
+            other => other,
+        }
+    }
+
+    /// The point, with module `from` called `to`.
+    pub(crate) fn module_renamed(self, from: ModuleId, to: ModuleId) -> Point {
+        match self {
+            Point::Module { module, port } if module == from => Point::Module { module: to, port },
+            other => other,
+        }
+    }
+
     pub(crate) fn module_id(&self) -> Option<ModuleId> {
         match *self {
             Point::Module { module, .. } => Some(module),

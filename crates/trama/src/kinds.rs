@@ -116,7 +116,6 @@ fn setting(kind: &str, name: String, default: Value) -> SettingInfo {
     let choices = |info: &mut SettingInfo, values: &[Value]| info.choices = values.to_vec();
     let unit = |info: &mut SettingInfo, unit: &str| info.unit = Some(unit.into());
     match (kind, info.name.as_str()) {
-        (_, "channel") => range(&mut info, 1.0, 16.0),
         (_, "root") => range(&mut info, 0.0, 127.0),
         (_, "voices") => range(&mut info, 1.0, f64::from(MAX_VOICES)),
         ("step-sequencer", "steps") => range(&mut info, 1.0, MAX_STEPS as f64),
@@ -243,7 +242,7 @@ mod tests {
             4,
             "a waveform is a choice"
         );
-        assert_eq!(find(&list, "keyboard", "channel").default, json!(1));
+        assert_eq!(find(&list, "keyboard", "root").default, json!(48));
         let channels = find(&list, "mixer", "channels");
         assert_eq!(channels.default, json!(["mono", "mono", "mono", "mono"]));
         assert_eq!((channels.min, channels.max), (Some(1.0), Some(16.0)));
